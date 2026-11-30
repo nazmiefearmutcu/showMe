@@ -30,6 +30,8 @@ export interface MlsigCandidatesPayload {
   [key: string]: unknown;
   candidates?: unknown;
   noise_warning?: unknown;
+  label?: unknown;
+  class_balance?: unknown;
   selection?: unknown;
   walk_forward?: unknown;
   tuning?: unknown;
@@ -240,6 +242,12 @@ export function MlsigCandidatesPanel({
     ? tunedRaw.filter((m): m is string => typeof m === "string")
     : [];
   const biasNote = selection ? text(selection.bias_note) : null;
+  const labelInfo = asRecord(payload.label);
+  const balance = asRecord(payload.class_balance);
+  const labelType = labelInfo ? text(labelInfo.label_type) : null;
+  const labelPurge = labelInfo ? finiteOrNull(labelInfo.purge_bars) : null;
+  const upShare = balance ? finiteOrNull(balance.up_share) : null;
+  const balanceWarning = balance ? text(balance.warning) : null;
 
   return (
     <section className="portfolio-mlsig-candidates" aria-label="Model library candidates">
@@ -261,6 +269,20 @@ export function MlsigCandidatesPanel({
             : ""}
         </span>
       </header>
+      {labelType ? (
+        <p className="portfolio-analytics-muted" data-testid="mlsig-label-line">
+          Label: {labelType.replace(/_/g, " ")}
+          {labelPurge != null ? ` · purge ${labelPurge} bars` : ""}
+          {upShare != null
+            ? ` · class balance ${(upShare * 100).toFixed(1)}% up, ${((1 - upShare) * 100).toFixed(1)}% not up`
+            : " · class balance unavailable"}
+        </p>
+      ) : null}
+      {balanceWarning ? (
+        <p role="status" className="portfolio-warning-strip" data-testid="mlsig-class-warning">
+          {balanceWarning}
+        </p>
+      ) : null}
       {noiseMessage ? (
         <p
           role="status"

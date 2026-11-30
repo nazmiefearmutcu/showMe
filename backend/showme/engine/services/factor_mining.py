@@ -102,14 +102,54 @@ SYSTEM_PROMPT = (
 )
 
 
-def build_prompt(n: int, universe: list[str], horizon: int) -> tuple[str, str]:
-    """System and user text for one proposal request. Carries no market data."""
+MAX_ROUNDS = 3
+DEFAULT_ROUNDS = 1
+# Expressions fed back to the model per round, and the character budget used to price a round.
+FEEDBACK_MAX_ROWS = 10
+FEEDBACK_BUDGET_CHARS = FEEDBACK_MAX_ROWS * 260
+
+
+def build_prompt(n: int, universe: list[str], horizon: int, feedback: str | None = None) -> tuple[str, str]:
+    """System and user text for one proposal request. Carries no market data.
+
+    ``feedback`` is the summary of the previous round (expressions and their gate results), or None
+    for the first round. It is statistics about the model's own expressions, never prices.
+    """
     user = (
         f"Propose exactly {int(n)} distinct candidate factors for a universe of {len(universe)} "
         f"stocks, ranked over a {int(horizon)}-trading-day forward return. Vary the ideas: mix "
         "momentum, reversal, volatility, volume and liquidity, and price-volume correlation."
     )
+    if feedback:
+        user = f"{user}\n\n{feedback}"
     return SYSTEM_PROMPT, user
+
+
+def _fmt_ic(value: float | None) -> str:
+    return "n/a" if value is None else f"{value:+.4f}"
+
+
+def build_feedback(rows: list[dict[str, Any]]) -> str:
+    """Compact summary of one round's candidates for the next round's prompt.
+
+    Each line names the expression, its train and held-out mean IC (or why it was not
+    scored) and the gates it failed. No prices, no dates, at most ``FEEDBACK_MAX_ROWS`` lines.
+    """
+    lines: list[str] = []
+    for row in rows[:FEEDBACK_MAX_ROWS]:
+        expr = str(row.get("expression") or "")[:200]
+        if row.get("parse_status") != "ok":
+            reason = str(row.get("reason") or row.get("parse_error") or "did not parse").strip()[:120]
+            lines.append(f"- {expr}: not scored ({reason})")
+            continue
+        train_ic = _mean(row.get("train"))
+        test_ic = _mean(row.get("test"))
+        failed = [GATE_LABELS.get(name, name) for name in row.get("failed_gates") or []]
+        verdict = "passed every gate" if not failed else "failed: " + "; ".join(failed)
+        lines.append(f"- {expr}: train IC {_fmt_ic(train_ic)}, held-out IC {_fmt_ic(test_ic)}, {verdict}")
+    header = "Previous round results (the model's own expressions and their statistics; no prices):"
+    footer = "Propose different ideas that fix the failures above. Do not repeat any expression listed above."
+    return "\n".join([header, *lines, footer])
 
 
 _FENCE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
@@ -388,6 +428,7 @@ async def run_mining(
     folds: int = DEFAULT_FOLDS,
     null_draws: int = NULL_DRAWS,
     seed: int = NULL_SEED,
+    feedback: str | None = None,
 ) -> dict[str, Any]:
     """Run one proposal, purged walk-forward scoring and the gates. Pure apart from the awaited model call.
 
@@ -443,7 +484,7 @@ async def run_mining(
         ],
     }
 
-    system, user = build_prompt(n_candidates, universe, horizon)
+    system, user = build_prompt(n_candidates, universe, horizon, feedback)
     try:
         if llm_call is None:
             raise RuntimeError("no LLM caller was provided")
@@ -562,3 +603,126 @@ __all__ = [
     "run_mining",
     "split_windows",
 ]
+
+
+async def run_rounds(
+    *,
+    field_panels: Mapping[str, pd.DataFrame],
+    forward: pd.DataFrame,
+    index: pd.Index,
+    horizon: int,
+    n_candidates: int,
+    top_k: int,
+    llm_call: LlmCall | None,
+    universe: list[str],
+    rounds: int = DEFAULT_ROUNDS,
+    folds: int = DEFAULT_FOLDS,
+    null_draws: int = NULL_DRAWS,
+    seed: int = NULL_SEED,
+) -> dict[str, Any]:
+    """Autonomous mining loop: up to ``rounds`` proposal rounds, each shown the previous round's results.
+
+    A round proposes ``n_candidates`` expressions and scores them with ``run_mining`` under the same
+    held-out gates; its expressions and gate outcomes are then fed back into the next prompt. The loop
+    stops early once the accepted candidates reach ``top_k``, or when a round fails with a model or
+    history error. An expression already seen in an earlier round is dropped as a duplicate.
+
+    The result has the ``run_mining`` shape plus ``rounds`` (one log entry per round, with its tokens),
+    ``rounds_requested``, ``duplicates_dropped`` and ``llm`` totals summed over the rounds that ran.
+    Only accepted candidates are carried forward as ``selected``.
+    """
+    total_rounds = max(1, min(int(rounds), MAX_ROUNDS))
+    keep_n = max(1, min(int(top_k), MAX_TOP_K))
+    accepted_all: list[dict[str, Any]] = []
+    rejected_all: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    log: list[dict[str, Any]] = []
+    feedback: str | None = None
+    first: dict[str, Any] | None = None
+    last: dict[str, Any] | None = None
+    tokens_in = 0
+    tokens_out = 0
+    any_in = False
+    any_out = False
+    model: str | None = None
+    duplicates = 0
+    for number in range(1, total_rounds + 1):
+        res = await run_mining(
+            field_panels=field_panels, forward=forward, index=index, horizon=horizon,
+            n_candidates=n_candidates, top_k=top_k, llm_call=llm_call, universe=universe,
+            folds=folds, null_draws=null_draws, seed=seed, feedback=feedback,
+        )
+        if first is None:
+            first = res
+        last = res
+        llm = res.get("llm") or {}
+        round_in = llm.get("tokens_in")
+        round_out = llm.get("tokens_out")
+        if round_in is not None:
+            tokens_in += int(round_in)
+            any_in = True
+        if round_out is not None:
+            tokens_out += int(round_out)
+            any_out = True
+        model = model or llm.get("model")
+        log.append({
+            "round": number,
+            "status": res["status"],
+            "reason": res["reason"],
+            "model": llm.get("model"),
+            "tokens_in": round_in,
+            "tokens_out": round_out,
+            "proposed": len(res["candidates"]) + len(res["rejected"]),
+            "accepted": len(res["candidates"]),
+        })
+        if res["status"] in ("insufficient_history", "llm_error"):
+            break
+        accepted_ids = {id(row) for row in res["candidates"]}
+        for row in [*res["candidates"], *res["rejected"]]:
+            key = str(row.get("expression") or "")
+            if key in seen:
+                duplicates += 1
+                continue
+            seen.add(key)
+            row["round"] = number
+            (accepted_all if id(row) in accepted_ids else rejected_all).append(row)
+        if len(accepted_all) >= keep_n:
+            break
+        if number < total_rounds:
+            feedback = build_feedback(res["candidates"] + res["rejected"])
+
+    if first is None or last is None:  # the loop body always runs at least once
+        raise RuntimeError("run_rounds: no round ran")
+    out: dict[str, Any] = dict(last)
+    if last["status"] in ("insufficient_history", "llm_error"):
+        out["candidates"], out["rejected"], out["selected"] = [], [], []
+    else:
+        accepted_all.sort(key=lambda r: -abs(_mean(r["train"]) or 0.0))
+        chosen = accepted_all[:keep_n]
+        chosen_ids = {id(row) for row in chosen}
+        for row in accepted_all:
+            row["selected"] = id(row) in chosen_ids
+        out["candidates"] = accepted_all
+        out["rejected"] = rejected_all
+        out["selected"] = [r["expression"] for r in chosen]
+        if accepted_all:
+            out["status"], out["reason"] = "ok", None
+        elif last["status"] == "no_valid_candidates" and not rejected_all:
+            out["status"], out["reason"] = "no_valid_candidates", last["reason"]
+        else:
+            out["status"] = "no_candidate_passed"
+            out["reason"] = (
+                "No candidate passed every gate on the held-out folds in any round. Each rejected candidate "
+                "is listed with the gate it failed."
+            )
+    out["windows"] = first.get("windows")
+    out["null_baseline"] = first.get("null_baseline")
+    out["llm"] = {
+        "model": model,
+        "tokens_in": tokens_in if any_in else None,
+        "tokens_out": tokens_out if any_out else None,
+    }
+    out["rounds"] = log
+    out["rounds_requested"] = total_rounds
+    out["duplicates_dropped"] = duplicates
+    return out

@@ -89,6 +89,20 @@ def facm() -> FunctionManifest:
                 step=1,
             ),
             InputSpec(
+                name="rounds",
+                label="Research rounds",
+                control=ControlKind.NUMBER,
+                required=False,
+                description=(
+                    "Autonomous loop: each later round is shown the previous round's expressions and gate results "
+                    "and asked for different ones. The loop stops early once the carried-forward count is reached. "
+                    "Every round is a paid request and is included in the cost estimate (1 to 3)."
+                ),
+                min=1,
+                max=3,
+                step=1,
+            ),
+            InputSpec(
                 name="confirm_cost",
                 label="Confirm estimated cost",
                 control=ControlKind.BOOLEAN,
@@ -104,6 +118,7 @@ def facm() -> FunctionManifest:
             "days": 1460,
             "candidates": 6,
             "top_k": 3,
+            "rounds": 1,
             "confirm_cost": False,
         },
         provider_chain=ProviderChain(

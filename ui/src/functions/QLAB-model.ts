@@ -209,6 +209,8 @@ export function buildQlabParams(tool: QlabTool, form: QlabForm): Record<string, 
       return {
         mode: "signals",
         universe: form.universe,
+        index: form.index,
+        universe_size: form.universeSize,
         signal_horizon: form.signalHorizon,
       };
     case "avs":

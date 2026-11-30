@@ -23,14 +23,18 @@ catalogue as a hand-built spec.
 
 from __future__ import annotations
 
+from typing import Any
+
 from showme.strategies.spec import IndicatorRef, Rule, StrategySpec
 
 PRESET_KINDS: tuple[str, ...] = (
     "crossover", "threshold", "breakout", "mean_reversion",
-    "label_mean_reversion", "label_bollinger",
+    "label_mean_reversion", "label_bollinger", "label_fixed_horizon", "label_trend_scanning",
 )
 # Label presets read one label indicator; the entry and exit rules test its +1 / -1 event values.
-LABEL_KINDS: frozenset[str] = frozenset({"label_mean_reversion", "label_bollinger"})
+LABEL_KINDS: frozenset[str] = frozenset(
+    {"label_mean_reversion", "label_bollinger", "label_fixed_horizon", "label_trend_scanning"}
+)
 
 
 def _check_int(name: str, value: int, lo: int, hi: int) -> int:
@@ -96,12 +100,18 @@ def preset_spec(
     bb_period = _check_int("bb_period", bb_period, 2, 500)
     k_sigma = _check_num("k_sigma", k_sigma, 0.1, 10.0)
     if kind in LABEL_KINDS:
-        label_id = "label_mean_reversion" if kind == "label_mean_reversion" else "label_bollinger"
+        label_id = kind
+        if kind == "label_fixed_horizon":
+            # Forward-return sign over the horizon; a zero threshold labels every bar up or down.
+            label_params: dict[str, Any] = {"horizon": bb_period, "threshold": 0.0}
+        elif kind == "label_trend_scanning":
+            label_params = {"window": bb_period}
+        else:
+            label_params = {"window": bb_period, "k_sigma": k_sigma}
         return StrategySpec(
             name=label, timeframe=timeframe,
             description=f"{label_id.replace('_', ' ')} preset (window {bb_period})",
-            indicators=[IndicatorRef(alias="lbl", id=label_id,
-                                     params={"window": bb_period, "k_sigma": k_sigma})],
+            indicators=[IndicatorRef(alias="lbl", id=label_id, params=label_params)],
             entry_rules=[Rule(kind="greater_than", left="lbl", right="literal:0.5")],
             exit_rules=[Rule(kind="less_than", left="lbl", right="literal:-0.5")],
         )

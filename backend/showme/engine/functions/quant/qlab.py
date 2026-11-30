@@ -513,9 +513,31 @@ class QLABFunction(BaseFunction):
         ), sources
 
     async def _run_signals(self, params: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+        index_code = str(params.get("index") or "").strip()
+        if index_code.lower() in ("", "none", "user"):
+            index_code = ""
+        index_meta: dict[str, Any] = {}
         try:
-            symbols = _symbols(params)
             horizon = _int_param(params, "signal_horizon", 1, 1, 60)
+            if index_code:
+                # Index universe: the largest members by keyless market cap (see _index_universe).
+                universe_size = _int_param(params, "universe_size", 15, 5, MAX_UNIVERSE)
+                members, index_meta = await _index_universe(
+                    index_code, universe_size, getattr(self, "deps", None)
+                )
+                if members is None:
+                    return _envelope(
+                        "signals",
+                        "not_configured",
+                        index=index_code.upper(),
+                        universe_source="index",
+                        reason=index_meta.get("reason"),
+                        alternative="Enter symbols in Universe (up to 15) to score your own list.",
+                        rows=None,
+                    ), []
+                symbols = members
+            else:
+                symbols = _symbols(params)
         except ValueError as exc:
             return _envelope("signals", "invalid_input", reason=str(exc), rows=None), []
         if not symbols:
@@ -544,6 +566,9 @@ class QLABFunction(BaseFunction):
             "signals",
             "ok" if scored else "empty",
             source="yfinance" if sources else None,
+            universe_source="index" if index_code else "user",
+            index=index_code.upper() or None,
+            index_members_total=index_meta.get("members_total"),
             interval=interval,
             signal_horizon=horizon,
             universe_size=len(symbols),

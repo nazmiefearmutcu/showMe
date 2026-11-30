@@ -10,10 +10,11 @@ their labels look into that block. Every out-of-sample (OOS) number comes from
 these blocks; nothing is scored in-sample.
 
 Model zoo (pure NumPy first): logistic (IRLS, L2), ridge and lasso linear
-probability models, and kNN. When installed, random forest (scikit-learn) and a
-gradient-boosting model run too: LightGBM, then XGBoost, then sklearn
-GradientBoosting, the original fallback chain. A package that is missing is
-reported as not run, with the reason. Nothing is installed or faked.
+probability models, kNN, a NumPy random forest and a NumPy gradient-boosting model.
+When installed, scikit-learn's random forest is preferred, and the gradient-boosting
+member uses LightGBM, then XGBoost, then sklearn GradientBoosting, before the NumPy
+boosting backend. A package that is missing is skipped with its reason in the
+report. Nothing is installed or faked.
 
 Selection: ``oos_logloss`` (lowest mean OOS log-loss) or ``oos_sharpe`` (highest
 OOS Sharpe of the model's positions). ``ensemble`` averages the top-k probabilities.
@@ -52,6 +53,10 @@ REQUESTABLE_FAMILIES: tuple[str, ...] = (
     "random_forest", "lightgbm", "xgboost",
 )
 # Requested family -> zoo member. lightgbm and xgboost are preferred backends of the gbm member.
+# The backend a request names. A different backend that runs instead is a substitution.
+_REQUESTED_BACKEND: dict[str, str] = {
+    "lightgbm": "lightgbm", "xgboost": "xgboost", "random_forest": "random_forest_sklearn",
+}
 _FAMILY_TO_ZOO: dict[str, str] = {
     "logistic_l2": "logistic", "logistic": "logistic", "ridge": "ridge", "lasso": "lasso",
     "knn": "knn", "random_forest": "random_forest", "lightgbm": "gbm", "xgboost": "gbm",
@@ -80,8 +85,10 @@ _BACKEND_NAMES = {
     "lasso": "lasso_numpy",
     "knn": "knn_numpy",
     "random_forest": "random_forest_sklearn",
+    "random_forest_numpy": "random_forest_numpy",
+    "gbm_numpy": "gbm_numpy",
 }
-_GBM_CHAIN = ("lightgbm", "xgboost", "sklearn_gb")
+_GBM_CHAIN = ("lightgbm", "xgboost", "sklearn_gb", "gbm_numpy")
 
 
 class _Unavailable(RuntimeError):
@@ -148,9 +155,92 @@ def _bb_pct(close: pd.Series, period: int = 20, std: float = 2.0) -> pd.Series:
     return (close - lower) / (upper - lower)
 
 
-def make_features(df: pd.DataFrame, horizon: int = 1) -> pd.DataFrame:
+LABEL_TYPES: tuple[str, ...] = (
+    "binary_updown", "fixed_horizon", "mean_reversion", "trend_scanning", "bollinger",
+)
+MIN_CLASS_SHARE = 0.10  # a class under this share of labelled rows is flagged
+
+
+def label_series(
+    close: pd.Series,
+    label_type: str,
+    horizon: int,
+    *,
+    threshold: float = 0.0,
+    k_sigma: float = 2.0,
+) -> tuple[pd.Series, dict[str, Any]]:
+    """Target series from a label generator in ``showme.engine.quantlab.labels``.
+
+    Labels are +1, -1 or 0 per bar (None before the label's first full window, mapped to NaN).
+    The returned info carries the generator's horizon and purge length, so the walk-forward
+    purge is set from the label rather than assumed. Raises ``labels.LabelError`` on bad inputs.
+    """
+    from showme.engine.quantlab import labels as lab
+
+    values = close.astype(float).tolist()
+    if label_type == "fixed_horizon":
+        res = lab.fixed_horizon_labels(values, horizon=horizon, threshold=threshold)
+    elif label_type == "mean_reversion":
+        res = lab.mean_reversion_labels(values, window=horizon, k_sigma=k_sigma)
+    elif label_type == "trend_scanning":
+        res = lab.trend_scanning_labels(values, window_min=min(5, horizon), window_max=horizon)
+    elif label_type == "bollinger":
+        res = lab.bollinger_labels(values, window=horizon, k_sigma=k_sigma)
+    else:
+        raise ValueError(f"unsupported label_type '{label_type}'")
+    target = pd.Series([np.nan if v is None else float(v) for v in res.labels], index=close.index)
+    if label_type == "bollinger":
+        # The Bollinger generator labels the band position of bar t from bars up to t. Used as a
+        # target for the next move it would be the current state, so the classifier would score
+        # its own inputs. The target is moved to the band position `horizon` bars ahead, which is
+        # the event the model forecasts and the event the purge of `horizon` rows covers.
+        target = target.shift(-int(res.horizon))
+    info = {
+        "label_type": label_type,
+        "method": res.method,
+        "horizon": int(res.horizon),
+        "purge_bars": int(res.purge_bars),
+        "threshold": float(threshold) if label_type == "fixed_horizon" else None,
+        "k_sigma": float(k_sigma) if label_type in ("mean_reversion", "bollinger") else None,
+        "label_warnings": list(res.warnings),
+    }
+    return target, info
+
+
+def class_balance(y01: np.ndarray) -> dict[str, Any]:
+    """Share of the positive (up) class among labelled rows, and a warning when either class is under 10 percent."""
+    n = int(len(y01))
+    if n == 0:
+        return {"rows": 0, "up_share": None, "not_up_share": None, "minority_share": None,
+                "warning": "No labelled rows; class balance is unknown."}
+    up = int(np.sum(y01 > 0.5))
+    up_share = up / n
+    minority = min(up_share, 1.0 - up_share)
+    warning = None
+    if minority < MIN_CLASS_SHARE:
+        smaller = "up" if up_share < 0.5 else "not up"
+        warning = (
+            f"Class imbalance: the {smaller} class is {minority * 100:.1f}% of labelled rows "
+            f"(under {int(MIN_CLASS_SHARE * 100)}%). Accuracy near that share is not skill."
+        )
+    return {"rows": n, "up_share": round(up_share, 6), "not_up_share": round(1.0 - up_share, 6),
+            "minority_share": round(minority, 6), "warning": warning}
+
+
+def make_features(
+    df: pd.DataFrame,
+    horizon: int = 1,
+    *,
+    label_type: str = "binary_updown",
+    label_threshold: float = 0.0,
+    label_k_sigma: float = 2.0,
+) -> pd.DataFrame:
     """Feature matrix plus labels. The newest bars have no forward label yet
-    (``target`` is NaN there) but are kept so the latest bar can be scored."""
+    (``target`` is NaN there) but are kept so the latest bar can be scored.
+
+    ``label_type`` binary_updown keeps the sign of the N-bar forward return. The other
+    types take their target from a label generator (see ``label_series``); the generator's
+    info is stored on ``features.attrs["label"]``, including the purge length to use."""
     f = pd.DataFrame(index=df.index)
     f["ret_1"] = df["close"].pct_change(1)
     f["ret_3"] = df["close"].pct_change(3)
@@ -166,14 +256,24 @@ def make_features(df: pd.DataFrame, horizon: int = 1) -> pd.DataFrame:
         f["vol_z"] = (vol - vol.rolling(20).mean()) / (vol.rolling(20).std(ddof=0) + 1e-9)
     if hasattr(df.index, "dayofweek"):
         f["dow"] = df.index.dayofweek
-    # Target: sign of forward N-bar return
-    fwd = df["close"].pct_change(horizon).shift(-horizon)
-    f["target"] = np.sign(fwd)
+    label_info: dict[str, Any] = {"label_type": "binary_updown", "method": "sign_forward_return",
+                                  "horizon": int(horizon), "purge_bars": int(horizon),
+                                  "threshold": None, "k_sigma": None, "label_warnings": []}
+    if label_type == "binary_updown":
+        # Target: sign of forward N-bar return
+        fwd = df["close"].pct_change(horizon).shift(-horizon)
+        f["target"] = np.sign(fwd)
+    else:
+        f["target"], label_info = label_series(
+            df["close"], label_type, horizon, threshold=label_threshold, k_sigma=label_k_sigma,
+        )
     # Realised return over the NEXT bar (t -> t+1): the P&L of a position
     # decided at the close of bar t. Kept out of the feature matrix.
     f["fwd_ret_1"] = df["close"].pct_change().shift(-1)
     feature_cols = [c for c in f.columns if c not in _NON_FEATURE_COLUMNS]
-    return f.dropna(subset=feature_cols)
+    out = f.dropna(subset=feature_cols)
+    out.attrs["label"] = label_info
+    return out
 
 
 def _oos_sharpe(positions: np.ndarray, realised_next: pd.Series) -> float:
@@ -337,12 +437,113 @@ def _require_two_classes(ytr: np.ndarray) -> None:
         raise _Unavailable("the training block has a single label class")
 
 
+RF_NUMPY_TREES = 40
+RF_NUMPY_MAX_DEPTH = 5
+
+
+def _rf_grow(X: np.ndarray, y: np.ndarray, rng: np.random.Generator, max_depth: int,
+             min_leaf: int, n_try: int, nodes: dict[str, list[Any]], gains: np.ndarray,
+             idx: np.ndarray, depth: int) -> int:
+    """Grow one CART node (Gini on 0/1 labels) into flat node lists; returns the node id."""
+    node_id = len(nodes["value"])
+    nodes["feat"].append(-1)
+    nodes["thr"].append(0.0)
+    nodes["left"].append(-1)
+    nodes["right"].append(-1)
+    nodes["value"].append(float(y[idx].mean()))
+    n = len(idx)
+    yy = y[idx]
+    if depth >= max_depth or n < 2 * min_leaf or yy.min() == yy.max():
+        return node_id
+    best: tuple[float, int, float] | None = None
+    parent_impurity = yy.sum() * (n - yy.sum()) / n
+    for f in rng.choice(X.shape[1], size=min(n_try, X.shape[1]), replace=False):
+        xf = X[idx, f]
+        order = np.argsort(xf, kind="stable")
+        xs = xf[order]
+        ys = yy[order]
+        csum = np.cumsum(ys)
+        nl = np.arange(1, n + 1, dtype=float)[:-1]
+        yl = csum[:-1]
+        nr = n - nl
+        yr = csum[-1] - yl
+        valid = (xs[1:] > xs[:-1]) & (nl >= min_leaf) & (nr >= min_leaf)
+        if not valid.any():
+            continue
+        impurity = np.where(valid, yl * (nl - yl) / nl + yr * (nr - yr) / nr, np.inf)
+        j = int(np.argmin(impurity))
+        gain = parent_impurity - impurity[j]
+        if np.isfinite(impurity[j]) and (best is None or gain > best[0]):
+            thr = float((xs[j] + xs[j + 1]) / 2.0)
+            best = (float(gain), int(f), thr)
+    if best is None or best[0] <= 0.0:
+        return node_id
+    gain, f, thr = best
+    go_left = X[idx, f] <= thr
+    left_idx, right_idx = idx[go_left], idx[~go_left]
+    if len(left_idx) == 0 or len(right_idx) == 0:
+        return node_id
+    gains[f] += gain * n
+    nodes["feat"][node_id] = f
+    nodes["thr"][node_id] = thr
+    nodes["left"][node_id] = _rf_grow(X, y, rng, max_depth, min_leaf, n_try, nodes, gains, left_idx, depth + 1)
+    nodes["right"][node_id] = _rf_grow(X, y, rng, max_depth, min_leaf, n_try, nodes, gains, right_idx, depth + 1)
+    return node_id
+
+
+def _rf_predict_tree(tree: dict[str, np.ndarray], X: np.ndarray) -> np.ndarray:
+    node = np.zeros(len(X), dtype=int)
+    for _ in range(RF_NUMPY_MAX_DEPTH + 2):
+        feat = tree["feat"][node]
+        internal = feat >= 0
+        if not internal.any():
+            break
+        col = np.where(internal, feat, 0)
+        go_left = X[np.arange(len(X)), col] <= tree["thr"][node]
+        nxt = np.where(go_left, tree["left"][node], tree["right"][node])
+        node = np.where(internal, nxt, node)
+    return tree["value"][node]
+
+
+def _fit_random_forest_numpy(Xtr, ytr, names, hp) -> _Fit:
+    """Bagged Gini trees with a random feature subset per split, seeded so reruns match.
+
+    Used when scikit-learn is not installed, so the random forest member still runs with
+    the NumPy stack the app already depends on. Same knob as the sklearn path: min_samples_leaf.
+    """
+    rng = np.random.default_rng(RANDOM_SEED)
+    leaf = max(1, int(hp.get("min_samples_leaf", 5)))
+    n, d = Xtr.shape
+    n_try = max(1, int(math.sqrt(d)))
+    y = ytr.astype(float)
+    trees: list[dict[str, np.ndarray]] = []
+    gains = np.zeros(d)
+    for _ in range(RF_NUMPY_TREES):
+        boot = rng.integers(0, n, size=n)
+        nodes: dict[str, list[Any]] = {"feat": [], "thr": [], "left": [], "right": [], "value": []}
+        _rf_grow(Xtr, y, rng, RF_NUMPY_MAX_DEPTH, leaf, n_try, nodes, gains, boot, 0)
+        trees.append({
+            "feat": np.asarray(nodes["feat"], dtype=int),
+            "thr": np.asarray(nodes["thr"], dtype=float),
+            "left": np.asarray(nodes["left"], dtype=int),
+            "right": np.asarray(nodes["right"], dtype=int),
+            "value": np.asarray(nodes["value"], dtype=float),
+        })
+
+    def proba(X: np.ndarray) -> np.ndarray:
+        return np.mean([_rf_predict_tree(t, X) for t in trees], axis=0)
+
+    total = gains.sum()
+    importance = gains / total if total > 0 else gains
+    return _Fit(_BACKEND_NAMES["random_forest_numpy"], proba, _abs_importance(names, importance))
+
+
 def _fit_random_forest(Xtr, ytr, names, hp, preferred=None) -> _Fit:
+    _require_two_classes(ytr)
     try:
         from sklearn.ensemble import RandomForestClassifier  # type: ignore
-    except Exception as exc:
-        raise _Unavailable("scikit-learn is not installed") from exc
-    _require_two_classes(ytr)
+    except Exception:
+        return _fit_random_forest_numpy(Xtr, ytr, names, hp)
     leaf = int(hp.get("min_samples_leaf", 5))
     m = RandomForestClassifier(n_estimators=200, min_samples_leaf=leaf, random_state=RANDOM_SEED, n_jobs=1)
     m.fit(Xtr, ytr.astype(int))
@@ -377,6 +578,8 @@ def _fit_gbm_backend(backend: str, Xtr, ytr, names, hp) -> _Fit:
                               eval_metric="logloss")
         m.fit(Xtr, ytr.astype(int))
         imp = m.feature_importances_
+    elif backend == "gbm_numpy":
+        return _fit_gbm_numpy(Xtr, ytr, names, hp)
     else:
         from sklearn.ensemble import GradientBoostingClassifier  # type: ignore
         m = GradientBoostingClassifier(n_estimators=200, max_depth=int(hp.get("max_depth", 3)), learning_rate=0.05)
@@ -387,6 +590,98 @@ def _fit_gbm_backend(backend: str, Xtr, ytr, names, hp) -> _Fit:
         return _positive_proba(m, X)
 
     return _Fit(backend, proba, _abs_importance(names, imp))
+
+
+GBM_NUMPY_ROUNDS = 60
+GBM_NUMPY_LR = 0.1
+GBM_NUMPY_MIN_LEAF = 20
+GBM_NUMPY_L2 = 1.0
+
+
+def _gb_grow(X: np.ndarray, g: np.ndarray, h: np.ndarray, max_depth: int, min_leaf: int,
+             nodes: dict[str, list[Any]], gains: np.ndarray, idx: np.ndarray, depth: int) -> int:
+    """Grow one regression tree on the logistic-loss gradient g (Newton leaf values from h)."""
+    node_id = len(nodes["value"])
+    nodes["feat"].append(-1)
+    nodes["thr"].append(0.0)
+    nodes["left"].append(-1)
+    nodes["right"].append(-1)
+    nodes["value"].append(float(g[idx].sum() / (h[idx].sum() + GBM_NUMPY_L2)))
+    n = len(idx)
+    if depth >= max_depth or n < 2 * min_leaf:
+        return node_id
+    gi = g[idx]
+    total = float(gi.sum())
+    best: tuple[float, int, float] | None = None
+    nl = np.arange(1, n, dtype=float)
+    nr = n - nl
+    for f in range(X.shape[1]):
+        xf = X[idx, f]
+        order = np.argsort(xf, kind="stable")
+        xs = xf[order]
+        left_sum = np.cumsum(gi[order])[:-1]
+        right_sum = total - left_sum
+        valid = (xs[1:] > xs[:-1]) & (nl >= min_leaf) & (nr >= min_leaf)
+        if not valid.any():
+            continue
+        score = np.where(valid, left_sum ** 2 / nl + right_sum ** 2 / nr, -np.inf)
+        j = int(np.argmax(score))
+        gain = float(score[j] - total ** 2 / n)
+        if np.isfinite(score[j]) and gain > 0.0 and (best is None or gain > best[0]):
+            best = (gain, f, float((xs[j] + xs[j + 1]) / 2.0))
+    if best is None:
+        return node_id
+    gain, f, thr = best
+    go_left = X[idx, f] <= thr
+    left_idx, right_idx = idx[go_left], idx[~go_left]
+    if len(left_idx) == 0 or len(right_idx) == 0:
+        return node_id
+    gains[f] += gain
+    nodes["feat"][node_id] = f
+    nodes["thr"][node_id] = thr
+    nodes["left"][node_id] = _gb_grow(X, g, h, max_depth, min_leaf, nodes, gains, left_idx, depth + 1)
+    nodes["right"][node_id] = _gb_grow(X, g, h, max_depth, min_leaf, nodes, gains, right_idx, depth + 1)
+    return node_id
+
+
+def _fit_gbm_numpy(Xtr, ytr, names, hp) -> _Fit:
+    """Logistic-loss gradient boosting with NumPy regression trees (Friedman-style, Newton leaves).
+
+    The last link of the gradient-boosting chain: used when lightgbm, xgboost and scikit-learn
+    are not installed, so the gbm member still runs with the NumPy stack the app already uses.
+    Deterministic (no subsampling). Its one knob is max_depth, as in the packaged backends.
+    """
+    depth = max(1, min(int(hp.get("max_depth", 3)), 5))
+    y = np.asarray(ytr, dtype=float)
+    n, d = Xtr.shape
+    base = float(np.clip(y.mean(), 1e-3, 1.0 - 1e-3))
+    f0 = math.log(base / (1.0 - base))
+    score = np.full(n, f0)
+    trees: list[dict[str, np.ndarray]] = []
+    gains = np.zeros(d)
+    for _ in range(GBM_NUMPY_ROUNDS):
+        p = 1.0 / (1.0 + np.exp(-score))
+        nodes: dict[str, list[Any]] = {"feat": [], "thr": [], "left": [], "right": [], "value": []}
+        _gb_grow(Xtr, y - p, p * (1.0 - p), depth, GBM_NUMPY_MIN_LEAF, nodes, gains, np.arange(n), 0)
+        tree = {
+            "feat": np.asarray(nodes["feat"], dtype=int),
+            "thr": np.asarray(nodes["thr"], dtype=float),
+            "left": np.asarray(nodes["left"], dtype=int),
+            "right": np.asarray(nodes["right"], dtype=int),
+            "value": np.asarray(nodes["value"], dtype=float),
+        }
+        trees.append(tree)
+        score = score + GBM_NUMPY_LR * _rf_predict_tree(tree, Xtr)
+
+    def proba(X: np.ndarray) -> np.ndarray:
+        s = np.full(len(X), f0)
+        for t in trees:
+            s = s + GBM_NUMPY_LR * _rf_predict_tree(t, X)
+        return 1.0 / (1.0 + np.exp(-np.clip(s, -30.0, 30.0)))
+
+    total = gains.sum()
+    importance = gains / total if total > 0 else gains
+    return _Fit(_BACKEND_NAMES["gbm_numpy"], proba, _abs_importance(names, importance))
 
 
 def _fit_gbm(Xtr, ytr, names, hp, preferred=None) -> _Fit:
@@ -441,20 +736,26 @@ def _tune(family: str, X, y01, train0: int, horizon: int, names, preferred, *,
     if not grid:
         return base, 0, False
     v0 = int(train0 * 0.75)
-    tr_idx = np.flatnonzero(purged_train_mask(len(X), v0, horizon))
-    if len(tr_idx) < MIN_TRAIN_ROWS or train0 - v0 < MIN_BLOCK_ROWS:
+    tr_idx = _known_rows(purged_train_mask(len(X), v0, horizon), y01)
+    val_mask = np.isfinite(y01[v0:train0])
+    if len(tr_idx) < MIN_TRAIN_ROWS or train0 - v0 < MIN_BLOCK_ROWS or not val_mask.any():
         return base, 0, False
     configs = _configs(grid, search_mode, n_samples)
     best: tuple[float, dict[str, Any]] | None = None
     for cfg in configs:
         hp = {**base, **cfg}
         fit = _fit(family, X[tr_idx], y01[tr_idx], names, hp, preferred)
-        ll = float(_logloss_rows(fit.proba(X[v0:train0]), y01[v0:train0]).mean())
+        ll = float(_logloss_rows(fit.proba(X[v0:train0]), y01[v0:train0])[val_mask].mean())
         if math.isfinite(ll) and (best is None or ll < best[0]):
             best = (ll, hp)
     if best is None:
         return base, len(configs), False
     return best[1], len(configs), True
+
+
+def _known_rows(mask: np.ndarray, y01: np.ndarray) -> np.ndarray:
+    """Indices where ``mask`` is set and the label is a real up/down class (not a zero label)."""
+    return np.flatnonzero(mask & np.isfinite(y01))
 
 
 def _walk_forward(family: str, X, y01, blocks, horizon: int, names, hp, preferred) -> tuple[np.ndarray, list[float], list[float]]:
@@ -464,7 +765,7 @@ def _walk_forward(family: str, X, y01, blocks, horizon: int, names, hp, preferre
     train_ll: list[float] = []
     train_acc: list[float] = []
     for train_end, test_end in blocks:
-        tr = np.flatnonzero(purged_train_mask(n, train_end, horizon))
+        tr = _known_rows(purged_train_mask(n, train_end, horizon), y01)
         fit = _fit(family, X[tr], y01[tr], names, hp, preferred)
         oos[train_end:test_end] = fit.proba(X[train_end:test_end])
         p_tr = fit.proba(X[tr])
@@ -477,14 +778,16 @@ def _walk_forward(family: str, X, y01, blocks, horizon: int, names, hp, preferre
 def _score(prob: np.ndarray, idx: np.ndarray, y: np.ndarray, y01: np.ndarray, fwd: np.ndarray) -> dict[str, Any]:
     p = prob[idx]
     yy = y[idx]
-    ll_rows = _logloss_rows(p, y01[idx])
+    # Log-loss only over rows with a real up/down label (zero labels have no class to score).
+    labelled_mask = np.isfinite(y01[idx])
+    ll_rows = _logloss_rows(p, np.nan_to_num(y01[idx]))[labelled_mask]
     positions = np.where(p > 0.5, 1.0, -1.0)
     scored_mask = yy != 0
     scored = int(scored_mask.sum())
     correct = int((positions[scored_mask] == yy[scored_mask]).sum())
     strat_rows = positions * fwd[idx]
     return {
-        "oos_logloss": float(ll_rows.mean()),
+        "oos_logloss": float(ll_rows.mean()) if ll_rows.size else None,
         "oos_accuracy": float(correct / scored) if scored else None,
         "oos_sharpe": _finite(_oos_sharpe(positions, pd.Series(fwd[idx]))),
         "oos_samples": int(len(idx)),
@@ -564,7 +867,8 @@ def _run_candidate(family: str, X, y, y01, fwd, names, blocks, horizon, X_latest
                 search_mode=search_mode, n_samples=n_samples,
             )
         oos, train_ll, train_acc = _walk_forward(family, X, y01, blocks, horizon, names, cand.hp, preferred)
-        full = _fit(family, X, y01, names, cand.hp, preferred)
+        all_known = np.flatnonzero(np.isfinite(y01))
+        full = _fit(family, X[all_known], y01[all_known], names, cand.hp, preferred)
         latest = float(np.asarray(full.proba(X_latest), dtype=float).reshape(-1)[0])
     except _Unavailable as exc:
         cand.reason = str(exc)
@@ -673,7 +977,15 @@ def fit_predict(
     names = [str(c) for c in X_df.columns]
     X = X_df.to_numpy(dtype=float)
     y = labelled["target"].to_numpy(dtype=float)
-    y01 = (y > 0).astype(float)
+    # A zero label is "no move" or "no setup" (threshold, band or trend labels), not a down move.
+    # Such rows are NaN in y01: they are never trained on and never enter the OOS log-loss.
+    y01 = np.where(y == 0, np.nan, (y > 0).astype(float))
+    known_rows = int(np.isfinite(y01).sum())
+    if known_rows < MIN_LABELLED_ROWS:
+        return {"error": (
+            f"need at least {MIN_LABELLED_ROWS} labelled rows with an up or down class; got {known_rows} "
+            f"of {n} labelled rows (zero labels are no move or no setup and are not trained on)"
+        )}
     fwd = np.nan_to_num(labelled["fwd_ret_1"].to_numpy(dtype=float), nan=0.0)
     X_latest = features.drop(columns=list(_NON_FEATURE_COLUMNS)).iloc[[-1]].to_numpy(dtype=float)
     train0 = blocks[0][0]
@@ -692,7 +1004,14 @@ def fit_predict(
         cands.append(first)
         if first.status == "ok":
             families = []
-            requested_row = {"requested": family, "ran": True, "backend": first.backend, "reason": None}
+            # A request names one package. When that package is absent the member runs on the next
+            # backend in its chain, and the report says which one ran and why.
+            wanted = _REQUESTED_BACKEND.get(family)
+            substituted = wanted is not None and first.backend != wanted
+            requested_row = {
+                "requested": family, "ran": not substituted, "backend": first.backend,
+                "reason": (f"{family} is not installed; {first.backend} ran in its place") if substituted else None,
+            }
         else:
             families = [f for f in ZOO if f != zoo_member]
             requested_row = {
@@ -803,6 +1122,10 @@ def fit_predict(
         "latest_bar": _iso(features.index[-1]),
         "signal": _SIGNAL_BY_DIRECTION[direction],
         "labelled_samples": n,
+        "class_balance": {
+            **class_balance(y01[np.isfinite(y01)]),
+            "neutral_rows": int(n - known_rows),
+        },
         "predictions": predictions,
         "latest_score": _finite(2.0 * float(selected.latest_prob) - 1.0),
     }

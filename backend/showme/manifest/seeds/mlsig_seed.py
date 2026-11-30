@@ -106,8 +106,46 @@ def mlsig() -> FunctionManifest:
                 label="Label type",
                 control=ControlKind.SELECT,
                 required=True,
-                description="Regression on return, or up/down classification.",
-                options=["regression_return", "binary_updown", "ternary_signal"],
+                description=(
+                    "Target the model learns. binary_updown is the sign of the forward return. "
+                    "fixed_horizon, mean_reversion, trend_scanning and bollinger are label generators; "
+                    "each sets the purge length to its own horizon and the report shows class balance. "
+                    "regression_return and ternary_signal are declared but not built."
+                ),
+                options=[
+                    "binary_updown",
+                    "fixed_horizon",
+                    "mean_reversion",
+                    "trend_scanning",
+                    "bollinger",
+                    "regression_return",
+                    "ternary_signal",
+                ],
+            ),
+            InputSpec(
+                name="label_threshold",
+                label="Fixed-horizon threshold",
+                control=ControlKind.NUMBER,
+                required=False,
+                description=(
+                    "fixed_horizon only: a forward return inside plus or minus this fraction of price "
+                    "is labelled flat (0). 0 labels every bar up or down."
+                ),
+                min=0.0,
+                max=0.2,
+                step=0.001,
+                unit="fraction",
+            ),
+            InputSpec(
+                name="label_k_sigma",
+                label="Band width (sigma)",
+                control=ControlKind.NUMBER,
+                required=False,
+                description="mean_reversion and bollinger only: stretch or band width in standard deviations of log price.",
+                min=0.5,
+                max=5.0,
+                step=0.1,
+                unit="sigma",
             ),
             InputSpec(
                 name="model_family",
@@ -233,6 +271,8 @@ def mlsig() -> FunctionManifest:
             # Matches the horizon the routed run uses (_agent_runtime sets horizon 1).
             "label_horizon": 1,
             "label_type": "binary_updown",
+            "label_threshold": 0.0,
+            "label_k_sigma": 2.0,
             "model_family": "auto",
             "selection_rule": "oos_logloss",
             "ensemble_k": 3,
