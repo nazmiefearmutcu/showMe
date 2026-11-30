@@ -242,13 +242,14 @@ def test_invalid_inputs_fall_back_to_the_default_overlay_and_say_so():
 # ── honest states for requests that cannot be served ─────────────────
 
 
-def test_non_us_curve_with_a_date_range_is_unavailable_without_a_network_call():
+def test_unwired_country_with_a_date_range_is_unavailable_without_a_network_call():
+    # EA, JP and CA have dated history (see test_crvf_dated_sovereign.py); other countries do not.
     client = _DailyFredCSV()
-    res = _run(_fn(client).execute(country="JP", lookback="1Y"))
+    res = _run(_fn(client).execute(country="TR", lookback="1Y"))
     assert res.data["status"] == "provider_unavailable"
     assert res.data["rows"] == []
-    assert "Dates and lookback presets are wired only for the US" in res.data["reason"]
     assert client.urls == []
+
 
 
 def test_model_curve_with_a_date_range_is_unavailable_not_a_substitute():
@@ -260,20 +261,23 @@ def test_model_curve_with_a_date_range_is_unavailable_not_a_substitute():
     assert client.urls == []
 
 
-def test_compare_overlays_are_not_drawn_for_a_dated_request(monkeypatch):
-    async def _no_compare_fetch():
-        raise AssertionError("a dated request must not fetch compare curves")
+def test_compare_overlays_are_drawn_on_a_dated_request_from_their_own_history(monkeypatch):
+    # A dated request reads the compare curve's dated history instead of the latest-only curve.
+    async def _ecb_history(start):
+        return {"10Y": [("2026-06-10", 2.7)]}, None
 
-    monkeypatch.setitem(crvf_module._SOVEREIGN_FETCH, "EA", _no_compare_fetch)
+    async def _no_latest_fetch():
+        raise AssertionError("a dated request must not fetch the latest compare curve")
+
+    monkeypatch.setitem(crvf_module._SOVEREIGN_HISTORY_FETCH, "EA", _ecb_history)
+    monkeypatch.setitem(crvf_module._SOVEREIGN_FETCH, "EA", _no_latest_fetch)
     res = _run(_fn(_DailyFredCSV()).execute(country="US", compare=["EA"], end_date="2026-06-10"))
     assert res.data["compare_status"] == [
-        {
-            "id": "EA",
-            "status": "not_in_range",
-            "reason": "Compare overlays show the latest curve only; clear the date range or lookback to overlay them.",
-        }
+        {"id": "EA", "status": "ok", "tenors": 1, "as_of": "2026-06-10"}
     ]
+    assert any(c["id"] == "ea-anchor" for c in res.data["curves"])
     assert not any(c["id"] == "ea-latest" for c in res.data["curves"])
+
 
 
 # ── keyed adapter: the same presets from its own history ─────────────

@@ -96,8 +96,8 @@ def crvf() -> FunctionManifest:
                 required=False,
                 description=(
                     "Compare the curve with the level one lookback ago: 1D, 5D (7 calendar days),"
-                    " 1M, 3M or 1Y. Unset keeps the 1W, 1M, 3M and 1Y snapshot overlay. US curve only;"
-                    " needs Live FRED."
+                    " 1M, 3M or 1Y. Unset keeps the 1W, 1M, 3M and 1Y snapshot overlay. Works for US (FRED),"
+                    " EA (ECB), JP (MoF) and CA (Bank of Canada) history; needs Live."
                 ),
                 options=["1D", "5D", "1M", "3M", "1Y"],
             ),
@@ -107,8 +107,8 @@ def crvf() -> FunctionManifest:
                 control=ControlKind.TEXT,
                 required=False,
                 description=(
-                    "Compare against the US curve on this date (YYYY-MM-DD). Overrides the lookback."
-                    " US curve only; needs Live FRED."
+                    "Compare with the curve on this date (YYYY-MM-DD). Overrides the lookback."
+                    " Works for US, EA, JP and CA history; needs Live."
                 ),
             ),
             InputSpec(
@@ -117,28 +117,16 @@ def crvf() -> FunctionManifest:
                 control=ControlKind.TEXT,
                 required=False,
                 description=(
-                    "Show the US curve as published on this date (YYYY-MM-DD): the latest FRED"
-                    " observation on or before it. Unset means the latest curve. Needs Live FRED."
+                    "Show the curve as published on this date (YYYY-MM-DD): the latest observation from"
+                    " the same publisher on or before it. Unset means the latest curve. Works for US,"
+                    " EA, JP and CA history; needs Live."
                 ),
-            ),
-            InputSpec(
-                name="provider_mode",
-                label="Data mode",
-                control=ControlKind.PROVIDER_MODE,
-                required=False,
-                description="Preferred provider mode; chain may downgrade and report it.",
-                options=[
-                    DataMode.LIVE_OFFICIAL.value,
-                    DataMode.MODELED.value,
-                    DataMode.CACHED_SNAPSHOT.value,
-                ],
             ),
         ],
         defaults={
             "country": "US",
             "tenors": ["3M", "6M", "1Y", "2Y", "5Y", "10Y", "30Y"],
             "live_curve": True,
-            "provider_mode": DataMode.LIVE_OFFICIAL.value,
         },
         provider_chain=ProviderChain(
             primary="fred",
@@ -195,9 +183,9 @@ def crvf() -> FunctionManifest:
             " tenor with its own observation date. Other non-US countries return ``status=provider_unavailable``"
             " with no rows, because no curve is wired for them and the US levels are never shown under another"
             " country's label. ``lookback`` (1D, 5D, 1M, 3M, 1Y) compares the curve with the level one lookback"
-            " ago, and ``start_date``/``end_date`` (YYYY-MM-DD) draw the curve as published on a date from the"
-            " FRED history; both are US-only and need the live FRED path, and compare overlays stay latest-only"
-            " while a dated request is shown. ``compare`` overlays other curves on the same tenor axis. A failed or empty"
+            " ago, and ``start_date``/``end_date`` (YYYY-MM-DD) draw the curve as published on a date from that"
+            " country's own history (FRED for US, ECB for EA, MoF for JP, Bank of Canada for CA). A dated request"
+            " also draws each ``compare`` overlay on the same dates. A failed or empty"
             " live US request also returns status=provider_unavailable; computed_model is served only with"
             " live_curve=false or reference=true. Each row's"
             " ``as_of`` is its FRED observation date (null when the provider does not report one)."

@@ -187,3 +187,47 @@ describe("CRVF pane — dated view notes", () => {
     expect(period().getByRole("button", { name: "Clear dates" })).toBeInTheDocument();
   });
 });
+
+describe("CRVF pane — dated compare overlays", () => {
+  it("sends the compare overlay together with a lookback, so it is drawn on the same dates", () => {
+    render(<CRVFPane code="CRVF" symbol="US10Y" />);
+    const compare = within(screen.getByRole("group", { name: "Compare curves" }));
+    fireEvent.click(compare.getByRole("button", { name: "EA" }));
+    fireEvent.click(period().getByRole("button", { name: "1Y" }));
+    expect(lastParams).toEqual({ compare: ["EA"], lookback: "1Y" });
+  });
+
+  it("describes a dated overlay as drawn on the same dates, not as latest-only", () => {
+    okPayload({
+      applied: true,
+      lookback: "1Y",
+      anchor_date: "2026-11-05",
+      comparison_date: "2025-11-05",
+      warnings: [],
+    });
+    const payload = mockFn.data?.data as { curves?: unknown[]; compare_status?: unknown[] };
+    payload.curves = [
+      {
+        id: "today",
+        label: "As of 2026-11-05",
+        source: "FRED DGS* Treasury curve",
+        target_date: "2026-11-05",
+        available_tenors: 1,
+        points: [{ tenor: "10Y", tenor_years: 10, yield: 4.2, as_of: "2026-11-05" }],
+      },
+      {
+        id: "ea-anchor",
+        label: "Euro area AAA (ECB) as of 2026-11-05",
+        source: "Euro area AAA (ECB): ECB AAA government spot curve (Svensson)",
+        target_date: "2026-11-05",
+        available_tenors: 1,
+        points: [{ tenor: "10Y", tenor_years: 10, yield: 2.7, as_of: "2026-11-05" }],
+      },
+    ];
+    payload.compare_status = [{ id: "EA", status: "ok", tenors: 1, as_of: "2026-11-05" }];
+    render(<CRVFPane code="CRVF" symbol="US10Y" />);
+    expect(screen.getByText(/Dated curves use each publisher's observation/)).toBeInTheDocument();
+    expect(screen.queryByText(/latest curve only/)).toBeNull();
+    expect(screen.queryByText(/not_in_range/)).toBeNull();
+  });
+});

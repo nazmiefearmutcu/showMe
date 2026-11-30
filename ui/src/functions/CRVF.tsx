@@ -23,10 +23,11 @@
  *
  * The Period row sends `lookback` (1D, 5D, 1M, 3M, 1Y) to compare the curve with
  * the level one lookback ago, and `start_date` / `end_date` to draw the curve as
- * published on a date from the FRED history. Both are US Live FRED only; other
- * countries and the labelled model return the backend's explicit unavailable
- * state. Compare overlays stay latest-only, so they are not drawn for a dated
- * request. Invalid or ignored dates are shown in the pane, never guessed.
+ * published on a date from its publisher's history: FRED for US, and the ECB, MoF
+ * and Bank of Canada histories for EA, JP and CA. A dated request draws each
+ * Compare overlay on the same dates from its own history. The labelled model and
+ * unwired countries return the backend's explicit unavailable state. Invalid or
+ * ignored dates are shown in the pane, never guessed.
  */
 import { useMemo, useState, type CSSProperties } from "react";
 import {
@@ -432,7 +433,7 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
               height={230}
               source={chartSource}
               asOf={asOf}
-              note={overlayNote(curves, sourceMode, compareFailures)}
+              note={overlayNote(curves, sourceMode, compareFailures, dateRange?.applied === true)}
               exportName="crvf-curves"
               testId="crvf-overlay"
             />
@@ -581,7 +582,7 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
                 key={option}
                 type="button"
                 aria-pressed={on}
-                title={`Compare the curve with the level ${LOOKBACK_TEXT[option]} (US, Live FRED)`}
+                title={`Compare the curve with the level ${LOOKBACK_TEXT[option]} (Live: US FRED, EA, JP and CA history)`}
                 onClick={() => setLookback(on ? "" : option)}
                 style={on ? tenorChipOnStyle : tenorChipStyle}
               >
@@ -677,6 +678,7 @@ function overlayNote(
   curves: CRVFCurve[],
   sourceMode: string,
   failures: CRVFCompareStatus[],
+  dated: boolean,
 ): string {
   const official = sourceMode === "sovereign_official";
   const parts: string[] = [];
@@ -689,11 +691,17 @@ function overlayNote(
         : "Single curve: the overlay needs FRED history to draw earlier curves.",
     );
   }
-  parts.push(
-    official
-      ? "Each curve is the latest published yield per tenor from its official publisher; a gap means the publisher has no such tenor."
-      : "FRED snapshots use the observation on or before each date (7-day tolerance); official overlays use their latest published yield per tenor. A gap means no observation.",
-  );
+  if (dated) {
+    parts.push(
+      "Dated curves use each publisher's observation on or before the date (7-day tolerance), so the overlays share the same dates. A gap means no observation.",
+    );
+  } else {
+    parts.push(
+      official
+        ? "Each curve is the latest published yield per tenor from its official publisher; a gap means the publisher has no such tenor."
+        : "FRED snapshots use the observation on or before each date (7-day tolerance); official overlays use their latest published yield per tenor. A gap means no observation.",
+    );
+  }
   if (failures.length) {
     parts.push(
       `Not drawn: ${failures.map((s) => `${s.id} (${s.reason ?? s.status})`).join("; ")}.`,
