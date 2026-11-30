@@ -2258,6 +2258,14 @@
       "why": "params expression not resolvable (ConditionalExpression)"
     },
     {
+      "where": "ui/src/functions/ECBS.tsx:116",
+      "why": "code not resolvable to a registry entry"
+    },
+    {
+      "where": "ui/src/functions/EUST.tsx:114",
+      "why": "code not resolvable to a registry entry"
+    },
+    {
       "where": "ui/src/functions/EVALRPT.tsx:326",
       "why": "params expression not resolvable (Identifier)"
     },
