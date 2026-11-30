@@ -7,6 +7,7 @@ import {
   legResolutionProblem,
   occSymbol,
   planOptionBasket,
+  planPaperBasket,
   type BasketLegInput,
 } from "./OSA-basket";
 
@@ -96,3 +97,69 @@ describe("planOptionBasket", () => {
     expect(plan.ok).toBe(false);
   });
 });
+
+describe("freeze quantity", () => {
+  it("refuses a leg whose quantity exceeds a published freeze quantity", () => {
+    expect(legResolutionProblem(leg({ qty: 3, freezeQuantity: 2 }), TODAY)).toBe(
+      "quantity 3 exceeds the freeze quantity 2; split the order",
+    );
+    const plan = planOptionBasket([leg(), leg({ qty: -5, freezeQuantity: 4 })], TODAY);
+    expect(plan.ok).toBe(false);
+    if (plan.ok) return;
+    expect(plan.failures.map((f) => f.index)).toEqual([1]);
+  });
+
+  it("does not check a leg when no freeze quantity is published (null)", () => {
+    expect(legResolutionProblem(leg({ qty: 50, freezeQuantity: null }), TODAY)).toBeNull();
+    expect(legResolutionProblem(leg({ qty: 50 }), TODAY)).toBeNull();
+  });
+});
+
+describe("planPaperBasket", () => {
+  it("prices each leg from the model premium per contract (premium x 100), sells first", () => {
+    const plan = planPaperBasket(
+      [leg({ strike: 200, qty: 2 }), leg({ strike: 190, qty: -1 })],
+      [3.25, 5.1],
+      "paper:pf_0123456789ab",
+      TODAY,
+    );
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.legs.map((l) => [l.index, l.side, l.quantity, l.order_type])).toEqual([
+      [1, "sell", 1, "market"],
+      [0, "buy", 2, "market"],
+    ]);
+    expect(plan.legs[0].model_price).toBe(510);
+    expect(plan.legs[1].model_price).toBe(325);
+    expect(plan.legs[0].symbol).toBe("AAPL  261218C00190000");
+    expect(plan.legs.every((l) => l.broker === "paper:pf_0123456789ab")).toBe(true);
+  });
+
+  it("refuses the whole basket and names the leg with no premium, sending nothing", () => {
+    const plan = planPaperBasket(
+      [leg(), leg({ strike: 200 }), leg({ strike: 210, qty: -1 })],
+      [3, null, undefined],
+      "paper:pf_0123456789ab",
+      TODAY,
+    );
+    expect(plan.ok).toBe(false);
+    if (plan.ok) return;
+    expect(plan.failures).toEqual([
+      { index: 1, reason: "no model premium for this leg yet" },
+      { index: 2, reason: "no model premium for this leg yet" },
+    ]);
+  });
+
+  it("passes the contract refusal through, naming the failing leg by position", () => {
+    const plan = planPaperBasket(
+      [leg(), leg({ expiry: null })],
+      [3, 4],
+      "paper:pf_0123456789ab",
+      TODAY,
+    );
+    expect(plan.ok).toBe(false);
+    if (plan.ok) return;
+    expect(plan.failures[0]).toEqual({ index: 1, reason: "expiry is not set" });
+  });
+});
+

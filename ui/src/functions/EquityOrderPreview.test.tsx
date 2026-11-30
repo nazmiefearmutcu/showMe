@@ -1,6 +1,6 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { EquityOrderPreview } from "./EquityOrderPreview";
+import { EquityOrderPreview, lotGateFor } from "./EquityOrderPreview";
 
 const sidecarFetch = vi.fn();
 vi.mock("@/lib/sidecar", () => ({
@@ -62,7 +62,7 @@ describe("EquityOrderPreview", () => {
       "alpaca GET /v2/account",
     );
     expect(screen.getByTestId("equity-preview-source").textContent).toContain(
-      "Product type is previewed only",
+      "The product type is sent with the order",
     );
   });
 
@@ -169,5 +169,70 @@ describe("EquityOrderPreview", () => {
     const { container } = render(<EquityOrderPreview {...PROPS} quantity={0} />);
     expect(container.firstChild).toBeNull();
     expect(sidecarFetch).not.toHaveBeenCalled();
+  });
+
+  it("reports an ok gate when the lot size and product type clear", async () => {
+    sidecarFetch.mockResolvedValue(READY);
+    const onGateChange = vi.fn();
+    render(<EquityOrderPreview {...PROPS} onGateChange={onGateChange} />);
+    await waitFor(() =>
+      expect(onGateChange).toHaveBeenLastCalledWith({ status: "ok" }),
+    );
+  });
+
+  it("reports a blocked gate naming the lot error, so the ticket cannot submit", async () => {
+    sidecarFetch.mockResolvedValue({
+      ...READY,
+      preview: { ...READY.preview, lot_error: "quantity 2.5 is not a multiple of the lot size 1" },
+    });
+    const onGateChange = vi.fn();
+    render(<EquityOrderPreview {...PROPS} onGateChange={onGateChange} />);
+    await waitFor(() =>
+      expect(onGateChange).toHaveBeenLastCalledWith({
+        status: "blocked",
+        reason: "quantity 2.5 is not a multiple of the lot size 1",
+      }),
+    );
+  });
+
+  it("blocks a product type the account does not offer and reports it upward", async () => {
+    sidecarFetch.mockResolvedValue(READY);
+    const onGateChange = vi.fn();
+    const onProductTypeChange = vi.fn();
+    render(
+      <EquityOrderPreview
+        {...PROPS}
+        productType="margin"
+        onProductTypeChange={onProductTypeChange}
+        onGateChange={onGateChange}
+      />,
+    );
+    await waitFor(() =>
+      expect(onGateChange).toHaveBeenLastCalledWith({
+        status: "blocked",
+        reason: "product type 'margin' is not offered by this account",
+      }),
+    );
+  });
+
+  it("reports the chosen product type to the ticket when the selector changes", async () => {
+    sidecarFetch.mockResolvedValue(READY);
+    const onProductTypeChange = vi.fn();
+    render(<EquityOrderPreview {...PROPS} onProductTypeChange={onProductTypeChange} />);
+    await waitFor(() =>
+      expect(screen.getByTestId("equity-preview-product")).toBeInTheDocument(),
+    );
+    (screen.getByTestId("equity-preview-product") as HTMLSelectElement).value = "intraday";
+    screen.getByTestId("equity-preview-product").dispatchEvent(new Event("change", { bubbles: true }));
+    expect(onProductTypeChange).toHaveBeenCalledWith("intraday");
+  });
+
+  it("keeps the gate pending while the preview loads and blocks when it fails", () => {
+    expect(lotGateFor({ status: "loading" }, "delivery").status).toBe("pending");
+    expect(lotGateFor({ status: "idle" }, "delivery").status).toBe("pending");
+    expect(lotGateFor({ status: "error", message: "down" }, "delivery")).toEqual({
+      status: "blocked",
+      reason: "lot size not verified: down",
+    });
   });
 });

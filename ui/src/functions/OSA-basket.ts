@@ -24,6 +24,11 @@ export interface BasketLegInput {
   type: TemplateSide | null;
   /** Signed quantity: positive buys, negative sells. */
   qty: number;
+  /**
+   * Exchange freeze quantity for the contract, in contracts. Null when no
+   * connected source publishes it, in which case the leg is not checked.
+   */
+  freezeQuantity?: number | null;
 }
 
 export interface PlannedBasketLeg {
@@ -41,6 +46,24 @@ export interface BasketLegFailure {
 
 export type BasketPlan =
   { ok: true; legs: PlannedBasketLeg[] } | { ok: false; failures: BasketLegFailure[] };
+
+/** Shares per option contract. Premiums are quoted per share. */
+export const OPTION_MULTIPLIER = 100;
+
+/** One order of a paper basket, in the shape the PAPR basket action takes. */
+export interface PaperBasketLeg {
+  index: number;
+  broker: string;
+  symbol: string;
+  side: "buy" | "sell";
+  quantity: number;
+  order_type: "market";
+  /** Per-contract price from the OSA model (premium x 100). Labelled model-priced. */
+  model_price: number;
+}
+
+export type PaperBasketPlan =
+  { ok: true; legs: PaperBasketLeg[] } | { ok: false; failures: BasketLegFailure[] };
 
 const ROOT_RE = /^[A-Z]{1,6}$/;
 const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -117,6 +140,11 @@ export function legResolutionProblem(
   if (occSymbol(leg.underlying, leg.expiry, leg.type, leg.strike) == null) {
     return "strike cannot be expressed as a contract (use up to three decimals)";
   }
+  if (leg.freezeQuantity != null && Number.isFinite(leg.freezeQuantity)) {
+    if (Math.abs(leg.qty) > leg.freezeQuantity) {
+      return `quantity ${Math.abs(leg.qty)} exceeds the freeze quantity ${leg.freezeQuantity}; split the order`;
+    }
+  }
   return null;
 }
 
@@ -156,4 +184,44 @@ export function planOptionBasket(
   const sells = resolved.filter((l) => l.side === "sell");
   const buys = resolved.filter((l) => l.side === "buy");
   return { ok: true, legs: [...sells, ...buys] };
+}
+
+/**
+ * Plans a paper basket: the all-or-nothing contract plan, then one market order
+ * per leg priced from the OSA model premium (per share x 100). A leg with no
+ * usable premium refuses the whole basket and is named by its position, so a
+ * partial basket is never sent. `premiums[i]` is the premium of leg i, or null.
+ */
+export function planPaperBasket(
+  legs: readonly BasketLegInput[],
+  premiums: readonly (number | null | undefined)[],
+  paperBroker: string,
+  today: Date = new Date(),
+): PaperBasketPlan {
+  const plan = planOptionBasket(legs, today);
+  if (!plan.ok) return plan;
+  const failures: BasketLegFailure[] = [];
+  const out: PaperBasketLeg[] = [];
+  for (const planned of plan.legs) {
+    const premium = premiums[planned.index];
+    if (premium == null || !Number.isFinite(premium) || premium <= 0) {
+      failures.push({ index: planned.index, reason: "no model premium for this leg yet" });
+      continue;
+    }
+    out.push({
+      index: planned.index,
+      broker: paperBroker,
+      symbol: planned.symbol,
+      side: planned.side,
+      quantity: planned.quantity,
+      order_type: "market",
+      model_price: Math.round(premium * OPTION_MULTIPLIER * 10000) / 10000,
+    });
+  }
+  if (failures.length > 0) {
+    // Named in the order the user entered the legs, not the planner's sell-first order.
+    failures.sort((a, b) => a.index - b.index);
+    return { ok: false, failures };
+  }
+  return { ok: true, legs: out };
 }

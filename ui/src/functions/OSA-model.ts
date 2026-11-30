@@ -176,6 +176,8 @@ export interface SavedStrategy {
     type: TemplateSide;
     expiry: number | null;
     vol: number | null;
+    /** Listed expiry as YYYY-MM-DD, needed to resolve an option contract. Optional. */
+    expiryDate?: string | null;
   }>;
 }
 
@@ -201,13 +203,15 @@ function sanitizeSaved(raw: unknown): SavedStrategy | null {
     if (typeof leg.qty !== "number" || !Number.isFinite(leg.qty) || leg.qty === 0)
       return null;
     if (!isSide(leg.type)) return null;
-    legs.push({
+    const kept: SavedStrategy["legs"][number] = {
       qty: leg.qty,
       strike: positiveOrNull(leg.strike),
       type: leg.type,
       expiry: positiveOrNull(leg.expiry),
       vol: positiveOrNull(leg.vol),
-    });
+    };
+    if (typeof leg.expiryDate === "string" && leg.expiryDate !== "") kept.expiryDate = leg.expiryDate;
+    legs.push(kept);
   }
   return {
     name: rec.name.trim(),
@@ -215,6 +219,40 @@ function sanitizeSaved(raw: unknown): SavedStrategy | null {
     preset: typeof rec.preset === "string" ? rec.preset : "custom",
     legs,
   };
+}
+
+/**
+ * Converts the server library (snake_case rows from GET /api/osa/strategies)
+ * into the local shape. Rows that fail the same checks as local storage are dropped.
+ */
+export function libraryFromServer(rows: unknown): SavedStrategy[] {
+  if (!Array.isArray(rows)) return [];
+  const out: SavedStrategy[] = [];
+  for (const row of rows) {
+    if (typeof row !== "object" || row === null) continue;
+    const rec = row as Record<string, unknown>;
+    const rawLegs = Array.isArray(rec.legs) ? rec.legs : [];
+    const legs = rawLegs.map((l) => {
+      const leg = typeof l === "object" && l !== null ? (l as Record<string, unknown>) : {};
+      const mapped: Record<string, unknown> = {
+        qty: leg.qty,
+        strike: leg.strike,
+        type: leg.type,
+        expiry: leg.expiry,
+        vol: leg.vol,
+      };
+      if (typeof leg.expiry_date === "string") mapped.expiryDate = leg.expiry_date;
+      return mapped;
+    });
+    const parsed = sanitizeSaved({ name: rec.name, savedAt: rec.saved_at, preset: rec.preset, legs });
+    if (parsed) out.push(parsed);
+  }
+  return out.slice(0, LIBRARY_MAX);
+}
+
+/** Mirrors the library into browser storage so it survives when the app library is unreachable. */
+export function mirrorLibrary(items: SavedStrategy[]): boolean {
+  return writeLibrary(items.slice(0, LIBRARY_MAX), safeStorage());
 }
 
 /** Reads the library. Storage that is blocked or corrupt yields an empty list. */

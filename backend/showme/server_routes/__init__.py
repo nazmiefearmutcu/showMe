@@ -64,6 +64,7 @@ def register_routes(app: FastAPI, *, deps: AppDeps) -> None:
         bots,
         broker,
         exchange,
+        osa_strategies,
         flowmap_ws,
         function_index,
         health,
@@ -109,6 +110,7 @@ def register_routes(app: FastAPI, *, deps: AppDeps) -> None:
     portfolio.register(app, deps)
     portfolio_aggregate.register(app, deps)
     broker.register(app, deps)
+    osa_strategies.register(app, deps)
     exchange.register(app, deps)
     instant.register(app, deps)
     integrations.register(app, deps)

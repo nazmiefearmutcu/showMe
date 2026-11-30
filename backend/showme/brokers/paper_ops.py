@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import re
 import uuid
 from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime, timezone
@@ -31,6 +32,8 @@ QUOTE_TIMEOUT_S = 5.0
 # Offline placeholder quotes (quotes.fallback_quote_snapshot) are never a price.
 TEMPLATE_QUOTE_SOURCE = "showme_quote_template"
 _TARGET_LOCKS: dict[tuple[str, str], asyncio.Lock] = {}
+# OCC option symbol: padded root, YYMMDD, C or P, strike x1000 in eight digits.
+_OCC_RE = re.compile(r"^[A-Z]{1,6} *\d{6}[CP]\d{8}$")
 
 
 def _now() -> str:
@@ -257,6 +260,21 @@ def _validate_leg(index: int, leg: Any, basket_id: str, confirmations: dict[str,
     except KeyError as exc:
         raise BrokerError(f"unknown account {name}") from exc
     live = not _is_paper(broker)
+    model_price: float | None = None
+    model_raw = leg.get("model_price")
+    if model_raw not in (None, ""):
+        # A per-contract model price (OSA premium x 100) for an OCC option leg on
+        # a PAPER portfolio. It is labelled model-priced everywhere it appears.
+        if live:
+            raise BrokerError("model_price is only accepted for PAPER portfolios")
+        if not _OCC_RE.match(symbol):
+            raise BrokerError("model_price is only accepted for OCC option symbols")
+        try:
+            model_price = float(model_raw)
+        except (TypeError, ValueError) as exc:
+            raise BrokerError("model_price must be numeric") from exc
+        if not math.isfinite(model_price) or model_price <= 0:
+            raise BrokerError("model_price must be a positive finite number")
     if live:
         # Live venues do not take margin fields here; refuse rather than
         # silently placing a simplified order (same rule as /api/broker/orders).
@@ -287,6 +305,7 @@ def _validate_leg(index: int, leg: Any, basket_id: str, confirmations: dict[str,
         "margin_mode": leg.get("margin_mode", "cross"),
         "reduce_only": bool(leg.get("reduce_only", False)),
         "client_id": str(leg.get("client_id") or f"{basket_id}:{index}"),
+        "model_price": model_price,
         "label": PAPER_LABEL if not live else "LIVE",
     }
 
@@ -330,22 +349,29 @@ async def run_basket(
     priced: dict[str, tuple[float | None, str | None]] = {}
     rows: list[dict[str, Any]] = []
     for leg in normalized:
-        price: float | None = None
-        stamp: str | None = None
-        if leg["symbol"] not in priced:
-            price, stamp, _err = await last_price(leg["symbol"], quote_fn)
-            priced[leg["symbol"]] = (price, stamp)
-        price, stamp = priced[leg["symbol"]]
+        if leg.get("model_price") is not None:
+            # Option leg priced from the OSA model: no quote is fetched, and the
+            # row says so. The price is never presented as a live quote.
+            price: float | None = float(leg["model_price"])
+            stamp: str | None = None
+            source: str | None = "model"
+        else:
+            if leg["symbol"] not in priced:
+                live_price, live_stamp, _err = await last_price(leg["symbol"], quote_fn)
+                priced[leg["symbol"]] = (live_price, live_stamp)
+            price, stamp = priced[leg["symbol"]]
+            source = "live" if price is not None else None
         notional = leg["quantity"] * price if price is not None else None
         row = {
             "index": leg["index"],
             "broker": leg["broker"],
-            "label": leg["label"],
+            "label": leg["label"] if source != "model" else f"{leg['label']} model-priced",
             "symbol": leg["symbol"],
             "side": leg["side"],
             "quantity": leg["quantity"],
             "order_type": leg["order_type"],
             "reference_price": price,
+            "price_source": source,
             "quote_ts": stamp,
             "notional": notional,
             "client_id": leg["client_id"],
@@ -369,6 +395,7 @@ async def run_basket(
         "failed": failed,
         "total_notional": total_notional,
         "unpriced_symbols": unpriced,
+        "model_priced_legs": sum(1 for r in rows if r.get("price_source") == "model"),
         "legs": rows,
         "errors": [],
         "as_of": _now(),
