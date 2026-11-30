@@ -2301,7 +2301,7 @@
       "why": "code not resolvable to a registry entry"
     },
     {
-      "where": "ui/src/functions/MNA.tsx:522",
+      "where": "ui/src/functions/MNA.tsx:538",
       "why": "params expression not resolvable (Identifier)"
     },
     {
