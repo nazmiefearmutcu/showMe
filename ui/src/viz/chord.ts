@@ -10,6 +10,8 @@
  * values are not flows and are never drawn.
  */
 
+import { resolveCssColor, withAlpha } from "./theme";
+
 export type ChordMatrix = readonly (readonly (number | null)[])[];
 
 export interface Arc {
@@ -236,4 +238,13 @@ export function groupLabel(g: Arc, radius: number): GroupLabel {
 /** Whether an arc is wide enough (in pixels at `radius`) to carry its label. */
 export function arcVisible(g: Arc, radius: number, minPx = 8): boolean {
   return (g.end - g.start) * radius >= minPx;
+}
+
+/**
+ * Fill colour of one ribbon. A caller colour (a `var(--token)` or a plain colour, resolved for canvas)
+ * replaces the default series colour; a ribbon is dimmed when another group is hovered.
+ */
+export function ribbonFill(custom: string | null | undefined, base: string, active: boolean): string {
+  const color = custom ? resolveCssColor(custom) : base;
+  return withAlpha(color, active ? 0.5 : 0.06);
 }

@@ -13,6 +13,7 @@ import {
   ribbonAt,
   ribbonSegments,
   segmentsPolygon,
+  ribbonFill,
 } from "./chord";
 
 // Flows: 0→1 = 10, 1→0 = 4, 1→2 = 6, 2→1 = 2. Diagonal and nulls are not flows.
@@ -176,5 +177,24 @@ describe("geometry", () => {
   it("hides arcs too small to carry a label", () => {
     expect(arcVisible({ start: 0, end: 0.001 }, 100)).toBe(false);
     expect(arcVisible({ start: 0, end: 0.2 }, 100)).toBe(true);
+  });
+});
+
+describe("ribbonFill", () => {
+  it("uses the default series colour when the caller gives none", () => {
+    expect(ribbonFill(null, "#5aa9ff", true)).toBe("rgba(90, 169, 255, 0.5)");
+    expect(ribbonFill(undefined, "#5aa9ff", true)).toBe("rgba(90, 169, 255, 0.5)");
+  });
+
+  it("uses the caller colour in place of the series colour", () => {
+    expect(ribbonFill("#00ff00", "#5aa9ff", true)).toBe("rgba(0, 255, 0, 0.5)");
+  });
+
+  it("resolves a theme token for canvas, using its fallback when the token is not defined", () => {
+    expect(ribbonFill("var(--positive, #10b981)", "#5aa9ff", true)).toBe("rgba(16, 185, 129, 0.5)");
+  });
+
+  it("dims ribbons that are not part of the hovered group", () => {
+    expect(ribbonFill("#00ff00", "#5aa9ff", false)).toBe("rgba(0, 255, 0, 0.06)");
   });
 });

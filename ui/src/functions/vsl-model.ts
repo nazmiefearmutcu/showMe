@@ -211,6 +211,8 @@ export interface VslMapMarker {
   label: string;
   category: string;
   detail: string[];
+  /** Reported heading in degrees; null is drawn as no arrow. */
+  heading?: number | null;
 }
 
 /** Stable id for a vessel pin, shared by the map marker and the selection handler. */
@@ -226,6 +228,7 @@ export function vesselMarkers(vessels: readonly VslVessel[]): VslMapMarker[] {
     lon: v.lon,
     label: vesselLabel(v),
     category: speedBandLabel(v.speed_band),
+    heading: v.heading,
     detail: [
       `Speed: ${formatKn(v.sog)}`,
       `Heading: ${v.heading == null ? "not reported" : `${Math.round(v.heading)}°`}`,
@@ -256,6 +259,7 @@ export function trailMarkers(points: readonly VslTrackPoint[], mmsi: number | nu
       lon: p.lon,
       label: `Fix ${formatAsOf(p.ts)}`,
       category: TRAIL_CATEGORY,
+      heading: p.heading,
       detail: [`Speed: ${formatKn(p.sog)}`, `Heading: ${p.heading == null ? "not reported" : `${Math.round(p.heading)}°`}`],
     }));
 }
