@@ -48,9 +48,17 @@ describe("alertServerCondition", () => {
     ).toBe("AAPL.change_pct < -2.5");
   });
 
-  it("returns null for cross directions the server cannot evaluate", () => {
-    expect(alertServerCondition(row({ direction: "cross_up" }))).toBeNull();
-    expect(alertServerCondition(row({ direction: "cross_down" }))).toBeNull();
+  it("maps cross directions to the server's stateful crossing operators", () => {
+    expect(alertServerCondition(row({ direction: "cross_up", threshold: 200 }))).toBe(
+      "AAPL.price cross_above 200",
+    );
+    expect(alertServerCondition(row({ direction: "cross_down", threshold: 150.5 }))).toBe(
+      "AAPL.price cross_below 150.5",
+    );
+  });
+
+  it("returns null when the threshold cannot be written as a condition", () => {
+    expect(alertServerCondition(row({ direction: "cross_up", threshold: Number.NaN }))).toBeNull();
   });
 });
 
@@ -93,8 +101,19 @@ describe("syncAlertToServer", () => {
     expect(mockedRun).not.toHaveBeenCalled();
   });
 
-  it("reports cross rules as client-only without calling the server", async () => {
-    const out = await syncAlertToServer(row({ direction: "cross_up" }));
+  it("writes a crossing rule to the server with the cross operator", async () => {
+    mockedRun.mockResolvedValueOnce({
+      data: { id: "s-9", condition: "AAPL.price cross_above 200", evaluator_status: "running" },
+    } as never);
+    const out = await syncAlertToServer(row({ direction: "cross_up", threshold: 200 }));
+    expect(out.status).toBe("armed");
+    expect(mockedRun).toHaveBeenCalledTimes(1);
+    const [, payload] = mockedRun.mock.calls[0] as unknown as [string, { params: Record<string, unknown> }];
+    expect(payload.params.condition).toBe("AAPL.price cross_above 200");
+  });
+
+  it("reports a rule with an unwritable threshold as client-only without calling the server", async () => {
+    const out = await syncAlertToServer(row({ direction: "cross_up", threshold: Number.NaN }));
     expect(out.status).toBe("client_only");
     expect(mockedRun).not.toHaveBeenCalled();
   });

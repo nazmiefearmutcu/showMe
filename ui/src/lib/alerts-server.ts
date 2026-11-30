@@ -8,8 +8,9 @@
  * Honesty rules:
  *  - The pane never claims a rule is armed unless the server said so
  *    (`armed` / `evaluator_status` in the ALRT response).
- *  - A direction the server cannot evaluate (cross_up / cross_down on a quote)
- *    is reported as `client_only`, not silently dropped.
+ *  - A rule whose threshold cannot be written as a server condition is
+ *    reported as `client_only`, not silently dropped. Crossings are server
+ *    evaluated (cross_above / cross_below).
  *  - Network or sidecar failures come back as `error` with the reason.
  */
 import { runFunction } from "./functions";
@@ -44,10 +45,16 @@ export type SyncResult =
 /** A save must not hold the pane for the sidecar's 50 s read budget. */
 export const SERVER_WRITE_TIMEOUT_MS = 15_000;
 
-/** The server's `condition` grammar has no crossing operator for quotes. */
+/**
+ * Server `condition` operator per direction. Crossings use the server's
+ * stateful `cross_above` / `cross_below`: the sidecar keeps the last observed
+ * value per rule, so a crossing needs two passes, as it does in the pane.
+ */
 const SERVER_DIRECTION_OPS: Partial<Record<AlertDirection, string>> = {
   above: ">",
   below: "<",
+  cross_up: "cross_above",
+  cross_down: "cross_below",
 };
 
 /** Threshold as plain decimal text (the server grammar has no exponent form). */
@@ -122,7 +129,7 @@ export async function syncAlertToServer(row: AlertRow): Promise<SyncResult> {
   if (condition === null) {
     return {
       status: "client_only",
-      reason: `${row.direction.replace("_", " ")} is evaluated only while this pane is open`,
+      reason: "this threshold cannot be written as a server condition, so the rule is evaluated only while this pane is open",
     };
   }
   try {

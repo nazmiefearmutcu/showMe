@@ -982,7 +982,7 @@ export function ALRTPane({ code, symbol: routeSymbol }: FunctionPaneProps) {
   );
 
   const evaluator = evaluatorBadge(serverList?.evaluatorStatus ?? null, serverError);
-  // Rules the server cannot evaluate (cross directions on a quote).
+  // Rules that could not be written as a server condition (for example a non-finite threshold).
   const clientOnlyCount = rows?.filter((r) => alertServerCondition(r) === null).length ?? 0;
   const activeCount = rows?.filter((r) => r.active).length ?? 0;
   const firedCount = rows?.filter((r) => r.fired_count > 0).length ?? 0;
@@ -1022,7 +1022,7 @@ export function ALRTPane({ code, symbol: routeSymbol }: FunctionPaneProps) {
           >
             {evaluator.note}
             {clientOnlyCount > 0
-              ? ` ${clientOnlyCount} cross ${clientOnlyCount === 1 ? "rule watches" : "rules watch"} only while this pane is open.`
+              ? ` ${clientOnlyCount} ${clientOnlyCount === 1 ? "rule is" : "rules are"} not stored on the server and watch only while this pane is open.`
               : ""}
           </p>
           {saveNote ? (

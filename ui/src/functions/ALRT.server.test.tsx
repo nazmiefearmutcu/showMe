@@ -100,11 +100,11 @@ describe("describeSave", () => {
     expect(out.text).toMatch(/will not fire until it starts/);
   });
 
-  it("keeps cross rules honest about being client-only", () => {
+  it("keeps unwritable rules honest about being pane-only", () => {
     const out = describeSave(
       {
         status: "client_only",
-        reason: "cross up is evaluated only while this pane is open",
+        reason: "this threshold cannot be written as a server condition",
       },
       "running",
     );

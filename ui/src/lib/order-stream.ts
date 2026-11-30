@@ -2,7 +2,7 @@
  * Order state pushes from the sidecar (`/ws/trading/orders`).
  *
  * The sidecar publishes each order transition as it happens: accepted, filled,
- * cancelled (paper broker and Alpaca trade updates) and queued, rejected, failed
+ * cancelled (paper broker, Alpaca trade updates and Binance execution reports) and queued, rejected, failed
  * (order guard). This hook keeps the socket open, retries with a capped backoff,
  * and reports whether the push channel is live. Polling the order list stays in
  * place as the fallback, so the pane is never blind when the socket is down.
@@ -35,16 +35,25 @@ export interface AlpacaStreamStatus {
   stream_url?: string;
 }
 
+/** Binance user-data stream status: same shape as the Alpaca one. */
+export type BinanceStreamStatus = AlpacaStreamStatus;
+
 export type OrderStreamStatus = "connecting" | "live" | "down";
 
 export interface OrderStreamSnapshot {
   status: OrderStreamStatus;
   events: OrderPush[];
   alpaca: AlpacaStreamStatus | null;
+  binance: BinanceStreamStatus | null;
 }
 
 export type OrderFrame =
-  | { kind: "hello"; recent: OrderPush[]; alpaca: AlpacaStreamStatus | null }
+  | {
+      kind: "hello";
+      recent: OrderPush[];
+      alpaca: AlpacaStreamStatus | null;
+      binance: BinanceStreamStatus | null;
+    }
   | { kind: "order"; event: OrderPush };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -93,7 +102,12 @@ export function parseOrderFrame(raw: unknown): OrderFrame | null {
     const recent = Array.isArray(raw.recent)
       ? raw.recent.map(asOrderPush).filter((e): e is OrderPush => e !== null)
       : [];
-    return { kind: "hello", recent, alpaca: asAlpaca(raw.alpaca) };
+    return {
+      kind: "hello",
+      recent,
+      alpaca: asAlpaca(raw.alpaca),
+      binance: asAlpaca(raw.binance),
+    };
   }
   if (raw.type === "order") {
     const event = asOrderPush(raw);
@@ -125,6 +139,7 @@ export function useOrderStream(enabled = true): OrderStreamSnapshot {
     status: "connecting",
     events: [],
     alpaca: null,
+    binance: null,
   });
 
   useEffect(() => {
@@ -176,6 +191,7 @@ export function useOrderStream(enabled = true): OrderStreamSnapshot {
             status: "live",
             events: frame.recent.slice(-ORDER_PUSH_CAP),
             alpaca: frame.alpaca,
+            binance: frame.binance,
           });
         } else {
           setSnap((s) => ({

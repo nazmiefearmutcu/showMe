@@ -30,7 +30,7 @@ def _script(monkeypatch, sequences: dict[str, list[bool]]):
     """Each condition consumes its own scripted truth values, one per pass."""
     calls: dict[str, int] = {}
 
-    async def fake_evaluate(self, condition):
+    async def fake_evaluate(self, condition, prev_value=None):
         i = calls.get(condition, 0)
         calls[condition] = i + 1
         seq = sequences[condition]
@@ -183,7 +183,7 @@ def test_provider_error_does_not_rearm_edge(paths, monkeypatch):
     seq = [(True, {"value": 1.0}), (False, {"error": "no quote"}), (True, {"value": 1.0})]
     calls = {"i": 0}
 
-    async def fake_evaluate(self, condition):
+    async def fake_evaluate(self, condition, prev_value=None):
         i = calls["i"]
         calls["i"] = i + 1
         return seq[min(i, len(seq) - 1)]

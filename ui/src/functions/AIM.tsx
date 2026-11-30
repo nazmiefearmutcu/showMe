@@ -449,13 +449,18 @@ export function AIMPane({ code, symbol }: FunctionPaneProps) {
             onChange={(id) => setTab(id as TabId)}
           />
         </div>
-        {pushLive && stream.alpaca?.state === "not_configured" && (
+        {pushLive && (stream.alpaca?.state === "not_configured" || stream.binance?.state === "not_configured") && (
           <p
             data-testid="aim-alpaca-note"
             style={{ margin: "0 14px 6px", fontSize: 12, color: "var(--text-mute)" }}
           >
-            Alpaca trade updates are off: set ALPACA_PAPER_KEY and ALPACA_PAPER_SECRET to receive
-            fills as they happen. Paper fills and guard decisions already push.
+            {stream.alpaca?.state === "not_configured"
+              ? "Alpaca trade updates are off: set ALPACA_PAPER_KEY and ALPACA_PAPER_SECRET to receive fills as they happen. "
+              : ""}
+            {stream.binance?.state === "not_configured"
+              ? "Binance user-data updates are off: set BINANCE_API_KEY and BINANCE_API_SECRET to receive fills as they happen. "
+              : ""}
+            Paper fills and guard decisions already push.
           </p>
         )}
         <PaneBody>

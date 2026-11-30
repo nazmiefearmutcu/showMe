@@ -94,8 +94,10 @@ class Alert:
 # Condition grammar the evaluator in services/alert_engine.py understands:
 #   <SYMBOL>.<field> <op> <number>      e.g. AAPL.price > 200
 #   NEWS(<SYMBOL>).importance <op> <n>  e.g. NEWS(AAPL).importance >= 70
+#   <SYMBOL>.<field> cross_above|cross_below <number>   e.g. AAPL.price cross_above 200
 _QUOTE_RE = re.compile(
-    r"^\s*([A-Za-z0-9._\^]+)\.([A-Za-z_]+)\s*(>=|<=|==|!=|>|<|=)\s*(-?\d+(?:\.\d+)?)\s*$"
+    r"^\s*([A-Za-z0-9._\^]+)\.([A-Za-z_]+)\s*(cross_above|cross_below|>=|<=|==|!=|>|<|=)\s*(-?\d+(?:\.\d+)?)\s*$",
+    re.IGNORECASE,
 )
 _NEWS_RE = re.compile(
     r"^\s*NEWS\(([^)]+)\)\.importance\s*(>=|<=|==|!=|>|<|=)\s*(\d+(?:\.\d+)?)\s*$",
@@ -105,7 +107,15 @@ _NEWS_RE = re.compile(
 _QUOTE_FIELDS = frozenset({"price", "bid", "ask", "volume", "change_pct", "chg"})
 # Structured inputs declared by alrt_seed.py (field / direction).
 _SEED_FIELDS = frozenset({"price", "change_pct", "volume"})
-_SEED_DIRECTION_OPS = {"above": ">", "below": "<"}
+_SEED_DIRECTION_OPS = {
+    "above": ">",
+    "below": "<",
+    # Crossings are stateful: AlertEngine keeps the last observed value per rule.
+    "cross_up": "cross_above",
+    "cross_down": "cross_below",
+    "cross_above": "cross_above",
+    "cross_below": "cross_below",
+}
 _SYMBOL_RE = re.compile(r"^[A-Za-z0-9._\^]+$")
 
 
@@ -386,8 +396,9 @@ def _resolve_add_condition(
     Either a condition DSL string is passed, or the seed's structured inputs
     (symbol / field / direction / threshold) are turned into one. Nothing is
     stored unless the resulting condition is in the grammar the evaluator
-    understands (ALRT#3), and cross_up / cross_down are refused because no
-    stateful evaluator exists to honour them (ALRT#2).
+    understands (ALRT#3). Crossings (cross_up / cross_down, or the grammar
+    cross_above / cross_below) are stored and evaluated by AlertEngine, which
+    keeps the last observed value per rule (ALRT#2).
     """
     raw_condition = params.get("condition")
     if raw_condition is not None and str(raw_condition).strip():
@@ -426,14 +437,11 @@ def _resolve_add_condition(
         )
     op = _SEED_DIRECTION_OPS.get(direction)
     if op is None:
-        reason = (
-            f"ALRT direction {direction!r} needs a stateful crossing evaluator, "
-            "which is not wired in this build."
-            if direction.startswith("cross")
-            else f"ALRT direction {direction!r} is not supported."
-        )
         return None, _alrt_input_error(
-            code, reason, "Use direction=above or direction=below.", warnings,
+            code,
+            f"ALRT direction {direction!r} is not supported.",
+            "Use direction=above, below, cross_up or cross_down.",
+            warnings,
         )
     try:
         threshold = float(threshold_raw)

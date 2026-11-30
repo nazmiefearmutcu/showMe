@@ -210,12 +210,18 @@ class AlertEngine:
         _alerts_path().parent.mkdir(parents=True, exist_ok=True)
         _alerts_path().write_text(json.dumps(alerts, indent=2))
 
-    async def evaluate(self, condition: str) -> tuple[bool, dict[str, Any]]:
+    async def evaluate(
+        self, condition: str, prev_value: float | None = None
+    ) -> tuple[bool, dict[str, Any]]:
         """Evaluate "<SYMBOL>.<FIELD> <OP> <VAL>" against a live quote.
 
-        Supported ops: >, >=, <, <=, ==, !=
+        Supported ops: >, >=, <, <=, ==, !=, cross_above, cross_below
         Supported FIELDs: price (=last), bid, ask, volume_24h, change_pct
         News form: NEWS(BTCUSDT).importance >= 70
+
+        ``prev_value`` is the field's value at the previous evaluation pass. A
+        quote crossing (cross_above / cross_below) is true only when it moved
+        through the threshold since that pass; without it no crossing is proven.
 
         Per PY-LINT-04 (R3A): the rule-parse / quote-resolve / comparison
         logic now sits in three named helpers so the public method's CC
@@ -243,18 +249,20 @@ class AlertEngine:
         quote = await self._resolve_quote(inst)
         if quote is None:
             return (False, {"error": "no quote"})
-        return self._compare_quote_field(sym, field, op, val, quote)
+        return self._compare_quote_field(sym, field, op, val, quote, prev=prev_value)
 
     @staticmethod
     def _parse_quote_rule(condition: str) -> tuple[str, str, str, float] | None:
         m = re.match(
-            r"\s*([A-Za-z0-9._\^]+)\.(\w+)\s*([<>!=]=?|==)\s*(-?\d+(?:\.\d+)?)\s*",
+            r"\s*([A-Za-z0-9._\^]+)\.(\w+)\s*"
+            r"(cross_above|cross_below|[<>!=]=?|==)\s*(-?\d+(?:\.\d+)?)\s*",
             condition or "",
+            flags=re.IGNORECASE,
         )
         if not m:
             return None
         sym, field, op, val_s = m.groups()
-        return sym, field, op, float(val_s)
+        return sym, field, op.lower(), float(val_s)
 
     async def _resolve_instrument(self, sym: str) -> tuple[Any | None, dict[str, Any] | None]:
         if not self.deps:
@@ -302,7 +310,7 @@ class AlertEngine:
 
     @staticmethod
     def _compare_quote_field(
-        sym: str, field: str, op: str, val: float, q: Any
+        sym: str, field: str, op: str, val: float, q: Any, prev: float | None = None
     ) -> tuple[bool, dict[str, Any]]:
         f = field.lower()
         if f == "price":
@@ -319,9 +327,9 @@ class AlertEngine:
             return (False, {"error": f"unknown field {field}"})
         if v is None:
             return (False, {"error": f"field {field} missing"})
-        ok = _compare(v, op, val)
+        ok = _compare(v, op, val, prev=prev)
         return (ok, {"value": v, "threshold": val, "op": op,
-                     "symbol": sym, "field": field})
+                     "symbol": sym, "field": field, "prev_value": prev})
 
     async def _evaluate_indicator_alert(
         self, sym: str, indicator: str, period: int | None, op: str, threshold: float
@@ -414,14 +422,16 @@ class AlertEngine:
             aid = str(a.get("id"))
             # Evaluate every pass (even inside cooldown) so the edge memory
             # reflects the real truth of the condition.
-            ok, ctx = await self.evaluate(a.get("condition", ""))
+            entry = state.get(aid) or {}
+            prev_ok = bool(entry.get("last_ok", False))
+            pending = bool(entry.get("pending", False))
+            last_value = entry.get("last_value")
+            prev_value = float(last_value) if isinstance(last_value, (int, float)) else None
+            ok, ctx = await self.evaluate(a.get("condition", ""), prev_value=prev_value)
             if ctx.get("error"):
                 # Missing data is not "condition false": keep the previous edge
                 # memory so a provider blip neither re-arms nor fires the alert.
                 continue
-            entry = state.get(aid) or {}
-            prev_ok = bool(entry.get("last_ok", False))
-            pending = bool(entry.get("pending", False))
             # A crossing (or a still-pending crossing) that lands inside the
             # cooldown is kept pending and fires once the cooldown has passed
             # while the condition still holds. It is not silently dropped.
@@ -433,6 +443,12 @@ class AlertEngine:
             else:
                 pending = wants_fire
             new_entry = {"last_ok": bool(ok), "pending": pending}
+            observed = ctx.get("value")
+            if isinstance(observed, (int, float)) and not isinstance(observed, bool):
+                # The last observed value is the "previous" for the next pass's crossing.
+                new_entry["last_value"] = float(observed)
+            elif last_value is not None:
+                new_entry["last_value"] = last_value
             if entry != new_entry:
                 state[aid] = new_entry
                 dirty = True

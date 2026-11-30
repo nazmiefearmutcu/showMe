@@ -88,6 +88,29 @@ def _ensure_alpaca_stream() -> dict[str, Any]:
     return status
 
 
+_BINANCE_TASK: "asyncio.Task[Any] | None" = None
+
+
+def _ensure_binance_stream() -> dict[str, Any]:
+    """Start the Binance user-data reader once, only when the user has a key.
+
+    Same contract as ``_ensure_alpaca_stream``: ``not_configured`` and no socket
+    without a key; the status is returned for the ``hello`` frame.
+    """
+    global _BINANCE_TASK
+    from showme.brokers.binance_user_stream import BinanceUserDataStream
+    from showme.trading_safety.order_events import publish_order_event
+
+    stream = BinanceUserDataStream()
+    status = stream.status()
+    if not stream.configured:
+        return status
+    if _BINANCE_TASK is None or _BINANCE_TASK.done():
+        _BINANCE_TASK = asyncio.create_task(stream.run(publish_order_event), name="binance-user-stream")
+        status = {**status, "state": "connecting"}
+    return status
+
+
 def _authenticated_subprotocol(websocket: WebSocket) -> str | None:
     """Echo an offered, authenticated protocol so browser negotiation succeeds.
 
@@ -304,6 +327,7 @@ def register(app: FastAPI, deps: AppDeps) -> None:
             return
         await websocket.accept(subprotocol=_authenticated_subprotocol(websocket))
         alpaca_status = _ensure_alpaca_stream()
+        binance_status = _ensure_binance_stream()
         sub = ORDER_EVENTS.subscribe()
         watcher = asyncio.create_task(websocket.receive())
         incoming = None
@@ -313,6 +337,7 @@ def register(app: FastAPI, deps: AppDeps) -> None:
                 "channel": "trading_orders",
                 "recent": ORDER_EVENTS.recent(50),
                 "alpaca": alpaca_status,
+                "binance": binance_status,
             })
             while True:
                 incoming = asyncio.create_task(sub.queue.get())

@@ -6,10 +6,11 @@ import { act, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mockSnapshot = vi.hoisted(() => ({
-  current: { status: "down", events: [], alpaca: null } as {
+  current: { status: "down", events: [], alpaca: null, binance: null } as {
     status: "connecting" | "live" | "down";
     events: Array<Record<string, unknown>>;
     alpaca: { state: string; reason?: string | null } | null;
+    binance?: { state: string; reason?: string | null } | null;
   },
 }));
 
@@ -124,6 +125,7 @@ describe("order frame contract", () => {
       kind: "hello",
       recent: [expect.objectContaining({ state: "filled", order_id: "p-1" })],
       alpaca: { state: "not_configured", reason: "keys missing", stream_url: undefined },
+      binance: null,
     });
   });
 
@@ -229,6 +231,47 @@ describe("AIM update mode badge", () => {
     };
     render(<AIMPane code="AIM" />);
     expect(screen.queryByTestId("aim-alpaca-note")).toBeNull();
+  });
+
+  it("says Binance user-data updates are off when the sidecar reports not_configured", () => {
+    mockSnapshot.current = {
+      status: "live",
+      events: [],
+      alpaca: { state: "configured" },
+      binance: { state: "not_configured" },
+    };
+    render(<AIMPane code="AIM" />);
+    const note = screen.getByTestId("aim-alpaca-note").textContent ?? "";
+    expect(note).toMatch(/BINANCE_API_KEY/);
+    expect(note).not.toMatch(/ALPACA_PAPER_KEY/);
+  });
+
+  it("names both brokers when neither stream has keys", () => {
+    mockSnapshot.current = {
+      status: "live",
+      events: [],
+      alpaca: { state: "not_configured" },
+      binance: { state: "not_configured" },
+    };
+    render(<AIMPane code="AIM" />);
+    const note = screen.getByTestId("aim-alpaca-note").textContent ?? "";
+    expect(note).toMatch(/ALPACA_PAPER_KEY/);
+    expect(note).toMatch(/BINANCE_API_KEY/);
+  });
+
+  it("parses the binance status from the hello frame", () => {
+    const frame = parseOrderFrame({
+      type: "hello",
+      recent: [],
+      alpaca: { state: "not_configured" },
+      binance: { state: "not_configured", reason: "keys missing" },
+    });
+    expect(frame).toMatchObject({
+      kind: "hello",
+      binance: { state: "not_configured", reason: "keys missing" },
+    });
+    const legacy = parseOrderFrame({ type: "hello", recent: [] });
+    expect(legacy).toMatchObject({ kind: "hello", binance: null });
   });
 });
 
