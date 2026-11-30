@@ -20,9 +20,32 @@ from .base import (
     Position,
     TimeInForce,
 )
+from .public_master import MasterSymbolError, decode_json, load_master
 from .rest_base import RestBroker, as_float, check_prices, filter_status, position_from, side_of
 
 DEFAULT_BASE_URL = "https://api.upstox.com/v2"
+
+# Upstox's public instrument master (no login): every listed instrument with its
+# ``instrument_key`` (the symbol this adapter uses) and ``lot_size``.
+INSTRUMENT_MASTER_URL = "https://assets.upstox.com/market-quote/instruments/exchange/complete.json.gz"
+_MASTER_KEY = "upstox:complete"
+
+
+def _index_instrument_master(body: bytes) -> dict[str, dict[str, Any]]:
+    rows = decode_json(body, "upstox")
+    if not isinstance(rows, list) or (rows and not (isinstance(rows[0], dict) and "instrument_key" in rows[0] and "lot_size" in rows[0])):
+        raise BrokerError("upstox: instrument master has an unexpected layout")
+    index: dict[str, dict[str, Any]] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        key = str(row.get("instrument_key") or "").strip()
+        if key and key not in index:
+            index[key] = {
+                "lot_size": as_float(row.get("lot_size")),
+                "trading_symbol": str(row.get("trading_symbol") or "").strip() or None,
+            }
+    return index
 
 _STATUS: dict[str, OrderStatus] = {
     "complete": OrderStatus.FILLED,
@@ -69,6 +92,35 @@ class UpstoxBroker(RestBroker):
             "equity": (available + used) if available is not None and used is not None else None,
             "buying_power": available,
             "currency": "INR",
+        }
+
+    async def instrument_meta(self, symbol: str) -> dict[str, Any]:
+        """Lot size for an instrument key (``NSE_EQ|INE002A01018``) from Upstox's public master.
+
+        A key the master does not list, or a row with no lot size, raises ``BrokerError``:
+        the order gate then refuses the quantity instead of passing it unchecked.
+        """
+        key = str(symbol or "").strip()
+        if "|" not in key:
+            raise MasterSymbolError("upstox: symbol must be an instrument key such as NSE_EQ|INE002A01018")
+        index = await load_master(
+            _MASTER_KEY, INSTRUMENT_MASTER_URL, _index_instrument_master,
+            label="upstox", transport=self._transport,
+        )
+        record = index.get(key)
+        if record is None:
+            raise BrokerError(f"upstox: {key} is not in the instrument master")
+        lot = record.get("lot_size")
+        if lot is None or lot <= 0:
+            raise BrokerError(f"upstox: the instrument master has no lot size for {key}")
+        return {
+            "symbol": key,
+            "tradable": None,
+            "fractionable": None,
+            "lot_size": lot,
+            "min_order_size": None,
+            "trading_symbol": record.get("trading_symbol"),
+            "source": "upstox public instrument master (lot_size)",
         }
 
     async def list_positions(self) -> list[Position]:
