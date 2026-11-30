@@ -255,6 +255,37 @@ describe("NOTE pane", () => {
     }
   });
 
+  it("opens a linked pane beside the note instead of rebinding the focused leaf", async () => {
+    const note: LeafNode = leaf("NOTE");
+    const before = useWorkspace.getState();
+    useWorkspace.setState({ tree: note, focusedId: note.id });
+    try {
+      mockList(listPayload([AAPL]));
+      render(
+        <PaneLeafContext.Provider value={note.id}>
+          <NOTEPane code="NOTE" />
+        </PaneLeafContext.Provider>,
+      );
+      fireEvent.click(screen.getByText("AAPL thesis"));
+      const linked = await screen.findByLabelText("Linked tickers");
+      fireEvent.click(within(linked).getByRole("button", { name: "Actions for AAPL" }));
+      fireEvent.click(screen.getByRole("button", { name: "Open AAPL in Description (DES)" }));
+
+      expect(navigateToFunction).not.toHaveBeenCalled();
+      const tree = useWorkspace.getState().tree;
+      expect(tree.kind).toBe("split");
+      if (tree.kind !== "split") return;
+      const [noteAfter, opened] = tree.children as LeafNode[];
+      expect(noteAfter.id).toBe(note.id);
+      expect(noteAfter.code).toBe("NOTE");
+      expect(opened.code).toBe("DES");
+      expect(opened.symbol).toBe("AAPL");
+      expect(useWorkspace.getState().focusedId).toBe(opened.id);
+    } finally {
+      useWorkspace.setState({ tree: before.tree, focusedId: before.focusedId });
+    }
+  });
+
   it("says it cannot link when no NOTE pane is open in the workspace", async () => {
     const before = useWorkspace.getState();
     useWorkspace.setState({ tree: leaf("WATCH"), focusedId: undefined });

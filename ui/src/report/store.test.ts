@@ -144,6 +144,57 @@ describe("browser file and print helpers", () => {
     vi.unstubAllGlobals();
   });
 
+  it("reports a refused print through the callback", () => {
+    vi.useFakeTimers();
+    const onRefused = vi.fn();
+    const realCreate = document.createElement.bind(document);
+    let frame: HTMLIFrameElement | null = null;
+    vi.spyOn(document, "createElement").mockImplementation((tag: string) => {
+      const el = realCreate(tag);
+      if (tag === "iframe") {
+        frame = el as HTMLIFrameElement;
+        Object.defineProperty(frame, "contentWindow", {
+          value: {
+            focus: vi.fn(),
+            print: () => {
+              throw new Error("print refused");
+            },
+          },
+          configurable: true,
+        });
+      }
+      return el;
+    });
+    expect(printHtml("<p>x</p>", onRefused)).toBe(true);
+    (frame as unknown as HTMLIFrameElement).onload?.(new Event("load"));
+    expect(onRefused).toHaveBeenCalledTimes(1);
+    vi.runAllTimers();
+    vi.useRealTimers();
+  });
+
+  it("does not report a refusal when the print is sent", () => {
+    vi.useFakeTimers();
+    const onRefused = vi.fn();
+    const realCreate = document.createElement.bind(document);
+    let frame: HTMLIFrameElement | null = null;
+    vi.spyOn(document, "createElement").mockImplementation((tag: string) => {
+      const el = realCreate(tag);
+      if (tag === "iframe") {
+        frame = el as HTMLIFrameElement;
+        Object.defineProperty(frame, "contentWindow", {
+          value: { focus: vi.fn(), print: vi.fn() },
+          configurable: true,
+        });
+      }
+      return el;
+    });
+    printHtml("<p>x</p>", onRefused);
+    (frame as unknown as HTMLIFrameElement).onload?.(new Event("load"));
+    expect(onRefused).not.toHaveBeenCalled();
+    vi.runAllTimers();
+    vi.useRealTimers();
+  });
+
   it("prints through a hidden frame and removes it afterwards", () => {
     vi.useFakeTimers();
     const print = vi.fn();

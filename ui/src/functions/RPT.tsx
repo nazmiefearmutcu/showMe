@@ -410,12 +410,18 @@ export function RPTPane({ code }: FunctionPaneProps) {
       chartSkipped: capture.skipped,
       print: true,
     });
-    const ok = printHtml(html);
+    // The print runs after the hidden frame loads, so a refusal arrives later and replaces this notice.
+    const ok = printHtml(html, () =>
+      setNotice({
+        tone: "error",
+        text: "The host refused the print. Export HTML and print that file from a browser instead.",
+      }),
+    );
     setNotice(
       ok
         ? {
             tone: "ok",
-            text: `The print dialog opened. Choose Save as PDF to write a PDF with page numbers.${tooLargeNote(capture)}`,
+            text: `Sent to the print dialog. Choose Save as PDF to write a PDF with page numbers.${tooLargeNote(capture)}`,
           }
         : { tone: "error", text: "Printing is not available in this environment." },
     );

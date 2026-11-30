@@ -112,7 +112,7 @@ export function downloadText(
  * the running header, footer and page numbers. Returns false when printing is not
  * available in this environment.
  */
-export function printHtml(html: string): boolean {
+export function printHtml(html: string, onRefused?: () => void): boolean {
   try {
     const frame = document.createElement("iframe");
     frame.setAttribute("aria-hidden", "true");
@@ -120,11 +120,17 @@ export function printHtml(html: string): boolean {
     frame.style.cssText =
       "position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden";
     frame.onload = () => {
-      try {
-        frame.contentWindow?.focus();
-        frame.contentWindow?.print();
-      } catch {
-        // The host refused the print; the frame is removed below either way.
+      const win = frame.contentWindow;
+      if (!win) {
+        onRefused?.();
+      } else {
+        try {
+          win.focus();
+          win.print();
+        } catch {
+          // The host refused the print; the caller hears about it and the frame is removed below.
+          onRefused?.();
+        }
       }
       window.setTimeout(() => frame.remove(), 1500);
     };

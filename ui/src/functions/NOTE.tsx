@@ -181,6 +181,7 @@ function TickerActions({
   groupLabel,
   followers,
   canLink,
+  onOpen,
   onLink,
   onClose,
 }: {
@@ -188,6 +189,7 @@ function TickerActions({
   groupLabel: string | null;
   followers: number;
   canLink: boolean;
+  onOpen: (code: string) => void;
   onLink: () => void;
   onClose: () => void;
 }) {
@@ -210,7 +212,7 @@ function TickerActions({
           <button
             key={target.code}
             type="button"
-            onClick={() => navigateToFunction(target.code, symbol)}
+            onClick={() => onOpen(target.code)}
             style={CHIP_BUTTON}
             aria-label={`Open ${symbol} in ${target.label} (${target.code})`}
           >
@@ -277,6 +279,22 @@ export function NOTEPane(_props: FunctionPaneProps) {
   /** Chip click: open the actions panel for that symbol, or close it when it is already open. */
   const onTickerChip = (symbol: string) => {
     setTickerMenu((current) => (current === symbol ? null : symbol));
+  };
+
+  /**
+   * Open a linked pane for the chip's symbol beside this note. The symbol route would rebind the
+   * focused leaf, and that leaf is this note once the author clicks in it, so the note itself
+   * would be replaced. The note is focused first and the chosen pane is split off beside it.
+   */
+  const openTickerPane = (symbol: string, code: string) => {
+    const ws = useWorkspace.getState();
+    const noteId = resolveNoteLeafId(ws.tree, ownLeafId, ws.focusedId);
+    if (!noteId) {
+      navigateToFunction(code, symbol);
+      return;
+    }
+    ws.setFocused(noteId);
+    useWorkspace.getState().splitFocused("h", { code, symbol });
   };
 
   /**
@@ -750,6 +768,7 @@ export function NOTEPane(_props: FunctionPaneProps) {
             groupLabel={noteLinkGroup}
             followers={noteLinkFollowers}
             canLink={noteLinkId !== null}
+            onOpen={(code) => openTickerPane(tickerMenu, code)}
             onLink={() => linkTickerToGroup(tickerMenu)}
             onClose={() => setTickerMenu(null)}
           />
