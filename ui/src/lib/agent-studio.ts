@@ -300,11 +300,23 @@ export interface TeamRunResult {
     plan: Array<{ member_id: string; assignment: string }> | null;
   } | null;
   synthesis: string | null;
+  /** Parallel runs: every member's trace rows in one list (absent on older payloads). */
+  merged?: TeamMergedRow[];
   answered: number;
   failed: number;
   narrative: string;
   elapsed_ms: number;
   completed_at: string;
+}
+
+export interface TeamMergedRow {
+  agent_id: string | null;
+  agent_name: string | null;
+  code: string;
+  status: "ok" | "error" | "unavailable" | "skipped";
+  data_mode: string | null;
+  rows: number | null;
+  reason: string;
 }
 
 export async function listStudioTeams(): Promise<StudioTeamsEnvelope> {

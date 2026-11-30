@@ -19,6 +19,17 @@ import type { FunctionEntry } from "@/lib/sidecar";
 import { useAppStore } from "@/lib/store";
 import { copyText } from "@/lib/ask-markdown";
 import { fuzzyScore } from "@/lib/fuzzy";
+import { ProvenanceButton, type ProvenanceSource } from "../awareness/ProvenanceButton";
+
+/** Provenance of one catalogue row: the function index entry it was listed from. */
+export function rowProvenance(entry: Pick<FunctionEntry, "code" | "category">): ProvenanceSource {
+  return {
+    provider: "Function index (/api/function-index)",
+    basis: `${entry.category} · manifest entry ${entry.code}`,
+    fetched_at: null,
+    url: null,
+  };
+}
 
 export const CATALOG_ALL = "all";
 /** An agent may hold at most this many functions (backend studio limit). */
@@ -257,8 +268,12 @@ export function ToolCatalog({ entries: entriesProp, onUseInAsk, onAddToAgent }: 
                 {group.category}
               </div>
               {group.items.map((item) => (
-                <button
+                <div
                   key={item.code}
+                  data-testid="tool-catalog-row"
+                  style={{ display: "flex", alignItems: "center", gap: 4, minWidth: 0 }}
+                >
+                <button
                   type="button"
                   aria-pressed={selected === item.code}
                   onClick={() => {
@@ -268,7 +283,8 @@ export function ToolCatalog({ entries: entriesProp, onUseInAsk, onAddToAgent }: 
                   }}
                   style={{
                     display: "flex",
-                    width: "100%",
+                    flex: 1,
+                    minWidth: 0,
                     justifyContent: "space-between",
                     gap: 8,
                     padding: "4px 6px",
@@ -293,6 +309,11 @@ export function ToolCatalog({ entries: entriesProp, onUseInAsk, onAddToAgent }: 
                     {item.name}
                   </span>
                 </button>
+                <ProvenanceButton
+                  subject={item.name}
+                  sources={[rowProvenance(item)]}
+                />
+                </div>
               ))}
             </div>
           ))}

@@ -20,6 +20,7 @@ import {
   type StudioTeam,
   type StudioTeamInput,
   type TeamMemberRun,
+  type TeamMergedRow,
   type TeamLlmProfile,
   type TeamMode,
   type TeamModelStatus,
@@ -502,6 +503,38 @@ export function TeamsView({
   );
 }
 
+const MERGED_COLUMNS: DataGridColumn<TeamMergedRow>[] = [
+  { key: "agent_name", header: "member", render: (row) => row.agent_name ?? "unknown" },
+  {
+    key: "code",
+    header: "fn",
+    width: "72px",
+    render: (row) => <span className="u-mono">{row.code}</span>,
+  },
+  {
+    key: "status",
+    header: "status",
+    width: "100px",
+    render: (row) => (
+      <Pill
+        tone={row.status === "ok" ? "positive" : row.status === "skipped" ? "muted" : "negative"}
+        variant="soft"
+        withDot={false}
+      >
+        {row.status}
+      </Pill>
+    ),
+  },
+  {
+    key: "rows",
+    header: "rows",
+    align: "right",
+    width: "72px",
+    render: (row) => <span style={{ fontVariantNumeric: "tabular-nums" }}>{row.rows ?? "n/a"}</span>,
+  },
+  { key: "data_mode", header: "data", render: (row) => row.data_mode ?? "n/a" },
+];
+
 function TeamRunView({ result }: { result: TeamRunResult }) {
   return (
     <div data-testid="team-run-result" style={{ display: "grid", gap: 8 }}>
@@ -525,6 +558,16 @@ function TeamRunView({ result }: { result: TeamRunResult }) {
         </div>
       )}
       <p style={{ ...quietStyle, whiteSpace: "pre-wrap" }}>{result.narrative}</p>
+      {result.mode === "parallel" && result.merged && (
+        <DataGrid
+          rows={result.merged}
+          columns={MERGED_COLUMNS}
+          rowKey={(row) => `${row.agent_id ?? row.agent_name}:${row.code}`}
+          density="compact"
+          empty="no member ran a function"
+          ariaLabel="Merged parallel result"
+        />
+      )}
       {result.members.map((member) => (
         <MemberBlock key={member.agent_id} member={member} />
       ))}

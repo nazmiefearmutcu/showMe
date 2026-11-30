@@ -2,7 +2,9 @@
 
 ``parallel``: every member runs at once (``studio_run.run_agent`` under
 ``asyncio.gather``). Each member keeps its own trace, which is its evidence
-block. Nothing is blended into one answer, and no model is called.
+block. The result also carries ``merged`` (every trace row tagged with its member)
+and a deterministic ``narrative`` that restates those rows. No model is called and
+no figure is added to the merge.
 
 ``leader``: a leader model reads the team and the query and delegates by calling
 the ``delegate_to_member`` tool once per member that should run (a JSON plan in
@@ -191,17 +193,82 @@ async def run_parallel(
     answered = sum(m.get("answered", 0) for m in members)
     failed = sum(m.get("failed", 0) for m in members)
     members_failed = sum(1 for m in members if m["status"] == "error")
-    narrative = (
-        f"{len(present)} member{'s' if len(present) != 1 else ''} ran at the same time. "
-        "Each member's trace is shown on its own; nothing is merged into one answer. "
-        "No language model was called."
-    )
+    narrative = merge_narrative(members, missing)
+    result = _result(team, mode="parallel", query=query, symbol=symbol, members=members,
+                     llm={"available": False, "called": False, "model": None, "cost_usd": 0.0, "error": None},
+                     delegation=None, synthesis=None, leader=None, answered=answered,
+                     failed=failed + members_failed, narrative=narrative, started=started)
+    result["merged"] = merged_rows(members)
+    return result
+
+
+def merged_rows(members: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Every member's trace rows in one flat list, each tagged with its member.
+
+    This is the merged result of a parallel run: the same rows the member traces
+    hold, so a reader can compare members side by side without re-reading each trace.
+    """
+    rows: list[dict[str, Any]] = []
+    for m in members:
+        run = m.get("run") or {}
+        for t in run.get("trace", []):
+            rows.append({
+                "agent_id": m.get("agent_id"),
+                "agent_name": m.get("agent_name"),
+                "code": t.get("code"),
+                "status": t.get("status"),
+                "data_mode": t.get("data_mode"),
+                "rows": t.get("rows"),
+                "reason": t.get("reason") or "",
+            })
+    return rows
+
+
+def _rows_label(rows: Any) -> str:
+    if rows is None:
+        return "no row count"
+    return f"{rows} row{'s' if rows != 1 else ''}"
+
+
+def merge_narrative(members: list[dict[str, Any]], missing: list[str]) -> str:
+    """Deterministic merged summary of a parallel run, built only from the member rows.
+
+    It restates what each member answered (function, row count, data mode) and what it
+    did not answer. It adds no figure and calls no model. Members that errored are named.
+    """
+    count = len(members)
+    parts = [f"{count} member{'s' if count != 1 else ''} ran at the same time."]
+    live_total = answered_total = not_answered_total = 0
+    for m in members:
+        name = m.get("agent_name") or m.get("agent_id") or "member"
+        if m.get("status") == "error":
+            parts.append(f"{name} did not run ({m.get('reason') or 'error'}).")
+            continue
+        trace = (m.get("run") or {}).get("trace", [])
+        if not trace:
+            parts.append(f"{name} has no allowed functions, so it answered nothing.")
+            continue
+        ok = [t for t in trace if t.get("status") == "ok"]
+        answered_total += len(ok)
+        not_answered_total += len(trace) - len(ok)
+        live_total += sum(1 for t in ok if t.get("data_mode") == "live")
+        if not ok:
+            parts.append(f"{name} answered none of its {len(trace)} function(s).")
+            continue
+        described = ", ".join(
+            f"{t.get('code')} ({_rows_label(t.get('rows'))}, {t.get('data_mode') or 'unlabelled'})"
+            for t in ok
+        )
+        parts.append(f"{name} answered {len(ok)} of {len(trace)}: {described}.")
+    if answered_total or not_answered_total:
+        parts.append(
+            f"Across the team {answered_total} function(s) answered and {not_answered_total} did not; "
+            f"{live_total} answer(s) are live data."
+        )
     if missing:
-        narrative += f" {len(missing)} member agent(s) no longer exist and were skipped."
-    return _result(team, mode="parallel", query=query, symbol=symbol, members=members,
-                   llm={"available": False, "called": False, "model": None, "cost_usd": 0.0, "error": None},
-                   delegation=None, synthesis=None, leader=None, answered=answered,
-                   failed=failed + members_failed, narrative=narrative, started=started)
+        parts.append(f"{len(missing)} member agent(s) no longer exist and were skipped.")
+    parts.append("This merge only restates the member rows above. No language model was called.")
+    return " ".join(parts)
 
 
 async def _run_in_order(
