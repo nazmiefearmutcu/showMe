@@ -22,6 +22,7 @@ import httpx
 
 from showme.engine.core.base_data_source import BaseDataSource, DataKind, DataRequest
 from showme.engine.services import world_events as we
+from showme.engine.services.feed_url_guard import assert_public_feed_url
 
 
 _MARKET_FEEDS = [
@@ -227,10 +228,18 @@ class RSSAdapter(BaseDataSource):
             )
         return self._client
 
-    async def _fetch_feed(self, url: str, timeout: float | None = None) -> list[dict[str, Any]]:
+    async def _fetch_feed(
+        self, url: str, timeout: float | None = None, *, guarded: bool = False
+    ) -> list[dict[str, Any]]:
+        """Fetch and parse one feed. ``guarded`` (user-added feeds) checks every URL, redirect hops included,
+        against the public-address guard before it is requested; a refused URL yields no items."""
         client = await self._client_()
         try:
-            r = await client.get(url, timeout=timeout or self.per_feed_timeout_seconds)
+            t = timeout or self.per_feed_timeout_seconds
+            if guarded:
+                r = await self._guarded_get(client, url, t, assert_public_feed_url)
+            else:
+                r = await client.get(url, timeout=t)
             r.raise_for_status()
         except Exception:
             return []
@@ -414,9 +423,11 @@ class RSSAdapter(BaseDataSource):
         )
         if user_urls:
             # The user's enabled feeds ride the same adapter in every request; their articles are tagged.
+            # guarded: a user-added URL is checked against the public-address guard on every hop.
             user_results = await self._collect_feeds(
                 user_urls,
                 timeout_for={url: per_feed_timeout for url in user_urls},
+                guarded=True,
             )
             results = [*results, *user_results]
         articles: list[dict[str, Any]] = [a for batch in results for a in batch]
@@ -451,11 +462,13 @@ class RSSAdapter(BaseDataSource):
             articles = articles[: request.limit]
         return articles
 
-    async def _collect_feeds(self, feeds: list[str], timeout_for: dict[str, float]) -> list[list[dict[str, Any]]]:
+    async def _collect_feeds(
+        self, feeds: list[str], timeout_for: dict[str, float], *, guarded: bool = False
+    ) -> list[list[dict[str, Any]]]:
         if not feeds:  # asyncio.wait rejects an empty set; every built-in feed may be switched off
             return []
         tasks = [
-            asyncio.create_task(self._fetch_feed(url, timeout_for.get(url)))
+            asyncio.create_task(self._fetch_feed(url, timeout_for.get(url), guarded=guarded))
             for url in feeds
         ]
         timeout = max(timeout_for.values(), default=self.collection_timeout_seconds)

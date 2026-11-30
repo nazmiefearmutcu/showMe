@@ -297,7 +297,7 @@ export function TOPPane({ code }: FunctionPaneProps) {
           />
           <NewsSidePanels
             headlines={headlines}
-            feedRows={data?.data?.source_rows ?? null}
+            feedRows={view === "stories" ? (data?.data?.source_rows ?? null) : undefined}
             onSourcesChanged={refetch}
           />
         </PaneBody>

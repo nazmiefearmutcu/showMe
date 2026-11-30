@@ -121,4 +121,12 @@ describe("FeedRowsPanel", () => {
     ).toBe("Enabled feeds could not be read: boom");
     expect(feedRowsStateText(block({ status: "disabled" }))).toContain("not loaded");
   });
+
+  it("says no item matches the search text, rather than showing an ok block with no rows", () => {
+    const note = "No enabled-feed item matches “oil”.";
+    render(<FeedRowsPanel block={block({ status: "no_match", rows: [], count: 0, note })} />);
+    expect(screen.getByRole("note")).toHaveTextContent(note);
+    expect(screen.queryByRole("list")).toBeNull();
+    expect(screen.getByRole("note")).not.toHaveTextContent("newest first");
+  });
 });

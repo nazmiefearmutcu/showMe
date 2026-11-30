@@ -184,6 +184,14 @@ def test_top_search_text_narrows_the_feed_block_only(feeds) -> None:
     assert [r["title"] for r in block["rows"]] == ["Oil slips on supply"]
 
 
+def test_top_search_matching_no_feed_item_reports_no_match_not_an_empty_ok(feeds) -> None:
+    _only_user_feed(feeds.path)
+    block = asyncio.run(_top(_aw_client()).execute(q="zzz-nothing-matches")).data["source_rows"]
+    assert block["status"] == "no_match"
+    assert block["rows"] == [] and block["count"] == 0
+    assert "zzz-nothing-matches" in block["note"]
+
+
 def test_top_wire_view_does_not_start_the_feed_block(feeds) -> None:
     _only_user_feed(feeds.path)
     data = asyncio.run(_top(_aw_client()).execute(view="wire")).data

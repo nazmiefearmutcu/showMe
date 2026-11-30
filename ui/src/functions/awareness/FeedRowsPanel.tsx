@@ -19,6 +19,8 @@ export function feedRowsStateText(block: FeedRowsBlock): string {
         : "";
       return `The enabled feeds returned no items right now.${named}`;
     }
+    case "no_match":
+      return block.note;
     case "timed_out":
       return "The enabled feeds are still loading; the next automatic refresh shows their items.";
     case "error":

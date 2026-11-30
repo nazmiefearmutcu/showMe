@@ -10,10 +10,12 @@ import asyncio
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 
 from showme.engine.core.base_data_source import DataKind, DataRequest
 from showme.engine.data_sources.news.rss_adapter import RSSAdapter, SourcePlan
+from showme.engine.services import feed_url_guard
 from showme.engine.services.news_sources_store import (
     NewsSourceStore,
     builtin_feed_urls,
@@ -46,7 +48,7 @@ class FakeFeeds:
         self.by_url = by_url
         self.requested: list[str] = []
 
-    async def __call__(self, url: str, timeout: float | None = None) -> list[dict[str, Any]]:  # noqa: ARG002
+    async def __call__(self, url: str, timeout: float | None = None, **_kw: Any) -> list[dict[str, Any]]:  # noqa: ARG002
         self.requested.append(url)
         return [dict(e) for e in self.by_url.get(url, [])]
 
@@ -189,3 +191,63 @@ def test_production_rss_adapter_is_wired_to_the_source_registry() -> None:
     assert isinstance(rss, RSSAdapter)
     plan = rss._registry_plan()
     assert isinstance(plan, SourcePlan)
+
+
+_PRIVATE_HOST = "10.0.0.5"
+_PUBLIC_HOST = "desk.example"
+_HOST_ADDRESSES = {_PUBLIC_HOST: ["93.184.216.34"], _PRIVATE_HOST: [_PRIVATE_HOST]}
+_USER_RSS = (
+    '<?xml version="1.0"?><rss version="2.0"><channel><title>Local Desk</title>'
+    "<item><title>Desk story</title><link>https://desk.example/1</link>"
+    "<pubDate>Sat, 28 Nov 2026 10:00:00 GMT</pubDate></item></channel></rss>"
+)
+
+
+async def _resolve(host: str, port: int) -> list[str]:  # noqa: ARG001 - the fake resolver ignores the port
+    return list(_HOST_ADDRESSES.get(host, ["198.51.100.7"]))
+
+
+def _guarded_adapter(monkeypatch: pytest.MonkeyPatch, handler: Any) -> RSSAdapter:
+    """A real adapter whose HTTP goes to an in-memory transport; the SSRF guard resolves from a table."""
+    monkeypatch.setattr(feed_url_guard, "resolve_host", _resolve)
+    adapter = RSSAdapter()
+    # follow_redirects=True as in production, so a redirect is only stopped by the guard, not by the client.
+    adapter._client = httpx.AsyncClient(transport=httpx.MockTransport(handler), follow_redirects=True)
+    return adapter
+
+
+def test_user_feed_that_redirects_into_a_private_host_is_never_requested(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ingest runs the same SSRF guard as the probe: a public user feed cannot redirect the fetch to a LAN host."""
+    requested: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requested.append(str(request.url))
+        if request.url.host == _PUBLIC_HOST:
+            return httpx.Response(302, headers={"location": f"http://{_PRIVATE_HOST}/admin.xml"})
+        return httpx.Response(200, text=_USER_RSS, headers={"content-type": "application/rss+xml"})
+
+    adapter = _guarded_adapter(monkeypatch, handler)
+    url = f"https://{_PUBLIC_HOST}/feed.xml"
+    assert asyncio.run(adapter._fetch_feed(url, 2.0, guarded=True)) == []
+    assert requested == [url], "the private redirect target must not be requested"
+
+
+def test_user_feed_on_a_public_host_is_fetched_through_the_guard(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, text=_USER_RSS, headers={"content-type": "application/rss+xml"})
+
+    adapter = _guarded_adapter(monkeypatch, handler)
+    items = asyncio.run(adapter._fetch_feed(f"https://{_PUBLIC_HOST}/feed.xml", 2.0, guarded=True))
+    assert [i["title"] for i in items] == ["Desk story"]
+
+
+def test_user_feed_private_literal_url_is_refused_before_any_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    requested: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requested.append(str(request.url))
+        return httpx.Response(200, text=_USER_RSS)
+
+    adapter = _guarded_adapter(monkeypatch, handler)
+    assert asyncio.run(adapter._fetch_feed(f"http://{_PRIVATE_HOST}/feed.xml", 2.0, guarded=True)) == []
+    assert requested == []

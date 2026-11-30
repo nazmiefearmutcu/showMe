@@ -136,6 +136,15 @@ def _narrow_feed_block(block: dict[str, Any], query: str) -> dict[str, Any]:
         r for r in block["rows"]
         if needle in str(r.get("title") or "").lower() or needle in str(r.get("summary") or "").lower()
     ]
+    if not rows:
+        # Items exist but none matches: say so, rather than an "ok" block with no rows under its note.
+        return {
+            **block,
+            "status": "no_match",
+            "rows": [],
+            "count": 0,
+            "note": f"No enabled-feed item matches “{query.strip()}”.",
+        }
     return {**block, "rows": rows, "count": len(rows)}
 
 

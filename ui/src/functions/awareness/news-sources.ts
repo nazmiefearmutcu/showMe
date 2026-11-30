@@ -85,7 +85,7 @@ export interface SourceItemsListing {
  * none_enabled, empty, timed_out (still loading; the next refresh shows them), error, or disabled.
  */
 export interface FeedRowsBlock {
-  status: "ok" | "none_enabled" | "empty" | "timed_out" | "error" | "disabled";
+  status: "ok" | "none_enabled" | "empty" | "no_match" | "timed_out" | "error" | "disabled";
   rows: SourceItem[];
   count: number;
   sources: SourceFetchStatus[];
