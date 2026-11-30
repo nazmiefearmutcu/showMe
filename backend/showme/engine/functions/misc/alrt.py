@@ -37,6 +37,16 @@ def _evaluator_running() -> bool:
         return False
 
 
+def _channel_fields() -> dict:
+    """Optional delivery channels and whether each one is configured (environment only)."""
+    try:
+        from showme.engine.services.alert_engine import notification_channels
+
+        return {"notification_channels": notification_channels()}
+    except Exception:  # noqa: BLE001 - channel status is advisory
+        return {"notification_channels": []}
+
+
 def _evaluator_fields() -> dict:
     """Honest evaluator state for the list response: running only when the
     server lifespan actually started the background engine."""
@@ -50,6 +60,8 @@ def _evaluator_fields() -> dict:
                 f"Enabled alerts are evaluated every {st.get('interval_seconds') or 30} s while showMe runs; "
                 "a rule fires on the false-to-true edge, then waits out its cooldown."
             ),
+            "last_tick_at": st.get("last_tick_at"),
+            **_channel_fields(),
         }
     return {
         "evaluator_status": "not_running",
@@ -57,6 +69,8 @@ def _evaluator_fields() -> dict:
             "Alerts are persisted, but the background evaluator is not running in this process "
             "(disabled for audits, or the app is still starting), so rules will not fire yet."
         ),
+        "last_tick_at": None,
+        **_channel_fields(),
     }
 
 

@@ -31,10 +31,34 @@ export interface ServerAlertRow {
   last_fired: string | null;
 }
 
+/** One delivery channel as the server reports it. `configured` is false when a setting is missing. */
+export interface ServerChannel {
+  id: string;
+  label: string;
+  configured: boolean;
+  note: string;
+}
+
 export interface ServerAlertList {
   evaluatorStatus: EvaluatorStatus;
   evaluatorNote: string | null;
   rows: ServerAlertRow[];
+  /** Delivery channels; absent when the server did not report them. */
+  channels?: ServerChannel[];
+  /** ISO time of the last completed evaluation pass, or null when none has run. */
+  lastTickAt?: string | null;
+}
+
+function channelFrom(raw: unknown): ServerChannel | null {
+  if (!raw || typeof raw !== "object") return null;
+  const c = raw as Record<string, unknown>;
+  if (typeof c.id !== "string" || typeof c.label !== "string") return null;
+  return {
+    id: c.id,
+    label: c.label,
+    configured: c.configured === true,
+    note: typeof c.note === "string" ? c.note : "",
+  };
 }
 
 export type SyncResult =
@@ -107,6 +131,8 @@ export async function fetchServerAlerts(signal?: AbortSignal): Promise<ServerAle
   const rawRows = Array.isArray((data as { alerts?: unknown }).alerts)
     ? (data as { alerts: unknown[] }).alerts
     : [];
+  const rawChannels = (data as { notification_channels?: unknown }).notification_channels;
+  const lastTick = (data as { last_tick_at?: unknown }).last_tick_at;
   return {
     evaluatorStatus: asEvaluator((data as { evaluator_status?: unknown }).evaluator_status),
     evaluatorNote:
@@ -114,6 +140,10 @@ export async function fetchServerAlerts(signal?: AbortSignal): Promise<ServerAle
         ? (data as { evaluator_note: string }).evaluator_note
         : null,
     rows: rawRows.map(rowFrom).filter((r): r is ServerAlertRow => r !== null),
+    channels: Array.isArray(rawChannels)
+      ? rawChannels.map(channelFrom).filter((c): c is ServerChannel => c !== null)
+      : undefined,
+    lastTickAt: typeof lastTick === "string" && lastTick ? lastTick : null,
   };
 }
 

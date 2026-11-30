@@ -397,6 +397,10 @@ def register(app: FastAPI, deps: AppDeps) -> None:
             broker_kwargs["product"] = payload.product
         if is_portfolio and payload.lot_size is not None:
             broker_kwargs["lot_size"] = payload.lot_size
+        if is_portfolio:
+            # The equity product type is kept on the PAPER order record. Other venues
+            # do not store it, so their response says so instead of implying it.
+            broker_kwargs["product_type"] = product_type
         try:
             order = await guarded_submit(
                 broker,
@@ -426,7 +430,12 @@ def register(app: FastAPI, deps: AppDeps) -> None:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
         order_row = order.to_dict()
         order_row["product_type"] = product_type
-        return {"broker": broker.name, "product_type": product_type, "order": order_row}
+        return {
+            "broker": broker.name,
+            "product_type": product_type,
+            "product_type_persisted": bool(is_portfolio),
+            "order": order_row,
+        }
 
     @router.post("/api/broker/order-preview")
     async def broker_order_preview(payload: OrderPreviewRequest) -> dict[str, Any]:

@@ -55,7 +55,7 @@ def register(app: FastAPI, deps: AppDeps) -> None:
     async def scanner_rules(body: ScanRulesBody) -> dict[str, Any]:
         """Rule scan over a universe: bars per symbol through the keyless providers,
         STRA indicators and rule semantics, one row per matching symbol."""
-        from showme.scanner import UNIVERSES
+        from showme.scanner import resolve_universe
         from showme.server_routes import bars as bars_route
         from showme.strategies.compute import computable_indicator_ids
         from showme.strategies.scan_rules import (
@@ -65,14 +65,17 @@ def register(app: FastAPI, deps: AppDeps) -> None:
             scan_symbols,
         )
 
+        members = resolve_universe(body.universe) if body.universe else None
         if body.symbols:
             symbols = normalize_symbols(body.symbols)
-        elif body.universe and body.universe in UNIVERSES:
-            symbols = normalize_symbols(UNIVERSES[body.universe])
+        elif members is not None:
+            symbols = normalize_symbols(members)
         else:
+            from showme.scanner import catalog
+
             raise HTTPException(
                 status_code=400,
-                detail=f"unknown universe {body.universe!r}; pass one of {sorted(UNIVERSES)} or symbols",
+                detail=f"unknown universe {body.universe!r}; pass one of {sorted(catalog())} or symbols",
             )
         if not symbols:
             raise HTTPException(status_code=400, detail="the universe has no symbols")
@@ -136,5 +139,64 @@ def register(app: FastAPI, deps: AppDeps) -> None:
         )
         result = await run_scan(req, getattr(factory, "deps", None))
         return result.to_dict()
+
+    @router.get("/api/scanner/watches")
+    async def scanner_watches() -> dict[str, Any]:
+        """Saved scan watches with their last run and next run. The background
+        evaluator runs them while showMe runs; ``evaluator_running`` says whether it is."""
+        from showme.engine.services import alert_engine
+        from showme.engine.services import scan_watches
+
+        status = alert_engine.engine_status()
+        rows = scan_watches.list_watches()
+        return {
+            "rows": rows,
+            "count": len(rows),
+            "evaluator_running": bool(status.get("running")),
+            "evaluator_last_tick_at": status.get("last_tick_at"),
+            "limits": {
+                "min_interval_minutes": scan_watches.MIN_INTERVAL_MINUTES,
+                "max_interval_minutes": scan_watches.MAX_INTERVAL_MINUTES,
+                "max_watches": scan_watches.MAX_WATCHES,
+                "max_symbols": 40,
+            },
+        }
+
+    @router.post("/api/scanner/watches")
+    async def scanner_watch_create(payload: dict[str, Any]) -> dict[str, Any]:
+        from showme.engine.services import scan_watches
+
+        try:
+            row = scan_watches.create_watch(payload or {})
+        except scan_watches.ScanWatchError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"status": "ok", "watch": row}
+
+    @router.post("/api/scanner/watches/{watch_id}/enabled")
+    async def scanner_watch_enabled(watch_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        from showme.engine.services import scan_watches
+
+        enabled = payload.get("enabled")
+        if not isinstance(enabled, bool):
+            raise HTTPException(status_code=400, detail="enabled must be true or false")
+        try:
+            row = scan_watches.set_enabled(watch_id, enabled)
+        except scan_watches.ScanWatchError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if row is None:
+            raise HTTPException(status_code=404, detail=f"no scan watch {watch_id!r}")
+        return {"status": "ok", "watch": row}
+
+    @router.delete("/api/scanner/watches/{watch_id}")
+    async def scanner_watch_delete(watch_id: str) -> dict[str, Any]:
+        from showme.engine.services import scan_watches
+
+        try:
+            removed = scan_watches.delete_watch(watch_id)
+        except scan_watches.ScanWatchError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        if not removed:
+            raise HTTPException(status_code=404, detail=f"no scan watch {watch_id!r}")
+        return {"status": "ok", "removed": watch_id}
 
     app.include_router(router)

@@ -79,6 +79,8 @@ interface EMSXData {
   order_id?: string;
   reason?: string;
   next_actions?: string[];
+  /** Labelled margin model: a Reg-T estimate for equity tickets, otherwise a stated gap. */
+  margin_model?: { model: string | null; initial_margin: number | null; note: string } | null;
   [key: string]: unknown;
 }
 
@@ -643,6 +645,21 @@ function PreviewSummary({
             </span>
           }
         />
+        {p?.margin_model && (
+          <SummaryRow
+            label={p.margin_model.model ? "Initial margin (model)" : "Initial margin"}
+            value={
+              <span style={numericStyle} data-testid="emsx-margin-model">
+                {typeof p.margin_model.initial_margin === "number"
+                  ? p.margin_model.initial_margin.toLocaleString("en-US", {
+                      maximumFractionDigits: 2,
+                    })
+                  : "—"}
+                {p.margin_model.note ? ` · ${p.margin_model.note}` : ""}
+              </span>
+            }
+          />
+        )}
         <SummaryRow
           label="Type"
           value={String(p?.order_type ?? p?.type ?? "—").toUpperCase()}

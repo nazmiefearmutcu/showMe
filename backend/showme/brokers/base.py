@@ -168,6 +168,12 @@ class BaseBroker(abc.ABC):
         when no such position exists.
         """
 
+    async def get_order(self, order_id: str) -> Order | None:
+        """Current state of one order: the broker's own status, or ``None`` when the
+        broker no longer lists that id. Adapters that cannot look an order up by id
+        raise :class:`NotSupported` instead of guessing from the open-order list."""
+        raise NotSupported(f"{self.name}: order lookup by id is not supported by this adapter")
+
     # ── Helpers used by adapters ──────────────────────────────────────────
     @staticmethod
     def coerce_side(side: OrderSide | str) -> OrderSide:

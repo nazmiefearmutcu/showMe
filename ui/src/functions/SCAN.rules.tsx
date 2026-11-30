@@ -6,10 +6,12 @@
  * Results show, per symbol, the rule text that matched, the last value of each
  * indicator, the bar time the decision refers to and the bar source. Symbols the
  * providers could not load are listed by name, never counted as "no match".
- * "Save as watch" writes the matched symbols to the watchlist and stores the
- * scan definition in this browser.
+ * "Save as watch" writes the matched symbols to the watchlist and saves the scan
+ * as a background watch on the backend. The backend re-runs each watch on its own
+ * interval while showMe runs and logs only the symbols that newly match to the
+ * ALRT history. Saved watches are listed from the server, not from this browser.
  */
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
   Card,
   CardBody,
@@ -24,15 +26,17 @@ import { addSymbol, isWatched } from "@/lib/watchlist";
 import { validateOperand } from "@/lib/validators";
 import type { IndicatorRef, Rule } from "@/lib/strategy-store";
 import {
-  deleteSavedScan,
-  loadSavedScans,
+  createScanWatch,
+  deleteScanWatch,
+  fetchScanWatches,
   runScanRules,
-  saveScanDefinition,
+  setScanWatchEnabled,
   SCAN_RULE_INTERVALS,
-  type SavedScan,
   type ScanRuleMatch,
   type ScanRulesRequest,
   type ScanRulesResult,
+  type ScanWatch,
+  type ScanWatchList,
 } from "@/lib/scanner-rules";
 import { normalizeSymbol } from "@/lib/market-data";
 import { RulesEditor } from "./STRA";
@@ -52,6 +56,8 @@ const INDICATOR_IDS = [
 /** Indicators that take no period. */
 const NO_PERIOD = new Set<string>(["macd"]);
 const MAX_SYMBOLS = 40;
+/** How often a saved scan watch re-runs. The backend clamps it to its own range. */
+const DEFAULT_WATCH_MINUTES = 60;
 const ALIAS_RE = /^[A-Za-z0-9_]{1,64}$/;
 
 /** Editable indicator row. `period` stays text so a half-typed value is visible. */
@@ -150,8 +156,27 @@ function formatValue(v: number | null | undefined): string {
   return Math.abs(v) >= 1000 ? v.toFixed(0) : v.toFixed(2);
 }
 
-function describeSaved(s: SavedScan): string {
+function describeSaved(s: ScanWatch): string {
   return `${s.universe || "custom"} · ${s.rules.length} rule${s.rules.length === 1 ? "" : "s"} · ${s.logic}`;
+}
+
+/** Local time of a stored UTC instant, or a dash when the watch has not run yet. */
+function whenText(iso: string | null): string {
+  if (!iso) return "not yet";
+  const t = new Date(iso);
+  return Number.isNaN(t.getTime()) ? "not yet" : t.toLocaleString();
+}
+
+/**
+ * Line under the saved-watch list: whether the background evaluator runs them,
+ * and the honest reason when it does not.
+ */
+function watchEvaluatorNote(list: ScanWatchList | null): string {
+  if (!list) return "Reading the saved watches.";
+  if (list.evaluator_running) {
+    return "The backend re-runs each watch on its own interval while showMe runs, and logs new matches to the ALRT history.";
+  }
+  return "The background evaluator is not running, so saved watches will not re-run until it starts. They stay saved.";
 }
 
 export function ScanRulePanel({ universes }: { universes: UniverseSummary[] }) {
@@ -166,11 +191,30 @@ export function ScanRulePanel({ universes }: { universes: UniverseSummary[] }) {
   const [error, setError] = useState<string | null>(null);
   const [watchNote, setWatchNote] = useState<string | null>(null);
   const [scanName, setScanName] = useState("");
-  const [saved, setSaved] = useState<SavedScan[]>(() => loadSavedScans());
+  const [watchList, setWatchList] = useState<ScanWatchList | null>(null);
+  const [watchLoadError, setWatchLoadError] = useState<string | null>(null);
+  const saved: ScanWatch[] = watchList?.rows ?? [];
   const [watching, setWatching] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
 
+  const reloadWatches = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const list = await fetchScanWatches(signal);
+      setWatchList(list);
+      setWatchLoadError(null);
+    } catch (err) {
+      if (signal?.aborted) return;
+      setWatchLoadError(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
+
   useEffect(() => () => abortRef.current?.abort(), []);
+
+  useEffect(() => {
+    const ac = new AbortController();
+    void reloadWatches(ac.signal);
+    return () => ac.abort();
+  }, [reloadWatches]);
 
   const operandOptions = useMemo(
     () => [...PRICE_OPERANDS, ...indicators.map((i) => i.alias.trim()).filter(Boolean)],
@@ -251,34 +295,56 @@ export function ScanRulePanel({ universes }: { universes: UniverseSummary[] }) {
       });
       const label =
         scanName.trim() || `${universe} · ${rules.map((r) => r.left).join(", ")}`;
-      saveScanDefinition({
-        name: label,
-        universe: result.universe ?? universe,
-        symbols: built.ok && built.body.symbols ? built.body.symbols : [],
-        interval: barInterval,
-        indicators: indicators.map((i) => ({
-          alias: i.alias.trim(),
-          id: i.id,
-          params:
-            NO_PERIOD.has(i.id) || !i.period.trim()
-              ? {}
-              : { period: Math.trunc(Number(i.period)) },
-        })),
-        rules,
-        logic,
-        matched: result.matches.map((m: ScanRuleMatch) => m.symbol),
-      });
-      setSaved(loadSavedScans());
-      setWatchNote(
-        `Watchlist: ${added} added, ${already} already watched${failed ? `, ${failed} failed` : ""}. ` +
-          "The scan definition is saved in this browser; it is not re-run in the background.",
-      );
+      const watchLine =
+        `Watchlist: ${added} added, ${already} already watched${failed ? `, ${failed} failed` : ""}.`;
+      if (!built.ok) {
+        setWatchNote(`${watchLine} Watch not saved: ${built.reason}`);
+        return;
+      }
+      try {
+        await createScanWatch({
+          name: label,
+          ...(built.body.universe
+            ? { universe: built.body.universe }
+            : { symbols: built.body.symbols ?? [] }),
+          interval: barInterval,
+          indicators: built.body.indicators,
+          rules,
+          logic,
+          interval_minutes: DEFAULT_WATCH_MINUTES,
+        });
+        await reloadWatches();
+        setWatchNote(
+          `${watchLine} Saved as a background watch, re-run every ${DEFAULT_WATCH_MINUTES} min while showMe runs.`,
+        );
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err);
+        setWatchNote(`${watchLine} Watch not saved: ${reason}`);
+      }
     } finally {
       setWatching(false);
     }
   };
 
-  const loadSavedIntoForm = (s: SavedScan) => {
+  const toggleWatch = async (s: ScanWatch) => {
+    try {
+      await setScanWatchEnabled(s.id, !s.enabled);
+      await reloadWatches();
+    } catch (err) {
+      setWatchLoadError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const removeWatch = async (s: ScanWatch) => {
+    try {
+      await deleteScanWatch(s.id);
+      await reloadWatches();
+    } catch (err) {
+      setWatchLoadError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const loadSavedIntoForm = (s: ScanWatch) => {
     setUniverse(s.universe || "EQUITY:US:LARGE");
     setCustomSymbols(s.symbols.join(", "));
     setBarInterval(s.interval);
@@ -639,9 +705,17 @@ export function ScanRulePanel({ universes }: { universes: UniverseSummary[] }) {
           Saved scans
         </CardHeader>
         <CardBody>
+          {watchLoadError && (
+            <p role="alert" style={{ margin: "0 0 8px", fontSize: 12, color: "var(--negative)" }}>
+              Could not read saved watches: {watchLoadError}
+            </p>
+          )}
+          <p style={{ margin: "0 0 8px", fontSize: 12, color: "var(--text-mute)" }}>
+            {watchEvaluatorNote(watchList)}
+          </p>
           {saved.length === 0 ? (
             <p style={{ margin: 0, fontSize: 12, color: "var(--text-mute)" }}>
-              Scans saved with "Save as watch" appear here. They are stored in this browser.
+              Scans saved with "Save as watch" appear here. They are stored by the backend.
             </p>
           ) : (
             <ul
@@ -655,6 +729,7 @@ export function ScanRulePanel({ universes }: { universes: UniverseSummary[] }) {
                     justifyContent: "space-between",
                     gap: 8,
                     alignItems: "center",
+                    flexWrap: "wrap",
                   }}
                 >
                   <span>
@@ -662,7 +737,10 @@ export function ScanRulePanel({ universes }: { universes: UniverseSummary[] }) {
                     <span
                       style={{ color: "var(--text-mute)", fontSize: 12, marginLeft: 8 }}
                     >
-                      {describeSaved(s)} · saved {s.saved_at.slice(0, 10)}
+                      {describeSaved(s)} · every {s.interval_minutes} min · next run{" "}
+                      {s.enabled ? whenText(s.next_run_at) : "paused"} · last run{" "}
+                      {whenText(s.last_run_at)} · {s.matched.length} matched
+                      {s.last_error ? ` · last run failed: ${s.last_error}` : ""}
                     </span>
                   </span>
                   <span style={{ display: "inline-flex", gap: 6 }}>
@@ -676,8 +754,16 @@ export function ScanRulePanel({ universes }: { universes: UniverseSummary[] }) {
                     <button
                       type="button"
                       className="btn btn--ghost u-btn-mini"
+                      aria-label={`${s.enabled ? "Pause" : "Resume"} saved scan ${s.name}`}
+                      onClick={() => void toggleWatch(s)}
+                    >
+                      {s.enabled ? "Pause" : "Resume"}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn--ghost u-btn-mini"
                       aria-label={`Delete saved scan ${s.name}`}
-                      onClick={() => setSaved(deleteSavedScan(s.id))}
+                      onClick={() => void removeWatch(s)}
                     >
                       Delete
                     </button>

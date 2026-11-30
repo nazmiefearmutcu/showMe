@@ -127,6 +127,16 @@ def _product(value: Any) -> str | None:
     return text
 
 
+def _equity_product_type(value: Any) -> str:
+    """Equity product type as stored on the order. Imported lazily to keep this module light."""
+    from showme.brokers.equity_order import normalise_product_type
+
+    try:
+        return normalise_product_type(str(value))
+    except ValueError as exc:
+        raise BrokerError(str(exc)) from exc
+
+
 def _lot_size(value: Any, qty: float) -> int | None:
     """Contract lot size: a whole number of lots, so quantity must be a whole multiple of it.
 
@@ -245,6 +255,7 @@ class PaperBook:
         quote_ts: str | None = None,
         product: Any = None,
         lot_size: Any = None,
+        product_type: str | None = None,
     ) -> dict[str, Any]:
         """Record and, when executable now, fill an order. Returns its dict.
 
@@ -308,6 +319,10 @@ class PaperBook:
             order["product"] = product_tag
         if lot is not None:
             order["lot_size"] = lot
+        if product_type is not None:
+            # Equity product type (delivery | intraday | margin) is stored with the
+            # order itself, so the ledger shows what was chosen at entry.
+            order["product_type"] = _equity_product_type(product_type)
         self.state["orders"].append(order)
         self._touch()
         pos = self.state["positions"].get(sym)
@@ -849,6 +864,7 @@ class PaperPortfolioBroker(BaseBroker):
         reference_price: float | None = None,
         product: str | None = None,
         lot_size: int | None = None,
+        product_type: str | None = None,
     ) -> Order:
         # The reference is taken only from the explicit argument. Free-text
         # notes are the caller's words; a "last:" typed there must not become
@@ -872,6 +888,7 @@ class PaperPortfolioBroker(BaseBroker):
                 quote_ts=None if ref is None else _now(),
                 product=product,
                 lot_size=lot_size,
+                product_type=product_type,
             )
         return _order_from_row(row)
 
@@ -934,7 +951,7 @@ def _order_from_row(row: dict[str, Any]) -> Order:
     order.raw = {
         k: row.get(k) for k in (
             "leverage", "margin_mode", "reduce_only", "fee_paid", "reject_reason",
-            "client_id", "label",
+            "client_id", "label", "product_type",
         )
     }
     return order

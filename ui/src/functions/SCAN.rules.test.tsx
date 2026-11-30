@@ -1,13 +1,20 @@
 /**
  * SCAN rule panel: request building, run / stop, the match table with its
- * provenance and failures, and "Save as watch" (watchlist + saved definition).
+ * provenance and failures, and "Save as watch" (watchlist + a backend scan watch).
  */
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/scanner-rules", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/scanner-rules")>();
-  return { ...actual, runScanRules: vi.fn() };
+  return {
+    ...actual,
+    runScanRules: vi.fn(),
+    fetchScanWatches: vi.fn(async () => WATCH_LIST_EMPTY),
+    createScanWatch: vi.fn(async () => ({ id: "scanw-1" })),
+    setScanWatchEnabled: vi.fn(async () => ({})),
+    deleteScanWatch: vi.fn(async () => undefined),
+  };
 });
 vi.mock("@/lib/watchlist", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/watchlist")>();
@@ -19,10 +26,53 @@ vi.mock("@/lib/tauri", () => ({
 }));
 
 import { ScanRulePanel, buildScanRulesRequest } from "./SCAN.rules";
-import { runScanRules, type ScanRulesResult } from "@/lib/scanner-rules";
+import {
+  createScanWatch,
+  fetchScanWatches,
+  runScanRules,
+  type ScanRulesResult,
+  type ScanWatch,
+  type ScanWatchList,
+} from "@/lib/scanner-rules";
 import { addSymbol, isWatched } from "@/lib/watchlist";
 
+const WATCH_LIST_EMPTY: ScanWatchList = {
+  rows: [],
+  count: 0,
+  evaluator_running: false,
+  evaluator_last_tick_at: null,
+  limits: { min_interval_minutes: 5, max_interval_minutes: 1440, max_watches: 20, max_symbols: 40 },
+};
+
+function watchRow(over: Partial<ScanWatch> = {}): ScanWatch {
+  return {
+    id: "scanw-1",
+    name: "Rising AAPL",
+    universe: "EQUITY:US:LARGE",
+    symbols: [],
+    interval: "1d",
+    indicators: [{ alias: "fast", id: "sma", params: { period: 2 } }],
+    rules: [{ kind: "greater_than", left: "fast", right: "literal:20" }],
+    logic: "all",
+    interval_minutes: 60,
+    enabled: true,
+    created_at: "2026-11-30T00:00:00+00:00",
+    last_run_at: null,
+    next_run_at: null,
+    last_error: null,
+    last_error_at: null,
+    last_status: null,
+    last_as_of: null,
+    last_failures: 0,
+    matched: ["AAPL"],
+    armed: true,
+    ...over,
+  };
+}
+
 const mockedRun = vi.mocked(runScanRules);
+const mockedCreate = vi.mocked(createScanWatch);
+const mockedFetchWatches = vi.mocked(fetchScanWatches);
 const mockedAdd = vi.mocked(addSymbol);
 const mockedWatched = vi.mocked(isWatched);
 
@@ -68,6 +118,10 @@ function result(extra: Partial<ScanRulesResult> = {}): ScanRulesResult {
 
 beforeEach(() => {
   localStorage.clear();
+  mockedFetchWatches.mockReset();
+  mockedFetchWatches.mockResolvedValue(WATCH_LIST_EMPTY);
+  mockedCreate.mockReset();
+  mockedCreate.mockResolvedValue(watchRow());
   mockedRun.mockReset();
   mockedAdd.mockReset();
   mockedAdd.mockResolvedValue([]);
@@ -205,9 +259,15 @@ describe("ScanRulePanel", () => {
     await waitFor(() => expect(screen.getByText(/Scan stopped/)).toBeTruthy());
   });
 
-  it("writes matched symbols to the watchlist and stores the scan definition", async () => {
+  it("writes matched symbols to the watchlist and saves a backend scan watch", async () => {
     mockedRun.mockResolvedValue(result());
     mockedWatched.mockImplementation((sym) => sym === "MSFT");
+    mockedFetchWatches.mockResolvedValue({
+      ...WATCH_LIST_EMPTY,
+      rows: [watchRow()],
+      count: 1,
+      evaluator_running: true,
+    });
     render(<ScanRulePanel universes={UNIVERSES} />);
     fireEvent.click(screen.getByRole("button", { name: "Run rule scan" }));
     await waitFor(() => expect(screen.getByText("AAPL")).toBeTruthy());
@@ -216,15 +276,32 @@ describe("ScanRulePanel", () => {
     expect(mockedAdd).toHaveBeenCalledWith("AAPL");
     expect(await screen.findByText(/1 added, 1 already watched/)).toBeTruthy();
 
-    const stored = JSON.parse(localStorage.getItem("showme.scan-rules.saved") ?? "[]");
-    expect(stored).toHaveLength(1);
-    expect(stored[0]).toMatchObject({
+    expect(mockedCreate).toHaveBeenCalledTimes(1);
+    expect(mockedCreate.mock.calls[0][0]).toMatchObject({
       universe: "EQUITY:US:LARGE",
       interval: "1d",
       logic: "all",
-      matched: ["AAPL", "MSFT"],
+      interval_minutes: 60,
     });
+    expect(await screen.findByText(/Saved as a background watch/)).toBeTruthy();
     expect(await screen.findByText(/EQUITY:US:LARGE · 1 rule · all/)).toBeTruthy();
+    expect(screen.getByText(/re-runs each watch on its own interval/)).toBeTruthy();
+  });
+
+  it("says so when the watch could not be saved and keeps the watchlist result", async () => {
+    mockedRun.mockResolvedValue(result());
+    mockedCreate.mockRejectedValueOnce(new Error("at most 20 scan watches can be stored"));
+    render(<ScanRulePanel universes={UNIVERSES} />);
+    fireEvent.click(screen.getByRole("button", { name: "Run rule scan" }));
+    await waitFor(() => expect(screen.getByText("AAPL")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Save as watch" }));
+    expect(await screen.findByText(/Watch not saved: at most 20 scan watches/)).toBeTruthy();
+  });
+
+  it("states that the background evaluator is off when no watch can run", async () => {
+    mockedFetchWatches.mockResolvedValue({ ...WATCH_LIST_EMPTY, rows: [watchRow()], count: 1 });
+    render(<ScanRulePanel universes={UNIVERSES} />);
+    expect(await screen.findByText(/background evaluator is not running/)).toBeTruthy();
   });
 
   it("disables Save as watch when nothing matched", async () => {
