@@ -128,3 +128,34 @@ describe("CsvImportedSurface", () => {
     expect(surfaceProbe.props?.asOf).toBeNull();
   });
 });
+
+describe("CsvImportedSurface preview", () => {
+  it("lists the first cells the backend parsed, labelled with the file name", async () => {
+    const preview = Array.from({ length: 20 }, (_, i) => ({
+      x: String(100 + i),
+      y: "30",
+      z: 0.2,
+    }));
+    state.current = {
+      state: "ok",
+      data: {
+        data: {
+          status: "ok",
+          surface_grid: { x: [0], y: [0], x_labels: ["100"], y_labels: ["30"], z: [[0.2]] },
+          lineage: { fetch_log: [{ source: "user_csv", ok: true, rows: 20 }] },
+          errors: [],
+          preview,
+        },
+      },
+    };
+    render(
+      <CsvImportedSurface schema="ivol" axes={axes} title="Imported" testId="ivol-csv" />,
+    );
+    await act(async () => {
+      chooseFile("strike,dte,iv\n100,30,0.2\n", "chain.csv");
+    });
+    const block = await screen.findByTestId("ivol-csv-preview");
+    expect(block.textContent).toContain("first 20 cell(s) of chain.csv");
+    expect(within(block).getAllByRole("row")).toHaveLength(21);
+  });
+});

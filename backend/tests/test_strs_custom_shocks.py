@@ -98,3 +98,24 @@ def test_default_name_and_horizon_when_not_sent(monkeypatch):
     assert res.data["scenario"] == "custom"
     assert res.data["horizon_days"] == 30
     assert res.data["total_pnl"] == -50.0
+
+
+def test_empty_custom_vector_is_an_input_error_not_a_zero_pnl(monkeypatch):
+    # A custom run with no shock typed must not report total_pnl 0 as a result.
+    _use_positions(monkeypatch, [_Position("AAPL", AssetClass.EQUITY, 10.0, 100.0)])
+    res = _run(asset_class_shocks={}, sector_shocks={}, symbol_shocks={})
+    assert res.data["status"] == "input_error"
+    assert "total_pnl" not in res.data
+    assert "scenario" not in res.data
+    assert res.warnings
+
+
+def test_non_integer_horizon_is_an_input_error_not_a_crash(monkeypatch):
+    _use_positions(monkeypatch, [_Position("AAPL", AssetClass.EQUITY, 10.0, 100.0)])
+    res = _run(symbol_shocks={"AAPL": -0.2}, horizon_days="soon")
+    assert res.data["status"] == "input_error"
+    assert "total_pnl" not in res.data
+
+
+def test_registered_custom_action_is_reachable_through_the_registry():
+    assert FunctionRegistry.get("STRS") is strs_mod.STRSFunction

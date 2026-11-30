@@ -190,6 +190,37 @@ function ImportedResult({ csv, schema, axes, title, testId }: ImportedResultProp
         exportName={`${testId}-user-csv`}
         testId={`${testId}-chart`}
       />
+      {payload?.preview?.length ? (
+        <details className="csv-imported-surface__skipped" data-testid={`${testId}-preview`}>
+          <summary>
+            Preview: first {payload.preview.length} cell(s) of {csv.name}
+          </summary>
+          <table style={{ width: "100%", fontSize: 12, fontVariantNumeric: "tabular-nums" }}>
+            <thead>
+              <tr>
+                <th scope="col" style={{ textAlign: "left" }}>
+                  {axes.xLabel}
+                </th>
+                <th scope="col" style={{ textAlign: "left" }}>
+                  {axes.yLabel}
+                </th>
+                <th scope="col" style={{ textAlign: "right" }}>
+                  {axes.zLabel}
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {payload.preview.map((cell) => (
+                <tr key={`${cell.x}|${cell.y}`}>
+                  <td>{cell.x}</td>
+                  <td>{cell.y}</td>
+                  <td style={{ textAlign: "right" }}>{cell.z}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </details>
+      ) : null}
       <SurfaceInspectorToggle
         inspector={{
           payload: query.data,

@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   StressExecutedEcho,
   StressShockEditor,
+  buildStressShockPayload,
   emptyShockDraft,
   newShockRow,
   parseShockPercent,
@@ -98,5 +99,26 @@ describe("StressExecutedEcho", () => {
   it("renders nothing for a compare payload that carries no executed scenario", () => {
     const { container } = render(<StressExecutedEcho payload={{ comparisons: [] }} />);
     expect(container.firstChild).toBeNull();
+  });
+});
+
+describe("buildStressShockPayload sector names", () => {
+  const sectorDraft = (key: string): StressShockDraft => ({
+    name: "",
+    horizonDays: "",
+    rows: [{ ...newShockRow("sector", key, "-10") }],
+  });
+
+  it("maps a sector typed in another case to the engine's exact name", () => {
+    const built = buildStressShockPayload(sectorDraft("information technology"));
+    expect(built.payload.sector_shocks).toEqual({ "Information Technology": -0.1 });
+    expect(built.issues).toEqual([]);
+  });
+
+  it("names a sector the engine does not match instead of sending it", () => {
+    const built = buildStressShockPayload(sectorDraft("Tech"));
+    expect(built.payload.sector_shocks).toEqual({});
+    expect(built.sentRows).toBe(0);
+    expect(built.issues[0]).toContain('"Tech" is not a sector name');
   });
 });

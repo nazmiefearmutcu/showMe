@@ -3,7 +3,7 @@
  * and the request carries action=custom with the typed shocks as fractions. The compare
  * request keeps its original shape.
  */
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const mockReturn: { current: unknown } = { current: null };
@@ -31,6 +31,7 @@ function mockIdle() {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   mockReturn.current = null;
   mockArgs.current = null;
 });
@@ -44,6 +45,7 @@ describe("PortfolioAnalytics STRS custom shock vector", () => {
   });
 
   it("custom mode shows the editor and sends the typed shocks as fractions", () => {
+    vi.useFakeTimers();
     mockIdle();
     render(<PortfolioAnalyticsPane code="STRS" symbol="" />);
     const modeGroup = screen.getByLabelText("MODE");
@@ -58,6 +60,11 @@ describe("PortfolioAnalytics STRS custom shock vector", () => {
     fireEvent.change(screen.getByLabelText("Horizon in days"), { target: { value: "7" } });
     fireEvent.change(screen.getByLabelText("Scenario name"), {
       target: { value: "Desk shock" },
+    });
+    // Typing does not start a run per keystroke: nothing is sent until the edits pause.
+    expect(mockArgs.current?.params).toEqual({ action: "custom", refresh_prices: true, asset_class_shocks: {}, sector_shocks: {}, symbol_shocks: {} });
+    act(() => {
+      vi.advanceTimersByTime(500);
     });
 
     expect(mockArgs.current?.params).toEqual({

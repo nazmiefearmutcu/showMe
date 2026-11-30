@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   DataGrid,
   type DataGridColumn,
@@ -41,6 +41,9 @@ import {
 } from "./portfolio/StressShockEditor";
 
 type Row = Record<string, unknown>;
+
+/** Pause after the last shock edit before the STRS custom run is requested. */
+const SHOCK_APPLY_DELAY_MS = 400;
 
 interface PortfolioPayload {
   status?: string;
@@ -264,6 +267,13 @@ export function PortfolioAnalyticsPane({ code, symbol }: FunctionPaneProps) {
   const [mode, setMode] = useState(config.modes?.[0] ?? "all");
   // STRS custom shock vector: typed per factor, sent as fractions in action=custom.
   const [shockDraft, setShockDraft] = useState<StressShockDraft>(emptyShockDraft);
+  // The request uses the draft only after typing pauses, so each keystroke does not start
+  // a provider-backed STRS run (stale results and a flicker per character).
+  const [appliedShockDraft, setAppliedShockDraft] = useState<StressShockDraft>(shockDraft);
+  useEffect(() => {
+    const handle = window.setTimeout(() => setAppliedShockDraft(shockDraft), SHOCK_APPLY_DELAY_MS);
+    return () => window.clearTimeout(handle);
+  }, [shockDraft]);
   // MLSIG label horizon in bars (sent as label_horizon). Default matches the
   // routed run (1 bar).
   const [horizon, setHorizon] = useState("1");
@@ -342,9 +352,9 @@ export function PortfolioAnalyticsPane({ code, symbol }: FunctionPaneProps) {
         riskPct,
         winRate,
         btfw,
-        shockDraft,
+        shockDraft: appliedShockDraft,
       }),
-    [upper, symbols, targetText, live, mode, account, capital, entry, stop, target, blak, cash, cashAccount, horizon, side, riskPct, winRate, btfw, shockDraft],
+    [upper, symbols, targetText, live, mode, account, capital, entry, stop, target, blak, cash, cashAccount, horizon, side, riskPct, winRate, btfw, appliedShockDraft],
   );
   const { state, data, error, refetch } = useFunction<PortfolioPayload>({
     code: upper,

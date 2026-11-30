@@ -113,10 +113,20 @@ export function buildStressShockPayload(draft: StressShockDraft): StressShockBui
   draft.rows.forEach((row, index) => {
     if (row.percent.trim() === "") return;
     const label = `Row ${index + 1}`;
-    const key = row.kind === "sector" ? row.key.trim() : row.key.trim().toUpperCase();
+    let key = row.kind === "sector" ? row.key.trim() : row.key.trim().toUpperCase();
     if (!key) {
       issues.push(`${label}: choose a ${KIND_LABEL[row.kind].toLowerCase()} name.`);
       return;
+    }
+    if (row.kind === "sector") {
+      // The engine matches sectors by these exact GICS-style names. Any other spelling
+      // would never apply, so it is named here instead of being sent.
+      const canonical = SECTOR_KEYS.find((name) => name.toLowerCase() === key.toLowerCase());
+      if (!canonical) {
+        issues.push(`${label}: "${key}" is not a sector name. Pick one from the list.`);
+        return;
+      }
+      key = canonical;
     }
     const percent = parseShockPercent(row.percent);
     if (percent === null) {
