@@ -24,7 +24,7 @@
  */
 import { describe, expect, it, vi } from "vitest";
 import { readdirSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { createElement } from "react";
 import { cleanup, render, waitFor } from "@testing-library/react";
 import { TECHPane } from "./TECH";
@@ -182,7 +182,8 @@ describe("poll-pattern guard (campaign 2026-09-11)", () => {
       "DEBT",
     ];
     for (const name of fixedPanes) {
-      const file = files.find((candidate) => candidate.endsWith(`${name}.tsx`));
+      // Exact basename: a suffix match would take STCA.tsx for TCA.
+      const file = files.find((candidate) => basename(candidate) === `${name}.tsx`);
       expect(file, `${name}.tsx not found under ui/src/functions`).toBeTruthy();
       const records = scanEffects(readFileSync(file as string, "utf8"));
       const canonical = records.some(
