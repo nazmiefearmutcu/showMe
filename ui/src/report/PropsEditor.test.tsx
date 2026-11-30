@@ -73,6 +73,15 @@ describe("properties panel commits edits with coalesce keys", () => {
     expect(onChange).toHaveBeenCalledWith({ tone: "negative" }, `${block.id}:tone`);
   });
 
+  it("switches a fundamental block between FA filings ratios and DES key statistics", () => {
+    const block = blockOf("fundamental", { symbol: "AAPL", field: "pb", label: "P/B" });
+    const { onChange } = editor(block);
+    fireEvent.change(screen.getByDisplayValue("FA filings ratios"), {
+      target: { value: "DES" },
+    });
+    expect(onChange).toHaveBeenCalledWith({ source: "DES" }, `${block.id}:source`);
+  });
+
   it("changes a heading level as a number", () => {
     const block = blockOf("heading", { level: 2, text: "H" });
     const { onChange } = editor(block);

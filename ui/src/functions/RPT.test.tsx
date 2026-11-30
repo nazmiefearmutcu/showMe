@@ -22,17 +22,28 @@ vi.mock("@/report/store", async (importOriginal) => {
   return { ...actual, ...store };
 });
 
+// Per-code live state the tests set; every call records the code it re-ran.
+const live = vi.hoisted(() => ({
+  byCode: {} as Record<string, { state: string; data?: unknown; error?: Error }>,
+  refetched: [] as string[],
+}));
+
 vi.mock("@/lib/useFunction", () => ({
-  useFunction: () => ({
-    state: "idle",
-    data: undefined,
-    error: undefined,
-    refetch: vi.fn(),
+  useFunction: ({ code }: { code: string }) => ({
+    state: live.byCode[code]?.state ?? "idle",
+    data: live.byCode[code]?.data,
+    error: live.byCode[code]?.error,
+    refetch: () => {
+      live.refetched.push(code);
+    },
   }),
 }));
 
 vi.mock("@/lib/quotes", () => ({ fetchQuote: vi.fn(() => new Promise(() => undefined)) }));
 
+import { fetchQuote } from "@/lib/quotes";
+import { reportFileText } from "@/report/document-file";
+import { createDocument } from "@/report/model";
 import { RPTPane } from "./RPT";
 
 function renderPane() {
@@ -57,6 +68,9 @@ describe("Report Builder pane", () => {
     store.deleteReport.mockReset().mockResolvedValue(true);
     store.downloadText.mockReset().mockReturnValue(true);
     store.printHtml.mockReset().mockReturnValue(true);
+    live.byCode = {};
+    live.refetched = [];
+    vi.mocked(fetchQuote).mockClear();
   });
   afterEach(() => cleanup());
 
@@ -275,5 +289,131 @@ describe("contents block on the canvas", () => {
     addComponent("Contents");
     const nav = screen.getByRole("navigation", { name: "Contents" });
     expect(within(nav).getByText("Findings")).toBeTruthy();
+  });
+});
+
+const ONE_PIXEL_PNG = "data:image/png;base64,iVBORw0KGgo=";
+
+describe("Report Builder: refresh, chart images and files on disk", () => {
+  beforeEach(() => {
+    store.listReports.mockReset().mockResolvedValue({ reports: [], skipped: 0 });
+    store.downloadText.mockReset().mockReturnValue(true);
+    store.printHtml.mockReset().mockReturnValue(true);
+    live.byCode = {};
+    live.refetched = [];
+    vi.mocked(fetchQuote).mockClear();
+  });
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  function setField(label: RegExp, value: string) {
+    fireEvent.change(screen.getAllByLabelText(label)[0], { target: { value } });
+  }
+
+  it("keeps Refresh all disabled until a block names a source", () => {
+    renderPane();
+    addComponent("Heading");
+    expect(
+      (screen.getByRole("button", { name: "Refresh all" }) as HTMLButtonElement).disabled,
+    ).toBe(true);
+  });
+
+  it("re-runs every bound fundamental and price block on Refresh all", () => {
+    renderPane();
+    addComponent("Fundamental");
+    setField(/^symbol/, "MSFT");
+    addComponent("Price");
+    setField(/^symbol/, "AAPL");
+    const quotesBefore = vi.mocked(fetchQuote).mock.calls.length;
+    expect(live.refetched).toEqual([]);
+    fireEvent.click(screen.getByRole("button", { name: "Refresh all" }));
+    expect(live.refetched).toEqual(["FA"]);
+    expect(vi.mocked(fetchQuote).mock.calls.length).toBe(quotesBefore + 1);
+    expect(vi.mocked(fetchQuote).mock.calls.at(-1)?.[0]).toBe("AAPL");
+  });
+
+  it("embeds each chart's canvas as a PNG in the HTML export beside its table", () => {
+    live.byCode.ECO = {
+      state: "ok",
+      data: {
+        rows: [
+          { date: "2026-01-02", close: 10 },
+          { date: "2026-01-03", close: 11 },
+        ],
+      },
+    };
+    const original = HTMLCanvasElement.prototype.toDataURL;
+    HTMLCanvasElement.prototype.toDataURL = vi.fn(() => ONE_PIXEL_PNG);
+    try {
+      renderPane();
+      addComponent("Chart");
+      setField(/^code/, "ECO");
+      setField(/^field/, "close");
+      expect(document.querySelector("[data-testid^='rpt-chart-']")).not.toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Export HTML" }));
+      const html = String(store.downloadText.mock.calls[0][1]);
+      expect(html).toContain(`<img src="${ONE_PIXEL_PNG}"`);
+      expect(html).toContain("<table>");
+      expect(html).not.toMatch(/https?:\/\//);
+    } finally {
+      HTMLCanvasElement.prototype.toDataURL = original;
+    }
+  });
+
+  it("keeps the chart table and no image when the canvas cannot be read", () => {
+    live.byCode.ECO = {
+      state: "ok",
+      data: { rows: [{ date: "2026-01-02", close: 10 }] },
+    };
+    const original = HTMLCanvasElement.prototype.toDataURL;
+    HTMLCanvasElement.prototype.toDataURL = vi.fn(() => {
+      throw new Error("tainted");
+    });
+    try {
+      renderPane();
+      addComponent("Chart");
+      setField(/^code/, "ECO");
+      setField(/^field/, "close");
+      fireEvent.click(screen.getByRole("button", { name: "Export HTML" }));
+      const html = String(store.downloadText.mock.calls[0][1]);
+      expect(html).not.toContain("data:image/png");
+      expect(html).toContain("<table>");
+    } finally {
+      HTMLCanvasElement.prototype.toDataURL = original;
+    }
+  });
+
+  it("opens a report file from disk onto the canvas", async () => {
+    renderPane();
+    const input = screen.getByLabelText("Open report file") as HTMLInputElement;
+    const doc = { ...createDocument(), title: "From disk" };
+    const file = new File([reportFileText(doc)], "x.fincept", { type: "application/json" });
+    fireEvent.change(input, { target: { files: [file] } });
+    await waitFor(() => expect(screen.getByDisplayValue("From disk")).toBeTruthy());
+    expect(screen.getByText(/Save it to add it to the report folder/)).toBeTruthy();
+    expect(screen.getByText("Not saved yet")).toBeTruthy();
+  });
+
+  it("asks before a file replaces unsaved work, and keeps the canvas until confirmed", async () => {
+    renderPane();
+    addComponent("Divider");
+    const input = screen.getByLabelText("Open report file") as HTMLInputElement;
+    const doc = { ...createDocument(), title: "From disk" };
+    const file = new File([reportFileText(doc)], "x.fincept", { type: "application/json" });
+    fireEvent.change(input, { target: { files: [file] } });
+    await waitFor(() => expect(screen.getByText("Discard unsaved changes?")).toBeTruthy());
+    expect(screen.queryByDisplayValue("From disk")).toBeNull();
+    expect(canvasTitles()).toEqual(["Divider"]);
+    fireEvent.click(screen.getByRole("button", { name: "Keep editing" }));
+    expect(screen.queryByText("Discard unsaved changes?")).toBeNull();
+    expect(canvasTitles()).toEqual(["Divider"]);
+
+    fireEvent.change(input, { target: { files: [file] } });
+    await waitFor(() => expect(screen.getByText("Discard unsaved changes?")).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await waitFor(() => expect(screen.getByDisplayValue("From disk")).toBeTruthy());
+    expect(canvasTitles()).toEqual([]);
   });
 });

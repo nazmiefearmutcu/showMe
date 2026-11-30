@@ -8,6 +8,7 @@ const liveState = vi.hoisted(() => ({
     error: undefined as Error | undefined,
   },
   calls: [] as Array<{ code: string; symbol?: string; enabled?: boolean }>,
+  refetched: [] as string[],
 }));
 const fetchQuoteMock = vi.hoisted(() => vi.fn());
 
@@ -18,7 +19,9 @@ vi.mock("@/lib/useFunction", () => ({
       state: liveState.current.state,
       data: liveState.current.data,
       error: liveState.current.error,
-      refetch: vi.fn(),
+      refetch: () => {
+        liveState.refetched.push(args.code);
+      },
     };
   },
 }));
@@ -354,6 +357,49 @@ describe("live data blocks", () => {
     expect(screen.getByText("Source: FA · AAPL")).toBeTruthy();
     expect(screen.getByText(/As of 2026-11-29 00:00 UTC/)).toBeTruthy();
   });
+
+  it("reads P/B from DES key statistics when the block names DES", () => {
+    liveState.current = {
+      state: "ok",
+      data: {
+        data: {
+          key_stats: {
+            as_of: "2026-11-29",
+            groups: [
+              {
+                id: "valuation",
+                label: "Valuation",
+                items: [{ key: "priceToBook", label: "Price / book", value: 4.25, unit: "x" }],
+              },
+            ],
+          },
+        },
+      },
+      error: undefined,
+    };
+    renderBlock(
+      block("fundamental", { symbol: "AAPL", field: "priceToBook", label: "P/B", source: "DES" }),
+    );
+    expect(screen.getByText("4.25")).toBeTruthy();
+    expect(screen.getByText("Source: DES · AAPL")).toBeTruthy();
+    expect(screen.getByText(/As of 2026-11-29 00:00 UTC/)).toBeTruthy();
+    expect(liveState.calls[liveState.calls.length - 1]?.code).toBe("DES");
+  });
+
+  it("says when DES did not return the P/B key, and never fills in a value", () => {
+    liveState.current = {
+      state: "ok",
+      data: { data: { key_stats: { as_of: "2026-11-29", groups: [] } } },
+      error: undefined,
+    };
+    renderBlock(
+      block("fundamental", { symbol: "AAPL", field: "priceToBook", label: "P/B", source: "DES" }),
+    );
+    expect(
+      screen.getByText(/DES did not return "priceToBook" for AAPL; nothing is filled in/),
+    ).toBeTruthy();
+    expect(document.querySelector(".rpt-stat__value")).toBeNull();
+  });
 });
 
 describe("a document renders its blocks in order", () => {
@@ -406,5 +452,157 @@ describe("review: live numbers never round to zero", () => {
     expect(formatNumber(0)).toBe("0");
     expect(formatNumber(1234.56789)).toBe("1,234.5679");
     expect(formatNumber(Number.NaN)).toBe("—");
+  });
+});
+
+describe("report blocks: freshness chip, stale values and Refresh all", () => {
+  const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
+  const quote = (fetched_at: string) => ({
+    symbol: "AAPL",
+    asset_class: "EQUITY",
+    last: 190.5,
+    price: 190.5,
+    previous_close: 189,
+    change_pct: 0.8,
+    volume: null,
+    bid: null,
+    ask: null,
+    source: "test",
+    provider_symbol: "AAPL",
+    currency: "USD",
+    fetched_at,
+  });
+
+  beforeEach(() => {
+    liveState.current = { state: "idle", data: undefined, error: undefined };
+    liveState.refetched = [];
+    fetchQuoteMock.mockReset();
+  });
+  afterEach(() => cleanup());
+
+  it("shows a LIVE chip with its age for a table fetched just now", () => {
+    liveState.current = {
+      state: "ok",
+      data: { rows: [{ year: 2026, eps: 1.2 }], fetched_at: minutesAgo(0) },
+      error: undefined,
+    };
+    const { container } = renderBlock(block("table", { code: "ECO", title: "Table" }));
+    const chip = container.querySelector("[data-testid='rpt-health'] .pane-health__chip");
+    expect(chip?.getAttribute("data-tier")).toBe("live");
+    expect(chip?.textContent).toMatch(/LIVE/);
+    expect(screen.queryByText(/Not current/)).toBeNull();
+  });
+
+  it("marks a table STALE, dims it and says it is not current when its as-of is old", () => {
+    liveState.current = {
+      state: "ok",
+      data: { rows: [{ year: 2026, eps: 1.2 }], fetched_at: minutesAgo(30) },
+      error: undefined,
+    };
+    const { container } = renderBlock(block("table", { code: "ECO", title: "Table" }));
+    const chip = container.querySelector("[data-testid='rpt-health'] .pane-health__chip");
+    expect(chip?.getAttribute("data-tier")).toBe("stale");
+    expect(screen.getByText(/Not current: this value is older/)).toBeTruthy();
+    expect(container.querySelector(".rpt-stale")).not.toBeNull();
+    expect(screen.getByText(/not current/, { selector: "span" })).toBeTruthy();
+  });
+
+  it("marks a fundamental value stale instead of showing it as current", () => {
+    liveState.current = {
+      state: "ok",
+      data: { data: { ratios: { return_on_equity: 0.31 } }, fetched_at: minutesAgo(45) },
+      error: undefined,
+    };
+    const { container } = renderBlock(
+      block("fundamental", { symbol: "MSFT", field: "return_on_equity", label: "ROE" }),
+    );
+    expect(container.querySelector(".rpt-stat__value.rpt-stale")?.textContent).toBe("0.31");
+    expect(screen.getByText(/Not current: this value is older/)).toBeTruthy();
+  });
+
+  it("shows DEGRADED with the kept value when the latest quote request failed", async () => {
+    fetchQuoteMock.mockResolvedValueOnce(quote(minutesAgo(0)));
+    const { rerender } = render(
+      <BlockView block={block("market", { symbol: "AAPL" })} onSnapshot={vi.fn()} />,
+    );
+    await waitFor(() => expect(screen.getByLabelText("AAPL last price")).toBeTruthy());
+    fetchQuoteMock.mockRejectedValueOnce(new Error("feed down"));
+    await act(async () => {
+      rerender(
+        <BlockView
+          block={block("market", { symbol: "AAPL" })}
+          onSnapshot={vi.fn()}
+          refreshKey={1}
+        />,
+      );
+    });
+    await waitFor(() => expect(screen.getByText(/refresh failed: feed down/)).toBeTruthy());
+    expect(screen.getByLabelText("AAPL last price").textContent).toBe("190.5");
+    const chip = document.querySelector(".pane-health__chip");
+    expect(chip?.getAttribute("data-tier")).toBe("degraded");
+  });
+
+  it("does not call a date-only fundamental stale, and shows its chip as DEGRADED", () => {
+    liveState.current = {
+      state: "ok",
+      data: { data: { ratios: { return_on_equity: 0.31 } }, fetched_at: "2026-11-29" },
+      error: undefined,
+    };
+    const { container } = renderBlock(
+      block("fundamental", { symbol: "MSFT", field: "return_on_equity", label: "ROE" }),
+    );
+    expect(container.querySelector('[data-tier="degraded"]')).not.toBeNull();
+    expect(container.querySelector('[data-tier="stale"]')).toBeNull();
+    expect(container.querySelector(".rpt-stale")).toBeNull();
+    expect(screen.queryByText(/Not current: this value is older/)).toBeNull();
+  });
+
+  it("re-runs a bound table call when the report refresh key changes", () => {
+    liveState.current = { state: "ok", data: { rows: [{ a: 1 }] }, error: undefined };
+    const onSnapshot = vi.fn();
+    const { rerender } = render(
+      <BlockView
+        block={block("table", { code: "ECO" })}
+        onSnapshot={onSnapshot}
+        refreshKey={0}
+      />,
+    );
+    expect(liveState.refetched).toEqual([]);
+    rerender(
+      <BlockView
+        block={block("table", { code: "ECO" })}
+        onSnapshot={onSnapshot}
+        refreshKey={1}
+      />,
+    );
+    expect(liveState.refetched).toEqual(["ECO"]);
+    rerender(
+      <BlockView
+        block={block("table", { code: "ECO" })}
+        onSnapshot={onSnapshot}
+        refreshKey={1}
+      />,
+    );
+    expect(liveState.refetched).toEqual(["ECO"]);
+  });
+
+  it("re-reads the quote on Refresh all without clearing the price on screen", async () => {
+    fetchQuoteMock.mockResolvedValue(quote(minutesAgo(0)));
+    const { rerender } = render(
+      <BlockView block={block("market", { symbol: "AAPL" })} onSnapshot={vi.fn()} />,
+    );
+    await waitFor(() => expect(screen.getByLabelText("AAPL last price")).toBeTruthy());
+    expect(fetchQuoteMock).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      rerender(
+        <BlockView
+          block={block("market", { symbol: "AAPL" })}
+          onSnapshot={vi.fn()}
+          refreshKey={1}
+        />,
+      );
+    });
+    await waitFor(() => expect(fetchQuoteMock).toHaveBeenCalledTimes(2));
+    expect(screen.getByLabelText("AAPL last price").textContent).toBe("190.5");
   });
 });

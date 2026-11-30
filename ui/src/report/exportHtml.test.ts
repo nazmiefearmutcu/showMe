@@ -254,3 +254,74 @@ describe("review: user text can never leave its CSS or HTML context", () => {
     expect(html).not.toContain("DCF · OLD");
   });
 });
+
+describe("chart images and freshness in the export", () => {
+  const PNG = "data:image/png;base64,iVBORw0KGgo=";
+  const chartBlock = {
+    ...makeBlock("chart", next),
+    code: "HP",
+    symbol: "MSFT",
+    title: "Price",
+  } as Block;
+  const points = [
+    { t: Date.UTC(2026, 0, 1), v: 1 },
+    { t: Date.UTC(2026, 0, 2), v: 2 },
+  ];
+  const snapshot = (asOf: string) => ({
+    [chartBlock.id]: { source: "HP · MSFT", asOf, status: "ok" as const, points },
+  });
+
+  it("embeds a chart PNG beside its data table", () => {
+    const html = buildReportHtml(docWith([chartBlock]), {
+      generatedAt: GEN,
+      snapshots: snapshot(GEN),
+      chartImages: { [chartBlock.id]: PNG },
+    });
+    expect(html).toContain(`<figure class="chart-image"><img src="${PNG}" alt="Price">`);
+    expect(html.indexOf('<figure class="chart-image">')).toBeLessThan(html.indexOf("<table>"));
+    expect(html).toContain("<table>");
+  });
+
+  it("keeps the data table alone when no chart image was captured", () => {
+    const html = buildReportHtml(docWith([chartBlock]), {
+      generatedAt: GEN,
+      snapshots: snapshot(GEN),
+    });
+    expect(html).not.toContain('<figure class="chart-image">');
+    expect(html).not.toContain("data:image");
+    expect(html).toContain("<table>");
+  });
+
+  it("refuses to embed anything that is not a PNG data URL", () => {
+    const refused = [
+      "data:image/svg+xml;base64,PHN2Zz4=",
+      "https://example.com/chart.png",
+      'data:image/png;base64,"><script>x</script>',
+    ];
+    for (const bad of refused) {
+      const html = buildReportHtml(docWith([chartBlock]), {
+        generatedAt: GEN,
+        snapshots: snapshot(GEN),
+        chartImages: { [chartBlock.id]: bad },
+      });
+      expect(html).not.toContain('<figure class="chart-image">');
+      expect(html).not.toContain("<script>x");
+    }
+  });
+
+  it("marks a value that was already older than the window when it was exported", () => {
+    const html = buildReportHtml(docWith([chartBlock]), {
+      generatedAt: GEN,
+      snapshots: snapshot("2026-11-29T08:00:00.000Z"),
+    });
+    expect(html).toContain("STALE: older than the freshness window when exported");
+  });
+
+  it("does not mark a value stamped at the export time", () => {
+    const html = buildReportHtml(docWith([chartBlock]), {
+      generatedAt: GEN,
+      snapshots: snapshot(GEN),
+    });
+    expect(html).not.toContain("STALE");
+  });
+});
