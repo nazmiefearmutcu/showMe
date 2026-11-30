@@ -78,3 +78,13 @@ def _isolate_api_key_vault():
         yield
     finally:
         secret_store.set_vault_for_tests(None)
+
+
+@pytest.fixture(autouse=True)
+def _reset_poly_full_universe():
+    """Each test starts with no Polymarket full-universe snapshot (in-process cache)."""
+    from showme.engine.data_sources.alt import polymarket_universe
+
+    polymarket_universe.reset()
+    yield
+    polymarket_universe.reset()

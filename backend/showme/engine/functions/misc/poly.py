@@ -1,9 +1,11 @@
 """POLY — Polymarket prediction-market browser (keyless Gamma + public-search).
 
 Default: live active markets fetched KEYLESS from the public Polymarket Gamma
-API. ``query`` runs a relevance search (public-search). Paging, sorting and
-filters are applied server side over one fixed scan window of the feed, so each
-page is consistent with the others:
+API. ``query`` runs a relevance search (public-search). Browse reads a
+full-universe snapshot (polymarket_universe, a background pass refreshed every
+15 minutes); until its first pass completes, or on a topic search and events
+mode, one fixed scan window is read instead. Paging, sorting and filters are
+applied server side over the chosen window, so each page is consistent with the others:
 
 - ``limit`` (page size, 1-100) and ``offset`` slice the sorted, filtered window.
 - ``total`` is the size of that filtered window. ``total_is_lower_bound`` is
@@ -32,6 +34,7 @@ from typing import Any
 
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import Instrument
+from showme.engine.data_sources.alt import polymarket_universe as poly_universe
 from showme.engine.data_sources.alt.polymarket_account import account_state
 
 _GAMMA_MARKETS_URL = "https://gamma-api.polymarket.com/markets"
@@ -126,6 +129,8 @@ class POLYFunction(BaseFunction):
                 "so markets outside those matches are not listed."
             )
         provider_errors: list[str] = []
+        universe: poly_universe.Snapshot | None = None
+        universe_info: dict[str, Any] | None = None
         if mode == "events":
             if status == "resolved":
                 warnings.append(
@@ -144,12 +149,23 @@ class POLYFunction(BaseFunction):
             raw_rows: list[dict[str, Any]] = raw_events
         else:
             raw_events = []
-            raw_rows, provider_errors, outage = await self._load_markets(
-                query, scan=scan, api_active=api_active, api_closed=api_closed,
-                tag_id=tag_id, sort=sort, timeout=timeout,
-            )
-            if outage is not None:
-                return _outage_result(self.code, query, outage, provider_errors)
+            if not query and exchange == "polymarket":
+                # Browse reads the full-universe snapshot when one exists (exact total,
+                # sort over every listed market). Until the first pass completes, the
+                # scan window below is shown and the state says so.
+                universe, universe_info = poly_universe.request_universe(
+                    api_active, api_closed, self._universe_pager(api_active, api_closed, tag_id, timeout),
+                    tag_id=tag_id,
+                )
+            if universe is not None:
+                raw_rows, provider_errors = universe.rows, []
+            else:
+                raw_rows, provider_errors, outage = await self._load_markets(
+                    query, scan=scan, api_active=api_active, api_closed=api_closed,
+                    tag_id=tag_id, sort=sort, timeout=timeout,
+                )
+                if outage is not None:
+                    return _outage_result(self.code, query, outage, provider_errors)
 
         compact: list[dict[str, Any]] = []
         removed = {"liquidity": 0, "end": 0, "liquidity_unknown": 0}
@@ -199,7 +215,12 @@ class POLYFunction(BaseFunction):
         top_market = ordered[0].get("question") if ordered else None
         data_mode = "delayed_reference" if ordered else "cached_snapshot"
         status_label = "ok" if ordered else "empty"
-        saturated = len(raw_rows) >= scan
+        if universe is not None:
+            saturated = not universe.complete
+            scan_cap = poly_universe.MAX_PAGES * poly_universe.PAGE_SIZE
+        else:
+            saturated = len(raw_rows) >= scan
+            scan_cap = scan
 
         if provider_errors:
             warnings.append(f"adapter fell back to keyless Gamma: {provider_errors[0]}")
@@ -213,16 +234,37 @@ class POLYFunction(BaseFunction):
         # saturated window can hide resolved markets beyond it, so say so.
         if status == "resolved" and mode == "markets" and saturated:
             warnings.append(
-                f"status=resolved filters only the first {scan} closed markets by 24h volume; "
+                f"status=resolved filters only the first {len(raw_rows)} closed markets by 24h volume; "
                 "resolved markets beyond that window are not listed."
             )
-        if saturated:
+        if saturated and universe is not None:
+            warnings.append(
+                f"Full-universe scan capped at {scan_cap} markets: the total is a lower bound and "
+                "markets beyond the cap are not listed."
+            )
+        elif saturated:
             warnings.append(
                 f"Scan capped at {scan} markets: the total is a lower bound and markets beyond the cap are not listed."
             )
-        if sort == "prob" and mode == "markets" and not query:
+        if universe_info is not None and universe is None:
+            if universe_info["state"] == "failed":
+                warnings.append(
+                    f"Full-universe scan failed ({universe_info['error']}); this page reads the {scan}-market "
+                    "scan window, so the total is a lower bound."
+                )
+            else:
+                warnings.append(
+                    f"Full-universe scan in progress: this page reads the {scan}-market scan window. "
+                    "The total and sort cover every listed market once the first full pass completes."
+                )
+        if universe_info is not None and universe is not None and universe_info["state"] == "stale":
             warnings.append(
-                f"Top odds ranks the {scan} highest-volume markets in the scan window; Gamma has no odds sort, "
+                f"Full-universe refresh failed ({universe_info['error']}); rows are from the snapshot as of "
+                f"{universe_info['as_of']}."
+            )
+        if sort == "prob" and mode == "markets" and not query and (universe is None or saturated):
+            warnings.append(
+                f"Top odds ranks the {len(raw_rows)} markets in the scan, the highest-volume window; Gamma has no odds sort, "
                 "so markets outside that window cannot rank here."
             )
         if removed["liquidity_unknown"]:
@@ -260,7 +302,9 @@ class POLYFunction(BaseFunction):
                 "total_is_lower_bound": saturated,
                 "has_more": has_more,
                 "scanned": len(raw_rows),
-                "scan_cap": scan,
+                "scan_cap": scan_cap,
+                # Full-universe snapshot state (null for topic, events and Kalshi browse).
+                "universe": universe_info,
                 # Filter disclosure: a filtered list never looks complete.
                 "liquidity_floor_removed": removed["liquidity"],
                 "liquidity_unknown": removed["liquidity_unknown"],
@@ -304,7 +348,11 @@ class POLYFunction(BaseFunction):
                     "status=all sends no closed filter. The liquidity floor and end-date window run on the scanned "
                     "rows; markets with no published liquidity are kept and counted. Prices are on-chain mids in "
                     "[0, 1]; implied_prob = price * 100. On a network outage it returns provider_unavailable "
-                    "with empty rows, never synthetic odds."
+                    "with empty rows, never synthetic odds. Browse (no topic query, polymarket) reads a full-universe "
+                    "snapshot: a background pass pages every /markets window (Gamma has no count endpoint), refreshed "
+                    f"every {int(poly_universe.UNIVERSE_TTL_S // 60)} minutes, never per poll. Its as-of time, "
+                    "completeness and any refresh error are in universe; until the first pass completes, the "
+                    "scan window is shown and says so."
                 ),
                 "field_dictionary": {
                     "market_id": "Polymarket market slug (or event slug in mode=events).",
@@ -323,9 +371,25 @@ class POLYFunction(BaseFunction):
             warnings=warnings,
             metadata={"query": query, "matched": total, "provider_errors": provider_errors,
                       "fetched": len(raw_rows), "limit": limit, "offset": offset,
-                      "min_liquidity_usd": min_liq, "scan_cap": scan, "sort": sort, "mode": mode,
+                      "min_liquidity_usd": min_liq, "scan_cap": scan_cap, "sort": sort, "mode": mode,
+                      "universe_state": universe_info["state"] if universe_info else None,
                       "resolved_scan_window": scan},
         )
+
+    def _universe_pager(self, api_active: bool | None, api_closed: bool | None,
+                        tag_id: int | None, timeout: float) -> Any:
+        """One Gamma window of the full-universe pass, ordered by 24h volume."""
+        order, ascending = _GAMMA_ORDER["volume"]
+
+        async def page(offset: int) -> list[dict[str, Any]]:
+            return await asyncio.wait_for(
+                _fetch_gamma_markets(None, limit=poly_universe.PAGE_SIZE, offset=offset,
+                                     active=api_active, closed=api_closed, min_liquidity=0,
+                                     tag_id=tag_id, order=order, ascending=ascending),
+                timeout=timeout,
+            )
+
+        return page
 
     async def _load_markets(self, query: Any, *, scan: int, api_active: bool | None,
                             api_closed: bool | None, tag_id: int | None,
