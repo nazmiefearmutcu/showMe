@@ -47,6 +47,7 @@ import {
 import { Segmented, VizEmpty, VizFrame, VizTooltip, type SegmentedOption, type TooltipRow } from "./VizFrame";
 import { localPoint, useCanvas, type CanvasSize } from "./useCanvas";
 import { withAlpha, type VizTheme, useVizTheme } from "./theme";
+import type { SurfaceSelection } from "./SurfaceView";
 import "./Surface3D.css";
 
 export interface Surface3DProps {
@@ -66,6 +67,32 @@ export interface Surface3DProps {
   emptyText?: string;
   testId?: string;
   initialView?: ViewPreset;
+  /** Grid cell picked in another view; its vertex is ringed here so the pick survives the switch. */
+  selected?: SurfaceSelection | null;
+  /** Called with the grid cell under a click (a drag does not select). Picking it again clears it in the parent. */
+  onSelect?: (cell: SurfaceSelection) => void;
+}
+
+/**
+ * Vertex id (iy * cols + ix) of a picked grid cell, or -1 when there is none,
+ * it is out of range, or it is a gap (no value to ring).
+ */
+export function selectedVertex(
+  data: SurfaceData,
+  model: SurfaceModel | null,
+  sel: SurfaceSelection | null | undefined,
+): number {
+  if (!model || !sel) return -1;
+  const { iy, ix } = sel;
+  if (!Number.isInteger(iy) || !Number.isInteger(ix)) return -1;
+  if (iy < 0 || ix < 0 || iy >= data.y.length || ix >= data.x.length) return -1;
+  const v = iy * model.cols + ix;
+  return model.valid[v] === 1 ? v : -1;
+}
+
+/** Grid cell of a vertex id, the inverse of the vertex numbering used by the model. */
+export function cellOfVertex(vertex: number, cols: number): SurfaceSelection {
+  return { iy: Math.floor(vertex / cols), ix: vertex % cols };
 }
 
 const PRESET_OPTIONS: SegmentedOption<ViewPreset | "">[] = [
@@ -80,6 +107,8 @@ const GRADIENT_CSS = rampGradient();
 const DRAG_YAW = 0.012;
 const DRAG_PITCH = 0.01;
 const KEY_STEP = 0.08;
+/** Pointer travel in px (Manhattan) above which a press is a drag, not a click. */
+const DRAG_SLOP_PX = 4;
 const WHEEL_RATE = 0.0015;
 
 /** Colour bar with the surface's real z extremes. */
@@ -118,11 +147,13 @@ interface Scene {
   quads: SurfaceQuads;
   wire: boolean;
   hoverQuad: number;
+  /** Vertex id of the picked grid cell, or -1. */
+  selVertex: number;
   theme: VizTheme;
 }
 
 function drawScene(ctx: CanvasRenderingContext2D, s: Scene): void {
-  const { model, data, cam, layout, proj, quads, theme } = s;
+  const { model, data, cam, layout, proj, quads, theme, selVertex } = s;
   const { bounds } = model;
   const back = backCorner(cam);
   const at = (c: CubePoint) => projectPoint(c[0], c[1], c[2], cam, layout);
@@ -190,6 +221,19 @@ function drawScene(ctx: CanvasRenderingContext2D, s: Scene): void {
       ctx.lineWidth = 2;
       ctx.stroke();
       break;
+    }
+  }
+
+  /* The cell picked in another view: an accent ring on its projected vertex. */
+  if (selVertex >= 0) {
+    const sx = proj.data[selVertex * 6];
+    const sy = proj.data[selVertex * 6 + 1];
+    if (Number.isFinite(sx) && Number.isFinite(sy)) {
+      ctx.beginPath();
+      ctx.arc(sx, sy, 6, 0, Math.PI * 2);
+      ctx.strokeStyle = theme.accent;
+      ctx.lineWidth = 2;
+      ctx.stroke();
     }
   }
 
@@ -278,12 +322,15 @@ export function Surface3D({
   emptyText,
   testId,
   initialView = "iso",
+  selected,
+  onSelect,
 }: Surface3DProps) {
   const theme = useVizTheme();
   const problem = useMemo(() => surfaceProblem(data), [data]);
   const model = useMemo(() => (problem ? null : prepareSurface(data)), [data, problem]);
   const emptyReason = problem ?? (model ? null : "No finite values to draw.");
   const showEmpty = emptyReason != null;
+  const selVertex = selectedVertex(data, model, selected);
 
   const [camera, setCamera] = useState<SurfaceCamera>(() => VIEW_PRESETS[initialView]);
   const [preset, setPreset] = useState<ViewPreset | null>(initialView);
@@ -292,6 +339,9 @@ export function Surface3D({
   const drag = useRef<{ x: number; y: number; az: number; el: number } | null>(null);
   const cache = useRef<FrameCache | null>(null);
   const projBuffer = useRef<Projected | undefined>(undefined);
+  /* The vertex under the pointer at press time, and whether the press became a drag. */
+  const pressVertex = useRef(-1);
+  const dragged = useRef(false);
 
   useEffect(() => {
     setHover(null);
@@ -310,9 +360,9 @@ export function Surface3D({
       projBuffer.current = proj;
       const quads = buildQuads(model, proj, undefined, cache.current?.quads);
       cache.current = { quads, proj };
-      drawScene(ctx, { model, data, cam: camera, layout, proj, quads, wire, hoverQuad, theme });
+      drawScene(ctx, { model, data, cam: camera, layout, proj, quads, wire, hoverQuad, selVertex, theme });
     },
-    [model, data, camera, wire, hoverQuad, theme],
+    [model, data, camera, wire, hoverQuad, selVertex, theme],
   );
 
   const applyPreset = useCallback((id: ViewPreset) => {
@@ -340,6 +390,16 @@ export function Surface3D({
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 || !model) return;
     drag.current = { x: e.clientX, y: e.clientY, az: camera.azimuth, el: camera.elevation };
+    dragged.current = false;
+    /* The vertex under the press, read from the last frame, so a plain click picks it. */
+    const frame = cache.current;
+    if (frame) {
+      const p = localPoint(e, e.currentTarget);
+      const q = pickQuad(frame.quads, frame.proj, p.x, p.y);
+      pressVertex.current = q < 0 ? -1 : nearestCorner(frame.quads, frame.proj, q, p.x, p.y);
+    } else {
+      pressVertex.current = -1;
+    }
     setHover(null);
     e.currentTarget.setPointerCapture?.(e.pointerId);
   };
@@ -349,6 +409,7 @@ export function Surface3D({
     if (d) {
       const dx = e.clientX - d.x;
       const dy = e.clientY - d.y;
+      if (Math.abs(dx) + Math.abs(dy) > DRAG_SLOP_PX) dragged.current = true;
       nudge((c) => ({ ...c, azimuth: d.az + dx * DRAG_YAW, elevation: d.el + dy * DRAG_PITCH }));
       return;
     }
@@ -366,6 +427,12 @@ export function Surface3D({
 
   const endDrag = () => {
     drag.current = null;
+  };
+
+  /* A click (not a drag) on a vertex picks its grid cell; the parent toggles it. */
+  const onClickSurface = () => {
+    if (dragged.current || !model || !onSelect || pressVertex.current < 0) return;
+    onSelect(cellOfVertex(pressVertex.current, model.cols));
   };
 
   const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -467,6 +534,7 @@ export function Surface3D({
         tabIndex={showEmpty ? -1 : 0}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
+        onClick={onClickSurface}
         onPointerUp={endDrag}
         onPointerCancel={endDrag}
         onPointerLeave={() => {

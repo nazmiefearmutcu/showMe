@@ -868,6 +868,8 @@ export function SurfaceView({
         exportName={exportName}
         emptyText={emptyText}
         testId={testId}
+        selected={selected}
+        onSelect={onSelect}
       />
     );
   }
