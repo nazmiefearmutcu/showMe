@@ -158,7 +158,8 @@ def test_oos_section_states_it_is_a_rank_ic_stability_measure_not_walk_forward()
     assert section["measure"] == er.OOS_MEASURE
     assert "rank-IC stability" in section["measure"]
     assert "WalkForwardBacktest" in section["note"]
-    assert "not the walk-forward" in section["note"]
+    assert "quantlab.topk.walk_forward_windows" in section["note"]
+    assert "not a walk-forward backtest" in section["note"]
 
 
 def test_oos_section_does_not_claim_a_walk_forward_backtest_was_run():

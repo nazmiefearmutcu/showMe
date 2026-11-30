@@ -12,9 +12,10 @@ Sections:
              at 95%, total return net of a flat cost per unit of notional traded
   oos        holdout tail of the date sequence: IC in-sample versus the tail. The
              factor is fixed (not fitted), so this is a stability check, not a model test.
-             It is a different measure from the walk-forward strategy out-of-sample result
-             (backtest_framework.WalkForwardBacktest), which scores a strategy's equity and
-             needs a strategy, not a factor expression. The section says so in its note.
+             It is a different measure from the walk-forward out-of-sample results
+             (backtest_framework.WalkForwardBacktest for one strategy, and the Quant Lab
+             top-k rotation windows in quantlab.topk), which score portfolio equity. The
+             section says so in its note.
 
 Shared delegation (no section re-implements a shared number):
   ic         factor_lab.cross_sectional_ic (through per_date_ic)
@@ -297,9 +298,12 @@ def risk_section(
 
 OOS_MEASURE = "Factor rank-IC stability: the per-date IC series split at the holdout boundary."
 OOS_NOTE = (
-    "This is not the walk-forward out-of-sample backtest (backtest_framework.WalkForwardBacktest). "
-    "That backtest scores a trading strategy's out-of-sample equity and needs a strategy, not a "
-    "factor expression, so this report does not reuse it."
+    "This is not a walk-forward backtest. It splits the per-date rank IC of this factor expression "
+    "in time and compares the two halves. Two other out-of-sample measures exist and are not reused "
+    "here: backtest_framework.WalkForwardBacktest, which scores one trading strategy's out-of-sample "
+    "equity, and the Quant Lab top-k rotation walk-forward windows (quantlab.topk.walk_forward_windows, "
+    "QLAB), which score a factor-ranked portfolio's equity per window. Both need portfolio inputs "
+    "(strategy, K, drop count, rebalance cadence) that this report does not take."
 )
 
 
