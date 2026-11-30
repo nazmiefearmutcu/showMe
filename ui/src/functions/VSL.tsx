@@ -43,6 +43,8 @@ import {
   type VslTrackPoint,
   type VslView,
   type VslVessel,
+  sourceHealthLine,
+  trailMarkers,
   vesselKey,
   vesselLabel,
   vesselMarkers,
@@ -215,7 +217,13 @@ export function VSLPane({ code }: FunctionPaneProps) {
               `Heading: ${p.heading == null ? "not reported" : `${Math.round(p.heading)}°`}`,
             ],
           }))
-        : vesselMarkers(vessels);
+        : [
+            ...vesselMarkers(vessels),
+            // The tracked vessel's recorded fixes, drawn only when the track on screen belongs to it.
+            ...(view === "fleet" && selected != null && trackCall.data?.data?.mmsi === selected
+              ? trailMarkers(selectedTrack, selected)
+              : []),
+          ];
   const selectedVessel = vessels.find((v) => v.mmsi === selected) ?? null;
 
   const submit = (e: FormEvent) => {
@@ -463,6 +471,7 @@ export function VSLPane({ code }: FunctionPaneProps) {
       ? ` · store window ${formatStoreWindow(payload?.store_window)} · cache age ${formatCacheAge(payload?.cache?.age_min)}`
       : "";
   const showLoading = state === "loading" && !payload;
+  const health = sourceHealthLine(payload);
 
   return (
     <div className="u-pane-host">
@@ -837,6 +846,14 @@ export function VSLPane({ code }: FunctionPaneProps) {
         </PaneBody>
         <PaneFooter>
           <StatusSection label="as of" value={formatAsOf(asOf)} />
+          {view === "fleet" && (
+            <>
+              <StatusSection label="source" value={health.feed} />
+              <StatusSection label="last position" value={health.lastPosition} />
+              <StatusSection label="records" value={health.records} />
+              <StatusSection label="credits" value={health.credits} />
+            </>
+          )}
           {view === "area" && (
             <>
               <StatusSection label="store window" value={formatStoreWindow(payload?.store_window)} />

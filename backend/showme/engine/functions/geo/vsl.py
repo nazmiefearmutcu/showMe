@@ -42,6 +42,9 @@ PORT_LIMIT = 15
 
 _snapshot_cache: dict[str, Any] = {"at": 0.0, "key": None, "meta": None}
 
+# AISStream is a free keyed feed: no metered credits, so no credit gating or plan limits apply.
+CREDITS_NOTE = "not_metered"
+
 NOTE_UNIVERSAL = (
     "Positions are self-reported AIS messages from AISStream (terrestrial receivers, so coverage "
     "is best near coasts). Speed and heading are null when the transmitter does not send them. "
@@ -145,10 +148,45 @@ async def _snapshot(conn: Any, bbox: tuple[float, float, float, float] | None, s
         "messages": result.messages,
         "positions_written": written["positions"],
         "statics_written": written["statics"],
-        "last_message_utc": max((p["ts"] for p in result.positions if p.get("ts")), default=None),
+        # Position and static freshness are separate: a static-only read must not look like a position feed.
+        "last_position_utc": max((p["ts"] for p in result.positions if p.get("ts")), default=None),
+        "last_static_utc": store.utc_iso(now) if written["statics"] else None,
+        "credits": CREDITS_NOTE,
     }
     _snapshot_cache.update({"at": time.monotonic(), "key": cache_key, "meta": meta})
     return meta
+
+
+def _aisstream_source(snap: dict[str, Any], now: datetime) -> dict[str, Any]:
+    """Health line for the AISStream feed: status, reason, last position and static stamps with ages."""
+    last_position = snap.get("last_position_utc")
+    last_static = snap.get("last_static_utc")
+    return {
+        "id": "aisstream",
+        "status": snap["status"],
+        "reason": snap.get("reason"),
+        "last_position_utc": last_position,
+        "position_age_min": _age_min(last_position, now),
+        "last_static_utc": last_static,
+        "static_age_min": _age_min(last_static, now),
+        "messages": snap.get("messages"),
+        "positions_written": snap.get("positions_written"),
+        "statics_written": snap.get("statics_written"),
+        "credits": snap.get("credits", CREDITS_NOTE),
+    }
+
+
+def _records(conn: Any, now: datetime, shown: int) -> dict[str, Any]:
+    """Exact local store record counts plus the number of vessels on screen."""
+    counts = store.stats(conn)
+    return {
+        "positions_stored": counts["positions_stored"],
+        "vessels_stored": counts["vessels_stored"],
+        "shown": shown,
+        "window_hours": store.RECENT_HOURS,
+        "newest_position_utc": counts["newest_position_utc"],
+        "newest_static_utc": counts["newest_static_utc"],
+    }
 
 
 @FunctionRegistry.register
@@ -226,15 +264,9 @@ class VSLFunction(BaseFunction):
                 "avg_speed_kn": mm.average([v["sog"] for v in vessels if v["sog"] is not None]),
             },
             "bbox": list(bbox) if bbox else None,
+            "records": _records(conn, now, len(vessels)),
             "sources": [
-                {
-                    "id": "aisstream",
-                    "status": snap["status"],
-                    "reason": snap.get("reason"),
-                    "last_message_utc": snap.get("last_message_utc"),
-                    "age_min": _age_min(snap.get("last_message_utc"), now),
-                    "messages": snap.get("messages"),
-                },
+                _aisstream_source(snap, now),
                 {"id": "local_store", "status": "ok" if vessels else "empty", "count": len(vessels)},
             ],
             "notes": [NOTE_UNIVERSAL],
@@ -263,14 +295,9 @@ class VSLFunction(BaseFunction):
             "listen_seconds": snap.get("listen_seconds"),
             "messages": snap.get("messages"),
             "statics_written": snap.get("statics_written"),
-            "last_message_utc": snap.get("last_message_utc"),
+            "last_position_utc": snap.get("last_position_utc"),
         }
-        data["sources"] = [
-            *data.get("sources", []),
-            {"id": "aisstream", "status": snap["status"], "reason": snap.get("reason"),
-             "last_message_utc": snap.get("last_message_utc"),
-             "age_min": _age_min(snap.get("last_message_utc"), now)},
-        ]
+        data["sources"] = [*data.get("sources", []), _aisstream_source(snap, now)]
         if data.get("not_found") and snap["status"] in ("ok", "partial"):
             data["notes"] = [
                 *data.get("notes", []),

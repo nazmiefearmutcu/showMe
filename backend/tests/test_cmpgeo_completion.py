@@ -125,8 +125,8 @@ def test_fleet_source_reports_last_message_timestamp_and_age(monkeypatch: pytest
     monkeypatch.setattr(aisstream, "read_snapshot", fake)
     d = _run(vsl.VSLFunction().execute(view="fleet")).data
     src = next(s for s in d["sources"] if s["id"] == "aisstream")
-    assert src["last_message_utc"] == last
-    assert 2.5 <= src["age_min"] <= 3.6
+    assert src["last_position_utc"] == last
+    assert 2.5 <= src["position_age_min"] <= 3.6
     assert src["messages"] == 2
 
 
@@ -139,8 +139,8 @@ def test_fleet_source_last_message_is_null_when_no_position_arrived(monkeypatch:
     monkeypatch.setattr(aisstream, "read_snapshot", fake)
     d = _run(vsl.VSLFunction().execute(view="fleet")).data
     src = next(s for s in d["sources"] if s["id"] == "aisstream")
-    assert src["last_message_utc"] is None
-    assert src["age_min"] is None
+    assert src["last_position_utc"] is None
+    assert src["position_age_min"] is None
 
 
 def test_age_helper_returns_none_for_unreadable_timestamp():

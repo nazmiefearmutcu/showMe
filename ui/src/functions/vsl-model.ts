@@ -44,6 +44,25 @@ export interface VslSource {
   status: string;
   count?: number | null;
   reason?: string | null;
+  /** AISStream only: UTC stamp of the newest position message, and its age in minutes. */
+  last_position_utc?: string | null;
+  position_age_min?: number | null;
+  /** AISStream only: UTC stamp of the newest static message written, and its age in minutes. */
+  last_static_utc?: string | null;
+  static_age_min?: number | null;
+  messages?: number | null;
+  /** Credit model of the feed; AISStream is free and keyed, so it is "not_metered". */
+  credits?: string | null;
+}
+
+/** Exact counts of the local AIS store, plus the vessels on screen. Null counts are shown as a dash. */
+export interface VslRecords {
+  positions_stored: number | null;
+  vessels_stored: number | null;
+  shown: number | null;
+  window_hours: number | null;
+  newest_position_utc?: string | null;
+  newest_static_utc?: string | null;
 }
 
 export interface VslRoute {
@@ -117,7 +136,10 @@ export interface VslPayload {
   ports?: VslPort[];
   points?: VslTrackPoint[];
   history_starts?: string | null;
+  /** Track view: the vessel the fixes belong to. */
+  mmsi?: number | null;
   sources?: VslSource[];
+  records?: VslRecords | null;
   notes?: string[];
   next_actions?: string[];
 }
@@ -211,6 +233,64 @@ export function vesselMarkers(vessels: readonly VslVessel[]): VslMapMarker[] {
         : "Destination not reported",
     ],
   }));
+}
+
+/** Category of the recorded fixes drawn for the tracked vessel, shown in the map legend. */
+export const TRAIL_CATEGORY = "Recorded fix (tracked vessel)";
+
+/**
+ * Recorded fixes of the tracked vessel as map markers, oldest first. Only stored positions are
+ * drawn; a fix without coordinates is skipped, never placed at zero.
+ */
+export function trailMarkers(points: readonly VslTrackPoint[], mmsi: number | null): VslMapMarker[] {
+  return points
+    .filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lon))
+    .map((p) => ({
+      id: `vsl-trail-${mmsi ?? "vessel"}-${p.ts}`,
+      lat: p.lat,
+      lon: p.lon,
+      label: `Fix ${formatAsOf(p.ts)}`,
+      category: TRAIL_CATEGORY,
+      detail: [`Speed: ${formatKn(p.sog)}`, `Heading: ${p.heading == null ? "not reported" : `${Math.round(p.heading)}°`}`],
+    }));
+}
+
+/** Footer facts for the AISStream feed: status, last position age, stored record counts and credits. */
+export interface VslHealthLine {
+  feed: string;
+  lastPosition: string;
+  records: string;
+  credits: string;
+}
+
+export function sourceHealthLine(payload: VslPayload | undefined): VslHealthLine {
+  const feed = payload?.sources?.find((s) => s.id === "aisstream");
+  const status = feed?.status ?? null;
+  const feedLabel =
+    status === "ok"
+      ? "AISStream live"
+      : status === "partial"
+        ? "AISStream partial"
+        : status === "key_missing"
+          ? "AISStream key missing"
+          : status === "provider_unavailable"
+            ? "AISStream unavailable"
+            : status
+              ? `AISStream ${status}`
+              : "AISStream not queried";
+  const r = payload?.records ?? null;
+  const count = (n: number | null | undefined, unit: string) =>
+    `${typeof n === "number" && Number.isFinite(n) ? n.toLocaleString("en-US") : "—"} ${unit}`;
+  return {
+    feed: feedLabel,
+    lastPosition: feed?.last_position_utc
+      ? `${formatAsOf(feed.last_position_utc)} (${formatAge(feed.position_age_min)})`
+      : "no position yet",
+    records: r
+      ? `${count(r.positions_stored, "positions")} · ${count(r.vessels_stored, "vessels with static data")} stored`
+      : "—",
+    credits: feed?.credits === "not_metered" ? "not metered (free key)" : "—",
+  };
 }
 
 /** Parses the id tokens typed in the lookup box, mirroring the server rule (7 or 9 digits). */

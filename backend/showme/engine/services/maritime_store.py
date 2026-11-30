@@ -168,3 +168,16 @@ def newest_position_ts(conn: sqlite3.Connection) -> str | None:
 def first_recorded_ts(conn: sqlite3.Connection, mmsi: int) -> str | None:
     row = conn.execute("SELECT MIN(ts) AS ts FROM positions WHERE mmsi = ?", (int(mmsi),)).fetchone()
     return row["ts"] if row and row["ts"] else None
+
+
+def stats(conn: sqlite3.Connection) -> dict[str, Any]:
+    """Record counts and the newest stamps kept locally. Counts are exact; a stamp is None when empty."""
+    positions = conn.execute("SELECT COUNT(*) AS n FROM positions").fetchone()["n"]
+    vessels = conn.execute("SELECT COUNT(*) AS n FROM vessels").fetchone()["n"]
+    static_row = conn.execute("SELECT MAX(updated) AS ts FROM vessels").fetchone()
+    return {
+        "positions_stored": int(positions),
+        "vessels_stored": int(vessels),
+        "newest_position_utc": newest_position_ts(conn),
+        "newest_static_utc": static_row["ts"] if static_row and static_row["ts"] else None,
+    }
