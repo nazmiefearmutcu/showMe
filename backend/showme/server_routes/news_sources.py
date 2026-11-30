@@ -11,14 +11,12 @@
 Feeds are fetched and parsed by the existing RSS adapter (``RSSAdapter.probe_url``). A feed is ok only
 when its answer is well-formed RSS, Atom or RDF with at least one item. Probe results are cached for five
 minutes per URL. The items view is the terminal's own list of enabled sources; Awareness stories are not
-merged with it.
+merged with it; NI and TOP show the same enabled-feed items in their feed block.
 """
 
 from __future__ import annotations
 
 import asyncio
-import time
-from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlparse
 
@@ -26,7 +24,7 @@ from fastapi import APIRouter, FastAPI, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
 from showme.engine.data_sources.news.rss_adapter import RSSAdapter
-from showme.engine.services.feed_url_guard import assert_public_feed_url
+from showme.engine.services import news_source_items as items_service
 from showme.engine.services.news_sources_store import (
     BUILTIN,
     MAX_URL_LEN,
@@ -36,14 +34,8 @@ from showme.engine.services.news_sources_store import (
 
 from . import AppDeps
 
-ITEMS_TTL_S = 300.0
 ITEMS_DEFAULT = 60
 ITEMS_MAX = 200
-PROBE_CONCURRENCY = 6
-SUMMARY_CHARS = 300
-
-_adapter_instance: RSSAdapter | None = None
-_items_cache: dict[str, tuple[float, dict[str, Any]]] = {}
 
 
 def _store() -> NewsSourceStore:
@@ -51,16 +43,11 @@ def _store() -> NewsSourceStore:
 
 
 def _adapter() -> RSSAdapter:
-    global _adapter_instance
-    if _adapter_instance is None:
-        _adapter_instance = RSSAdapter()
-    return _adapter_instance
+    return items_service.current_adapter()
 
 
 def set_adapter_for_tests(adapter: RSSAdapter | None) -> None:
-    global _adapter_instance
-    _adapter_instance = adapter
-    _items_cache.clear()
+    items_service.set_adapter(adapter)
 
 
 class UrlBody(BaseModel):
@@ -91,37 +78,15 @@ def _clean_url(url: str) -> str | None:
 
 
 def _public_probe(probe: dict[str, Any]) -> dict[str, Any]:
-    return {k: v for k, v in probe.items() if k != "entries"}
-
-
-def _http_link(value: Any) -> str | None:
-    """A feed item link only when it is a plain http(s) URL; anything else (javascript:, data:) is dropped."""
-    text = str(value or "").strip()
-    parsed = urlparse(text)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
-        return None
-    return text
-
-
-def _summary(text: Any) -> str | None:
-    value = str(text or "").strip()
-    return value[:SUMMARY_CHARS] if value else None
+    return items_service.public_probe(probe)
 
 
 async def _probe(url: str, *, use_cache: bool = False) -> dict[str, Any]:
-    now = time.monotonic()
-    if use_cache:
-        hit = _items_cache.get(url)
-        if hit and now - hit[0] < ITEMS_TTL_S:
-            return {**hit[1], "cached": True}
-    # Every probe, redirect hops included, first checks that the host is a public address (SSRF guard).
-    probe = await _adapter().probe_url(url, guard=assert_public_feed_url)
-    _items_cache[url] = (now, probe)
-    return {**probe, "cached": False}
+    return await items_service.probe_cached(url, adapter=_adapter(), use_cache=use_cache)
 
 
 def _now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return items_service.now_iso()
 
 
 def register(app: FastAPI, deps: AppDeps) -> None:  # noqa: ARG001 - deps unused; kept for the route contract
@@ -216,7 +181,7 @@ def register(app: FastAPI, deps: AppDeps) -> None:  # noqa: ARG001 - deps unused
         if current["kind"] == BUILTIN:
             raise HTTPException(status_code=400, detail="built-in feeds cannot be removed; disable the feed instead")
         deleted = await asyncio.to_thread(lambda: _store().delete_user(source_id))
-        _items_cache.pop(current["url"], None)
+        items_service.forget(current["url"])
         return {"deleted": bool(deleted), "source_id": source_id}
 
     @router.post("/api/news/sources/{source_id}/test")
@@ -230,58 +195,7 @@ def register(app: FastAPI, deps: AppDeps) -> None:  # noqa: ARG001 - deps unused
 
     @router.get("/api/news/sources/items")
     async def source_items(limit: int = Query(default=ITEMS_DEFAULT, ge=1, le=ITEMS_MAX)) -> dict[str, Any]:
-        rows = await asyncio.to_thread(lambda: _store().list())
-        enabled = [r for r in rows if r["enabled"]]
-        semaphore = asyncio.Semaphore(PROBE_CONCURRENCY)
-
-        async def fetch(row: dict[str, Any]) -> dict[str, Any]:
-            async with semaphore:
-                probe = await _probe(row["url"], use_cache=True)
-            if not probe.get("cached"):
-                await asyncio.to_thread(lambda: _store().record_test(row["source_id"], probe))
-            return {"row": row, "probe": probe}
-
-        results = await asyncio.gather(*(fetch(r) for r in enabled))
-        items: list[dict[str, Any]] = []
-        status: list[dict[str, Any]] = []
-        for result in results:
-            row, probe = result["row"], result["probe"]
-            status.append({
-                "source_id": row["source_id"],
-                "name": row["name"],
-                "provenance": row["provenance"],
-                "ok": bool(probe.get("ok")),
-                "error": probe.get("error"),
-                "items": probe.get("items") if probe.get("ok") else None,
-                "fetched_utc": None if probe.get("cached") else _now_iso(),
-                "cached": bool(probe.get("cached")),
-            })
-            if not probe.get("ok"):
-                continue
-            for entry in probe.get("entries") or []:
-                items.append({
-                    "title": str(entry.get("title") or "").strip() or None,
-                    "link": _http_link(entry.get("link")),
-                    "summary": _summary(entry.get("summary")),
-                    "published_at": entry.get("published_at"),
-                    "feed": entry.get("feed") or row["name"],
-                    "provenance": {
-                        "kind": row["kind"],
-                        "label": row["provenance"],
-                        "source_id": row["source_id"],
-                        "source_name": row["name"],
-                        "url": row["url"],
-                    },
-                })
-        items = [i for i in items if i["title"]]
-        items.sort(key=lambda i: (i["published_at"] is not None, i["published_at"] or ""), reverse=True)
-        return {
-            "items": items[:limit],
-            "count": min(len(items), limit),
-            "sources": status,
-            "as_of": _now_iso(),
-            "note": "Items from enabled feeds. Awareness stories in NI and TOP are not merged with these.",
-        }
+        return await items_service.collect_items(_store(), limit, adapter=_adapter())
 
     app.include_router(router)
 

@@ -177,6 +177,23 @@ describe("SourcesDrawer", () => {
     );
   });
 
+  it("tells the pane when a feed's enabled state changes, so the feed block reloads", async () => {
+    api.updateSource.mockResolvedValue({ ...source(), enabled: false });
+    const onChanged = vi.fn();
+    render(<SourcesDrawer onChanged={onChanged} />);
+    fireEvent.click(await screen.findByRole("switch", { name: "Enabled: feeds.example" }));
+    await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
+  });
+
+  it("does not report a change when the update fails", async () => {
+    api.updateSource.mockRejectedValue(new Error("not saved"));
+    const onChanged = vi.fn();
+    render(<SourcesDrawer onChanged={onChanged} />);
+    fireEvent.click(await screen.findByRole("switch", { name: "Enabled: feeds.example" }));
+    await waitFor(() => expect(api.updateSource).toHaveBeenCalled());
+    expect(onChanged).not.toHaveBeenCalled();
+  });
+
   it("offers remove and edit only on user feeds, never on built-in ones", async () => {
     render(<SourcesDrawer />);
     await screen.findByText("USR");

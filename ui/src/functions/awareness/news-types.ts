@@ -4,6 +4,7 @@
  * Mirrors `showme-payload-contract.md` "News" section: rows are `mapping.news_row`
  * output, flat sentiment fields, story detail via `story_id`.
  */
+import type { FeedRowsBlock } from "./news-sources";
 import type { AwarenessMeta } from "./types";
 
 export type NewsQuality = "premium" | "standard" | "low" | "rejected";
@@ -121,6 +122,8 @@ export interface StoryDetail {
 export interface NewsPayload {
   status: string;
   reason?: string;
+  /** NI and TOP only: the enabled RSS feeds' items beside the ranked stories (never ranked). */
+  source_rows?: FeedRowsBlock | null;
   rows?: NewsRow[];
   count?: number;
   next_cursor?: string | null;

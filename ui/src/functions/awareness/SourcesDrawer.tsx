@@ -36,7 +36,7 @@ export function testLine(source: NewsSource): string {
 }
 
 /** Sources drawer: built-in (DEF) and user (USR) feeds with enable, test, edit and remove, plus the latest items. */
-export function SourcesDrawer() {
+export function SourcesDrawer({ onChanged }: { onChanged?: () => void } = {}) {
   const [listing, setListing] = useState<SourcesListing | null>(null);
   const [listError, setListError] = useState<string | null>(null);
   const [items, setItems] = useState<SourceItemsListing | null>(null);
@@ -92,6 +92,7 @@ export function SourcesDrawer() {
       setUrl("");
       setName("");
       await Promise.all([loadList(), loadItems()]);
+      onChanged?.();
     } catch (err) {
       setAddError(sourceErrorText(err));
     } finally {
@@ -105,6 +106,7 @@ export function SourcesDrawer() {
     try {
       await run();
       await Promise.all([loadList(), loadItems()]);
+      onChanged?.();
     } catch (err) {
       setRowError((prev) => ({
         ...prev,

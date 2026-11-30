@@ -13,6 +13,8 @@ from typing import Any
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import Instrument
 from showme.engine.data_sources.awareness import AwarenessClient, AwarenessUnavailable
+from showme.engine.services.news_source_items import await_feed_block, start_feed_block
+from showme.engine.services.news_sources_store import NewsSourceStore
 from showme.engine.functions.news.awareness_news import (
     bounded_int,
     choice,
@@ -61,6 +63,7 @@ class NIFunction(BaseFunction):
     async def execute(self, instrument: Instrument | None = None, **params: Any) -> FunctionResult:
         client = client_for(self._awareness)
         story_id = text_param(params.get("story_id"))
+        feed_task = None
         try:
             if story_id:
                 story, responses = await story_detail(client, story_id)
@@ -85,6 +88,8 @@ class NIFunction(BaseFunction):
             hours = bounded_int(params.get("hours"), 48, 1, 168)
             limit = bounded_int(params.get("limit"), 50, 1, 200)
             view = choice(params.get("view"), ("stories", "wire"), "stories")
+            # The enabled-feed block runs beside the awareness call; NI does not narrow it by topic.
+            feed_task = start_feed_block(NewsSourceStore)
             wire = await wire_snapshot(client)
             response, rows = await fetch_news(
                 client,
@@ -110,6 +115,8 @@ class NIFunction(BaseFunction):
             "total": reported_total(response.meta),
             "filters": filters_echo(hours=hours, limit=limit, **preset),
             "hidden_note": hidden_note,
+            # Enabled RSS feeds, not ranked and not narrowed by topic; their status names any gap.
+            "source_rows": await await_feed_block(feed_task) if feed_task is not None else None,
         }
         if not rows:
             data["next_actions"] = ["Widen the hours window or pick another topic."]

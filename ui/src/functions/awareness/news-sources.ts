@@ -79,6 +79,20 @@ export interface SourceItemsListing {
   note: string;
 }
 
+/**
+ * The enabled-feed block NI and TOP return beside their ranked stories. Rows are feed items, newest first,
+ * never ranked and without Awareness quality, importance or sentiment. ``status`` names any gap:
+ * none_enabled, empty, timed_out (still loading; the next refresh shows them), error, or disabled.
+ */
+export interface FeedRowsBlock {
+  status: "ok" | "none_enabled" | "empty" | "timed_out" | "error" | "disabled";
+  rows: SourceItem[];
+  count: number;
+  sources: SourceFetchStatus[];
+  as_of: string;
+  note: string;
+}
+
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
   const mod = await import("@/lib/sidecar");
   return mod.sidecarFetch<T>(path, init);

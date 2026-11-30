@@ -173,7 +173,15 @@ function NIBody({ code }: { code: string }) {
       ticker={<TickerStrip {...ticker} />}
       footerExtra={chrome.footer}
       bookmarks={chrome.bookmarks}
-      sidePanels={available ? <NewsSidePanels headlines={headlines} /> : null}
+      sidePanels={
+        available ? (
+          <NewsSidePanels
+            headlines={headlines}
+            feedRows={data?.data?.source_rows ?? null}
+            onSourcesChanged={refetch}
+          />
+        ) : null
+      }
       ariaLabel="News index stories"
       openRequest={openReq}
     />

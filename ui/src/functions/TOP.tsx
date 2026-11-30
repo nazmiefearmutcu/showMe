@@ -295,7 +295,11 @@ export function TOPPane({ code }: FunctionPaneProps) {
             openRequest={openReq}
             bookmarks={chrome.bookmarks}
           />
-          <NewsSidePanels headlines={headlines} />
+          <NewsSidePanels
+            headlines={headlines}
+            feedRows={data?.data?.source_rows ?? null}
+            onSourcesChanged={refetch}
+          />
         </PaneBody>
       </Pane>
     </div>
