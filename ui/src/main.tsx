@@ -4,6 +4,9 @@ import App from "./App";
 import { AppErrorBoundary } from "./shell/AppErrorBoundary";
 import { toast } from "./lib/toast";
 import { listen } from "./lib/tauri";
+import { initVoiceWake } from "./lib/voice";
+import { syncCloseBehaviour } from "./lib/window-close";
+import { startFxAutoRefresh } from "./lib/display-currency";
 import "./styles/index.css";
 import "./styles/awareness.css";
 import "./styles/awareness-calendar.css";
@@ -130,3 +133,12 @@ listen<string | { payload?: string }>("app:panic", (event) => {
  * cockpit feel. Keeping it here is the deliberate trade.
  */
 window.addEventListener("contextmenu", (e) => e.preventDefault());
+
+/**
+ * Start-up preferences: resume wake listening if the user turned it on, send the
+ * saved last-window-close choice to the shell, and keep the ECB display-currency
+ * rates fresh. Each is a no-op when its preference is at the default.
+ */
+initVoiceWake();
+void syncCloseBehaviour();
+startFxAutoRefresh();

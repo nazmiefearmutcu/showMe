@@ -1,0 +1,326 @@
+/**
+ * Voice: dictation and spoken replies in ASK. Three settings and one check:
+ *   - wake phrase: an opt-in listener that starts one dictation when the phrase
+ *     is heard (off by default; nothing listens until it is turned on);
+ *   - microphone gain: a saved 0 to 2 gain, with a live level check;
+ *   - text-to-speech voice: a voice the browser lists, or its default.
+ * Speech runs in the webview's own recogniser and speech engine. Where the
+ * browser offers neither, the section says so instead of showing a control
+ * that does nothing.
+ */
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { Card, CardBody, CardHeader } from "@/design-system";
+import {
+  DEFAULT_WAKE_PHRASE,
+  getWakeState,
+  isDictationSupported,
+  isSpeechOutputSupported,
+  listSpeechVoiceNames,
+  readTtsVoicePref,
+  readWakePhrase,
+  setWakeListening,
+  speakText,
+  subscribeWakeState,
+  writeTtsVoicePref,
+  writeWakePhrase,
+  MAX_WAKE_PHRASE,
+  readWakeEnabledPref,
+} from "@/lib/voice";
+import {
+  MIC_GAIN_MAX,
+  MIC_GAIN_MIN,
+  openMicGain,
+  readMicGainPref,
+  writeMicGainPref,
+  type MicGainChain,
+} from "@/lib/mic-gain";
+
+const METER_MS = 100;
+
+function wakeMessage(status: string, detail: string | null, phrase: string): string {
+  switch (status) {
+    case "listening":
+      return `Listening for "${phrase}" while showMe is open.`;
+    case "unsupported":
+      return detail ?? "Wake phrases are not available in this browser.";
+    case "blocked":
+      return detail ?? "Microphone access was refused.";
+    case "stopped":
+      return detail ?? "Wake listening stopped.";
+    default:
+      return "Off. Nothing is listened to until you turn this on.";
+  }
+}
+
+export function VoiceSection() {
+  const wake = useSyncExternalStore(subscribeWakeState, getWakeState, getWakeState);
+  const [wakeOn, setWakeOn] = useState<boolean>(() => readWakeEnabledPref());
+  const [phrase, setPhrase] = useState<string>(() => readWakePhrase());
+  const [phraseDraft, setPhraseDraft] = useState<string>(() => readWakePhrase());
+  const [gain, setGain] = useState<number>(() => readMicGainPref());
+  const [checking, setChecking] = useState(false);
+  const [level, setLevel] = useState(0);
+  const [checkNote, setCheckNote] = useState<string | null>(null);
+  const [voice, setVoice] = useState<string>(() => readTtsVoicePref());
+  const [voices] = useState<string[]>(() => listSpeechVoiceNames());
+  const chainRef = useRef<MicGainChain | null>(null);
+  const meterRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const checkTokenRef = useRef(0);
+
+  const dictation = isDictationSupported();
+  const speech = isSpeechOutputSupported();
+
+  const releaseCheck = () => {
+    checkTokenRef.current += 1;
+    if (meterRef.current) clearInterval(meterRef.current);
+    meterRef.current = null;
+    chainRef.current?.dispose();
+    chainRef.current = null;
+    setChecking(false);
+    setLevel(0);
+  };
+
+  useEffect(() => releaseCheck, []);
+
+  const toggleWake = (on: boolean) => {
+    setWakeOn(on);
+    setWakeListening(on);
+  };
+
+  const commitPhrase = () => {
+    const saved = writeWakePhrase(phraseDraft);
+    setPhrase(saved);
+    setPhraseDraft(saved);
+    if (wakeOn) setWakeListening(true);
+  };
+
+  const changeGain = (raw: number) => {
+    setGain(writeMicGainPref(raw));
+  };
+
+  const startCheck = async () => {
+    releaseCheck();
+    const token = checkTokenRef.current;
+    setCheckNote(null);
+    setChecking(true);
+    const chain = await openMicGain(gain);
+    if (token !== checkTokenRef.current) {
+      chain?.dispose();
+      return;
+    }
+    if (!chain) {
+      setChecking(false);
+      setCheckNote("No microphone is available here, or access was refused.");
+      return;
+    }
+    chainRef.current = chain;
+    meterRef.current = setInterval(() => setLevel(chain.level()), METER_MS);
+  };
+
+  const stopCheck = () => releaseCheck();
+
+  const percent = Math.round(level * 100);
+
+  return (
+    <div className="prefs-voice" data-testid="prefs-voice">
+      <Card>
+        <CardHeader>Dictation</CardHeader>
+        <CardBody>
+          <p style={{ fontSize: 13, margin: 0 }}>
+            {dictation
+              ? "Dictate messages into ASK with the Dictate button. Speech is turned into text by this browser's recogniser; a dictated message is inserted into the draft and never sent."
+              : "This browser has no speech recogniser, so dictation is not available here."}
+          </p>
+        </CardBody>
+      </Card>
+
+      <Card>
+        <CardHeader>Wake phrase</CardHeader>
+        <CardBody>
+          <label style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <input
+              type="checkbox"
+              role="switch"
+              aria-checked={wakeOn}
+              checked={wakeOn}
+              disabled={!dictation}
+              onChange={(e) => toggleWake(e.target.checked)}
+            />
+            <span>Listen for the wake phrase</span>
+          </label>
+          <div
+            style={{
+              display: "flex",
+              gap: 8,
+              alignItems: "end",
+              marginTop: 10,
+              flexWrap: "wrap",
+            }}
+          >
+            <label style={{ display: "grid", gap: 4 }}>
+              <span style={{ fontSize: 12, color: "var(--text-mute)" }}>Phrase</span>
+              <input
+                type="text"
+                aria-label="Wake phrase"
+                value={phraseDraft}
+                maxLength={MAX_WAKE_PHRASE}
+                placeholder={DEFAULT_WAKE_PHRASE}
+                onChange={(e) => setPhraseDraft(e.target.value)}
+                onBlur={commitPhrase}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") commitPhrase();
+                }}
+                style={{ font: "inherit", padding: "4px 6px", minWidth: 220 }}
+              />
+            </label>
+          </div>
+          <p
+            role="status"
+            style={{ fontSize: 12, color: "var(--text-mute)", margin: "8px 0 0" }}
+          >
+            {dictation
+              ? wakeMessage(wake.status, wake.detail, phrase)
+              : "Not available: this browser has no speech recogniser."}
+          </p>
+          <p style={{ fontSize: 11, color: "var(--text-mute)", margin: "4px 0 0" }}>
+            When the phrase is heard, showMe starts one dictation in ASK. It never sends a
+            message on its own.
+          </p>
+        </CardBody>
+      </Card>
+
+      <Card>
+        <CardHeader>Microphone gain</CardHeader>
+        <CardBody>
+          <label style={{ display: "grid", gap: 6, maxWidth: 360 }}>
+            <span style={{ fontSize: 12, color: "var(--text-mute)" }}>
+              Input gain:{" "}
+              <span style={{ fontVariantNumeric: "tabular-nums" }}>{gain.toFixed(2)}×</span>
+            </span>
+            <input
+              type="range"
+              aria-label="Microphone gain"
+              min={MIC_GAIN_MIN}
+              max={MIC_GAIN_MAX}
+              step={0.05}
+              value={gain}
+              onChange={(e) => changeGain(Number(e.target.value))}
+            />
+          </label>
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 10,
+              marginTop: 10,
+              flexWrap: "wrap",
+            }}
+          >
+            {checking ? (
+              <button type="button" className="btn btn--ghost" onClick={stopCheck}>
+                Stop microphone check
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="btn btn--ghost"
+                onClick={() => void startCheck()}
+              >
+                Check microphone level
+              </button>
+            )}
+            {checking ? (
+              <span
+                role="meter"
+                aria-label="Microphone input level"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={percent}
+                style={{
+                  display: "inline-block",
+                  width: 160,
+                  height: 8,
+                  borderRadius: 4,
+                  background: "var(--surface-2)",
+                  overflow: "hidden",
+                }}
+              >
+                <span
+                  style={{
+                    display: "block",
+                    height: "100%",
+                    width: `${percent}%`,
+                    background: "var(--positive)",
+                  }}
+                />
+              </span>
+            ) : null}
+          </div>
+          {checkNote ? (
+            <p
+              role="status"
+              style={{ fontSize: 12, color: "var(--text-mute)", margin: "8px 0 0" }}
+            >
+              {checkNote}
+            </p>
+          ) : null}
+          <p style={{ fontSize: 11, color: "var(--text-mute)", margin: "6px 0 0" }}>
+            The gain shapes this meter and the recording that dictation transcribes with
+            the local speech engine. With no local engine installed, dictation uses the
+            browser recogniser, which reads the microphone directly, and the gain is not
+            applied to it.
+          </p>
+        </CardBody>
+      </Card>
+
+      <Card>
+        <CardHeader>Spoken replies voice</CardHeader>
+        <CardBody>
+          {speech ? (
+            <>
+              <label style={{ display: "grid", gap: 6, maxWidth: 360 }}>
+                <span style={{ fontSize: 12, color: "var(--text-mute)" }}>Voice</span>
+                <select
+                  aria-label="Spoken replies voice"
+                  value={voice}
+                  onChange={(e) => {
+                    setVoice(e.target.value);
+                    writeTtsVoicePref(e.target.value);
+                  }}
+                  style={{ font: "inherit", padding: "4px 6px" }}
+                >
+                  <option value="">System default</option>
+                  {voice && !voices.includes(voice) ? (
+                    <option value={voice}>{voice}</option>
+                  ) : null}
+                  {voices.map((name) => (
+                    <option key={name} value={name}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {voices.length === 0 ? (
+                <p style={{ fontSize: 12, color: "var(--text-mute)", margin: "6px 0 0" }}>
+                  This browser lists no voices, so the default is used.
+                </p>
+              ) : null}
+              <button
+                type="button"
+                className="btn btn--ghost"
+                style={{ marginTop: 10 }}
+                onClick={() => speakText("This is the showMe voice check.")}
+              >
+                Play a sample
+              </button>
+            </>
+          ) : (
+            <p style={{ fontSize: 13, margin: 0 }}>
+              This browser has no speech engine, so spoken replies are not available here.
+            </p>
+          )}
+        </CardBody>
+      </Card>
+    </div>
+  );
+}

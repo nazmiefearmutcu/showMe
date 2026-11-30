@@ -154,8 +154,13 @@ export function speakText(text: string): boolean {
   };
   try {
     w.speechSynthesis.cancel();
-    const utterance = new w.SpeechSynthesisUtterance(clean);
+    const utterance = new w.SpeechSynthesisUtterance(clean) as { rate: number; voice?: unknown };
     utterance.rate = 1;
+    const chosen = readTtsVoicePref();
+    if (chosen) {
+      const match = (w.speechSynthesis.getVoices?.() ?? []).find((v) => v.name === chosen);
+      if (match) utterance.voice = match;
+    }
     w.speechSynthesis.speak(utterance as unknown as SpeechSynthesisUtterance);
     return true;
   } catch {
@@ -166,6 +171,7 @@ export function speakText(text: string): boolean {
 interface SpeechSynthesisLike {
   cancel(): void;
   speak(u: SpeechSynthesisUtterance): void;
+  getVoices?: () => Array<{ name: string }>;
 }
 
 export function stopSpeaking(): void {
@@ -210,5 +216,288 @@ export function writeSpokenRepliesPref(on: boolean): void {
       localStorage.setItem(SPOKEN_KEY, on ? "1" : "0");
   } catch {
     // Private mode or blocked storage: the toggle still works for this view.
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Voice settings: TTS voice, wake phrase, and the wake listener.
+// ---------------------------------------------------------------------------
+
+export const WAKE_ENABLED_KEY = "showme.voice.wakeEnabled";
+export const WAKE_PHRASE_KEY = "showme.voice.wakePhrase";
+export const TTS_VOICE_KEY = "showme.voice.ttsVoice";
+/** Window event fired when the wake phrase is heard. Composer listeners start dictation. */
+export const WAKE_EVENT = "showme:voice-wake";
+export const DEFAULT_WAKE_PHRASE = "hey showme";
+export const MAX_WAKE_PHRASE = 40;
+
+/** Consecutive recogniser restarts without a useful session before listening stops. */
+const MAX_FAST_RESTARTS = 5;
+/** A session that ran at least this long counts as healthy, not as a failure. */
+const HEALTHY_SESSION_MS = 5_000;
+const RESTART_DELAY_MS = 400;
+
+export type WakeStatus = "off" | "listening" | "unsupported" | "blocked" | "stopped";
+
+/** Lower-cases, drops punctuation and collapses spaces so phrases compare fairly. */
+export function normalizeWakePhrase(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, MAX_WAKE_PHRASE)
+    .trim();
+}
+
+/** True when the spoken text contains the phrase as whole words. */
+export function wakePhraseHeard(transcript: string, phrase: string): boolean {
+  const target = normalizeWakePhrase(phrase);
+  if (!target) return false;
+  const heard = normalizeWakePhrase(transcript);
+  if (!heard) return false;
+  return ` ${heard} `.includes(` ${target} `);
+}
+
+export function readWakePhrase(): string {
+  try {
+    const raw = typeof localStorage === "undefined" ? null : localStorage.getItem(WAKE_PHRASE_KEY);
+    const clean = raw ? normalizeWakePhrase(raw) : "";
+    return clean || DEFAULT_WAKE_PHRASE;
+  } catch {
+    return DEFAULT_WAKE_PHRASE;
+  }
+}
+
+export function writeWakePhrase(raw: string): string {
+  const clean = normalizeWakePhrase(raw) || DEFAULT_WAKE_PHRASE;
+  try {
+    if (typeof localStorage !== "undefined") localStorage.setItem(WAKE_PHRASE_KEY, clean);
+  } catch {
+    // Blocked storage: the phrase still applies until reload.
+  }
+  return clean;
+}
+
+/** Wake listening is opt-in. Storage errors read as off. */
+export function readWakeEnabledPref(): boolean {
+  try {
+    return typeof localStorage !== "undefined" && localStorage.getItem(WAKE_ENABLED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function writeWakeEnabledPref(on: boolean): void {
+  try {
+    if (typeof localStorage !== "undefined") localStorage.setItem(WAKE_ENABLED_KEY, on ? "1" : "0");
+  } catch {
+    // Blocked storage: the toggle still works for this view.
+  }
+}
+
+export interface WakeListenerOptions {
+  phrase: string;
+  onWake: (phrase: string) => void;
+  onStatus?: (status: WakeStatus, detail?: string) => void;
+  lang?: string;
+  /** Test seam; defaults to the browser recogniser (null when unsupported). */
+  ctor?: RecognitionCtor | null;
+}
+
+export interface WakeHandle {
+  stop: () => void;
+}
+
+/**
+ * Keeps a continuous recogniser open and calls onWake when the phrase is
+ * heard. The browser ends continuous sessions on its own (after silence), so
+ * the listener restarts itself. Repeated fast failures stop it with an honest
+ * status instead of looping forever.
+ */
+export function startWakeListener(opts: WakeListenerOptions): WakeHandle | null {
+  const Ctor = opts.ctor === undefined ? getRecognitionCtor() : opts.ctor;
+  if (!Ctor) {
+    opts.onStatus?.("unsupported", "Wake phrases need the browser speech recogniser.");
+    return null;
+  }
+  const phrase = normalizeWakePhrase(opts.phrase) || DEFAULT_WAKE_PHRASE;
+  let stopped = false;
+  let failures = 0;
+  let startedAt = 0;
+  let rec: RecognitionLike | null = null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  const launch = (): void => {
+    if (stopped) return;
+    let r: RecognitionLike;
+    try {
+      r = new Ctor();
+    } catch {
+      stopped = true;
+      opts.onStatus?.("unsupported", "The browser speech recogniser could not be created.");
+      return;
+    }
+    r.lang = opts.lang ?? "en-US";
+    r.continuous = true;
+    r.interimResults = false;
+    r.onresult = (event) => {
+      failures = 0;
+      for (let i = event.resultIndex; i < event.results.length; i += 1) {
+        const result = event.results[i];
+        if (!result || !result.isFinal) continue;
+        const text = result[0]?.transcript ?? "";
+        if (wakePhraseHeard(text, phrase)) {
+          opts.onWake(phrase);
+          return;
+        }
+      }
+    };
+    r.onerror = (event) => {
+      if (event.error === "not-allowed" || event.error === "service-not-allowed") {
+        stopped = true;
+        opts.onStatus?.("blocked", dictationErrorMessage(event.error));
+      }
+    };
+    r.onend = () => {
+      rec = null;
+      if (stopped) return;
+      if (Date.now() - startedAt >= HEALTHY_SESSION_MS) failures = 0;
+      failures += 1;
+      if (failures > MAX_FAST_RESTARTS) {
+        stopped = true;
+        opts.onStatus?.(
+          "stopped",
+          "The browser keeps ending the listener. Turn wake phrases off and on to try again.",
+        );
+        return;
+      }
+      timer = setTimeout(() => {
+        timer = null;
+        launch();
+      }, RESTART_DELAY_MS);
+    };
+    rec = r;
+    startedAt = Date.now();
+    try {
+      r.start();
+      opts.onStatus?.("listening");
+    } catch {
+      rec = null;
+      stopped = true;
+      opts.onStatus?.("stopped", "The microphone listener could not start.");
+    }
+  };
+
+  launch();
+  return {
+    stop: () => {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+      timer = null;
+      try {
+        rec?.abort();
+      } catch {
+        // Already stopped.
+      }
+      rec = null;
+      opts.onStatus?.("off");
+    },
+  };
+}
+
+interface WakeState {
+  status: WakeStatus;
+  detail: string | null;
+}
+
+let wakeState: WakeState = { status: "off", detail: null };
+let wakeHandle: WakeHandle | null = null;
+const wakeListeners = new Set<() => void>();
+
+export function getWakeState(): WakeState {
+  return wakeState;
+}
+
+export function subscribeWakeState(cb: () => void): () => void {
+  wakeListeners.add(cb);
+  return () => {
+    wakeListeners.delete(cb);
+  };
+}
+
+function setWakeState(status: WakeStatus, detail: string | null = null): void {
+  wakeState = { status, detail };
+  for (const cb of wakeListeners) cb();
+}
+
+/** Turns wake listening on or off and saves the choice. */
+export function setWakeListening(on: boolean): void {
+  wakeHandle?.stop();
+  wakeHandle = null;
+  writeWakeEnabledPref(on);
+  if (!on) {
+    setWakeState("off");
+    return;
+  }
+  if (!isDictationSupported()) {
+    setWakeState("unsupported", "Wake phrases need the browser speech recogniser.");
+    return;
+  }
+  const phrase = readWakePhrase();
+  wakeHandle = startWakeListener({
+    phrase,
+    onWake: (heard) => {
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent(WAKE_EVENT, { detail: { phrase: heard } }));
+      }
+    },
+    onStatus: (status, detail) => setWakeState(status, detail ?? null),
+  });
+}
+
+/** Called once at start-up: resumes wake listening if the user turned it on. */
+export function initVoiceWake(): void {
+  if (readWakeEnabledPref()) setWakeListening(true);
+}
+
+/** Test seam: forgets the running listener and state. */
+export function __resetVoiceWakeForTests(): void {
+  wakeHandle?.stop();
+  wakeHandle = null;
+  wakeState = { status: "off", detail: null };
+  wakeListeners.clear();
+}
+
+// ---- TTS voice choice ----------------------------------------------------
+
+export function readTtsVoicePref(): string {
+  try {
+    return typeof localStorage === "undefined" ? "" : localStorage.getItem(TTS_VOICE_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+export function writeTtsVoicePref(name: string): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    if (name) localStorage.setItem(TTS_VOICE_KEY, name);
+    else localStorage.removeItem(TTS_VOICE_KEY);
+  } catch {
+    // Blocked storage: the default voice is used.
+  }
+}
+
+/** Installed speech voices, by name. Empty when the browser lists none. */
+export function listSpeechVoiceNames(): string[] {
+  try {
+    const syn = (win() as unknown as { speechSynthesis?: SpeechSynthesisLike } | null)
+      ?.speechSynthesis;
+    if (!syn || typeof syn.getVoices !== "function") return [];
+    const names = syn.getVoices().map((v) => v.name).filter((n): n is string => Boolean(n));
+    return Array.from(new Set(names));
+  } catch {
+    return [];
   }
 }

@@ -11,9 +11,11 @@ import { SECTIONS } from "./_types";
 import "./navigation.css";
 
 const SECTION_LABELS: Record<SectionId, string> = {
+  general: "General",
   appearance: "Appearance",
   data: "Data",
   streams: "Streams",
+  voice: "Voice",
   secrets: "Secrets",
   migration: "Migration",
   llm: "LLM",

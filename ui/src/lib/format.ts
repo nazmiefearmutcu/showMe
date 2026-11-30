@@ -12,6 +12,8 @@
  * panes with subtly different behaviour. This module replaces them.
  */
 
+import { displayAmount } from "./display-currency";
+
 /** Em-dash sentinel for missing / not-applicable values. */
 export const formatMissing = "—";
 
@@ -34,11 +36,19 @@ export interface FormatCurrencyOptions {
  * null / undefined render as the {@link formatMissing} em-dash.
  */
 export function formatCurrency(
-  n: number | null | undefined,
+  input: number | null | undefined,
   opts: FormatCurrencyOptions = {},
 ): string {
-  if (!isFiniteNumber(n)) return formatMissing;
-  const { compact = false, fractionDigits, currency = "USD" } = opts;
+  if (!isFiniteNumber(input)) return formatMissing;
+  const { compact = false, fractionDigits } = opts;
+  // Amounts are USD unless a currency is passed. Without one, the user's
+  // display currency applies, and an unusable rate falls back to USD.
+  const shown =
+    opts.currency === undefined
+      ? displayAmount(input)
+      : { value: input, currency: opts.currency };
+  const n = shown.value;
+  const currency = shown.currency;
   const digits = fractionDigits ?? (compact ? 2 : 0);
   // An explicitly-passed fractionDigits on the non-compact path is also the
   // MINIMUM, so 2dp shows trailing zeros ("$302.50", not "$302.5"). When
