@@ -23,6 +23,23 @@ CALL_200 = "AAPL  261218C00200000"
 
 
 @pytest.fixture(autouse=True)
+def _every_strike_listed(monkeypatch):
+    """These tests cover placement, not listing: every strike and expiry is listed.
+
+    The listing refusals themselves are covered in test_osa_basket_listing.py.
+    """
+    from showme.brokers import option_listing
+
+    async def _listed(root: str, expiry: str) -> option_listing.OptionListing:
+        strikes = frozenset(float(i) for i in range(1, 5001))
+        return option_listing.OptionListing(
+            root=root, expiry=expiry, expiries=frozenset({expiry}), calls=strikes, puts=strikes,
+        )
+
+    monkeypatch.setattr(option_listing, "yfinance_listing", _listed)
+
+
+@pytest.fixture(autouse=True)
 def _isolated(tmp_path, monkeypatch):
     monkeypatch.setenv("SHOWME_HOME", str(tmp_path / "home"))
     snap_reg = dict(factory_mod._REGISTRY)

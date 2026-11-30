@@ -562,10 +562,24 @@ export function OSAPane({ code }: FunctionPaneProps) {
       const res = await runFunction<PaperBasketData>("PAPR", {
         params: { action, legs: JSON.stringify(plan.legs) },
       });
+      const data = res.data ?? null;
+      // The backend refuses the whole basket when a leg is not on the listed chain (or the chain is unreadable).
+      if (data?.status === "rejected") {
+        // The backend numbers legs by their position in the array sent (sells first), so map each
+        // refusal back to the leg's position in the strategy as the user entered it.
+        setBasketView({
+          kind: "refused",
+          failures: (data.errors ?? []).map((e) => ({
+            index: plan.legs[e.index]?.index ?? -1,
+            reason: e.reason,
+          })),
+        });
+        return;
+      }
       setBasketView({
         kind: "result",
         mode: action === "basket_preview" ? "preview" : "send",
-        data: res.data ?? null,
+        data,
       });
     } catch (err) {
       setBasketView({ kind: "error", message: `Basket not sent: ${errText(err)}` });
@@ -1044,8 +1058,9 @@ export function OSAPane({ code }: FunctionPaneProps) {
           )}
           {basketView?.kind === "result" && <PaperBasketResult view={basketView} />}
           <span className="u-text-mute" style={noteTextStyle}>
-            Contracts are built from the entered underlying, expiry date and strike. Freeze quantity is not
-            checked: no connected source publishes it. Listing is not confirmed by the paper venue.
+            Each contract must be on the listed option chain (yfinance, keyless) before a preview or send: a leg
+            that is not listed, or a chain that cannot be read, refuses the whole basket and names the leg.
+            Freeze quantity is not checked: no connected source publishes it.
           </span>
         </section>
 
