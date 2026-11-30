@@ -171,3 +171,37 @@ def test_status_stays_unavailable_when_transformers_has_no_cached_weights(tmp_pa
     assert status["engines"] == []
     assert "No local speech engine" in status["detail"]
     assert "whisper-large-v3" in status["detail"]
+
+
+def test_not_installed_status_names_the_model_the_cache_and_the_fetch_command(tmp_path, monkeypatch):
+    # Honest not-installed state: the panel must name the model, where its weights go,
+    # and the one-time command that fetches them. No download happens in the test.
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path))
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setattr(voice, "_module_available", lambda name: name == "transformers")
+    status = voice.engine_status()
+    assert status["available"] is False
+    assert "openai/whisper-large-v3" in status["detail"]
+    assert "huggingface-cli download openai/whisper-large-v3" in status["detail"]
+    assert str(tmp_path) in status["detail"]
+    assert "transformers package is not installed" not in status["detail"]
+
+
+def test_not_installed_status_says_transformers_is_missing_when_it_is(tmp_path, monkeypatch):
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path))
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setattr(voice, "_module_available", lambda name: False)
+    status = voice.engine_status()
+    assert status["available"] is False
+    assert "transformers package is not installed" in status["detail"]
+    assert "openai/whisper-large-v3" in status["detail"]
+
+
+def test_status_with_an_engine_does_not_show_the_fetch_instructions(tmp_path, monkeypatch):
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path))
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    _snapshot(tmp_path, ("model.safetensors",))
+    monkeypatch.setattr(voice, "_module_available", lambda name: name == "transformers")
+    status = voice.engine_status()
+    assert status["available"] is True
+    assert "huggingface-cli" not in status["detail"]

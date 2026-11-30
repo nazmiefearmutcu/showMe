@@ -151,9 +151,14 @@ export async function transcribeClip(
   blob: Blob,
   language: string,
   convert: (clip: Blob) => Promise<Blob> = clipToWav,
+  options: { localOnly?: boolean } = {},
 ): Promise<TranscribeResult> {
-  const query =
-    language && BCP47_RE.test(language) ? `?language=${encodeURIComponent(language)}` : "";
+  const params = new URLSearchParams();
+  if (language && BCP47_RE.test(language)) params.set("language", language);
+  // The server refuses the OpenAI tier for this request: the clip stays on this machine.
+  if (options.localOnly) params.set("local_only", "1");
+  const qs = params.toString();
+  const query = qs ? `?${qs}` : "";
   let wav: Blob;
   try {
     wav = await convert(blob);

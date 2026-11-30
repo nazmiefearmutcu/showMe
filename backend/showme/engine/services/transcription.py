@@ -188,7 +188,8 @@ def fallback_model_name() -> str:
 async def transcribe(audio_path: str | Path,
                       *, language: str | None = None,
                       model_name: str | None = None,
-                      use_singleton: bool | None = None) -> dict[str, Any]:
+                      use_singleton: bool | None = None,
+                      allow_cloud: bool = True) -> dict[str, Any]:
     """Transcribe a local audio file (.mp3/.m4a/.wav). Returns
     ``{text, language, model, segments}``.
 
@@ -196,6 +197,10 @@ async def transcribe(audio_path: str | Path,
     available. Pass ``use_singleton=False`` to force the legacy tiered
     path. The ``model_name`` argument is honoured only when the call lands
     on Tier 1+ — the singleton is pinned to large-v3.
+
+    ``allow_cloud=False`` refuses the OpenAI tier (Tier 3): the audio then
+    never leaves the machine, and the result is an honest unavailable state
+    when no local tier can transcribe it. Wake listening always passes it.
     """
     try:
         p = _resolve_contained_audio_path(audio_path)
@@ -229,7 +234,9 @@ async def transcribe(audio_path: str | Path,
     if use_singleton:
         try:
             from showme.whisper_analyzer import WhisperAnalyzer  # noqa: PLC0415
-            analyzer = WhisperAnalyzer.instance()
+            # instance() builds the model when it is not loaded yet, which takes minutes
+            # while warmup holds the load lock: run it off the event loop.
+            analyzer = await asyncio.to_thread(WhisperAnalyzer.instance)
             if analyzer is not None:
                 envelope = await analyzer.transcribe(p, language=language)
                 text = (envelope.get("text") or "").strip()
@@ -291,7 +298,7 @@ async def transcribe(audio_path: str | Path,
                     "falling through to OpenAI API / stub", exc_info=True)
 
     # Tier 3: OpenAI Whisper API
-    if os.environ.get("OPENAI_API_KEY"):
+    if allow_cloud and os.environ.get("OPENAI_API_KEY"):
         try:
             from openai import AsyncOpenAI  # type: ignore
             client = AsyncOpenAI()
@@ -309,6 +316,10 @@ async def transcribe(audio_path: str | Path,
 
     # DATA POLICY: no placeholder text is returned as a transcript. Callers
     # (TRAN/TRQA/TSAR) read "text", so it stays empty and the reason is explicit.
+    if not allow_cloud:
+        return {"text": "", "model": "stub", "status": "provider_unavailable",
+                "error": "no local transcription backend is ready; the cloud tier is not used "
+                         "for this request"}
     return {"text": "", "model": "stub", "status": "provider_unavailable",
             "error": "no transcription backend: install whisper or set OPENAI_API_KEY"}
 

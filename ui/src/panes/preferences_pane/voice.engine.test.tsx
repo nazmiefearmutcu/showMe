@@ -76,9 +76,11 @@ describe("VoiceSection — local speech engine", () => {
     );
   });
 
-  it("states that the wake listener does not use the microphone gain", () => {
+  it("states how the wake listener uses the microphone gain", () => {
+    // The gain is honoured now: at gain 1 the browser listens; at other gains the gained
+    // clips go to the local engine. The browser recogniser cannot hear the gain.
     probeMock.mockResolvedValue(null);
     render(<VoiceSection />);
-    expect(screen.getByText(/microphone gain does not apply to it/)).toBeTruthy();
+    expect(screen.getByText(/the browser recogniser cannot hear the gain/)).toBeTruthy();
   });
 });
