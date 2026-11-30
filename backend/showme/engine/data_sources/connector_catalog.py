@@ -37,6 +37,7 @@ import httpx
 from showme.app_paths import app_home
 from showme.engine.core.base_data_source import BaseDataSource
 from showme.engine.data_sources import connector_declared as dc
+from showme.engine.data_sources import connector_declared_adapters as declared_adapters
 from showme.engine.data_sources import connector_state
 from showme.providers.base import ProviderAdapter, redact_secrets
 
@@ -385,19 +386,32 @@ def _declared_rows() -> list[dict[str, Any]]:
     return rows
 
 
-def _test_declared(conn: dict[str, Any], base: dict[str, Any]) -> dict[str, Any]:
-    """Test of a declared connector: name what is missing, and call only when a real adapter exists."""
+async def _test_declared(conn: dict[str, Any], base: dict[str, Any],
+                         client: httpx.AsyncClient | None = None) -> dict[str, Any]:
+    """Test of a declared connector: name what is missing, and call only when a real adapter exists.
+
+    Built-in probes (connector_declared_adapters) need no driver package, so they run as soon
+    as their variables are set. The SQLite probe and driver-backed connectors follow.
+    """
     spec = dc.spec_for(conn["name"]) or {}
     for env in spec.get("env") or []:
         if not _env_value(env):
             return {**base, "status": "key_missing", "key_env": env,
                     "reason": f"Set {env} (environment variable or Preferences vault) to test this connector."}
+    adapter = spec.get("adapter")
+    if adapter in declared_adapters.ADAPTERS:
+        result = await declared_adapters.run(adapter, _env_value, client)
+        if result["status"] == "ok":
+            connector_state.record_success(conn["name"])
+        else:
+            connector_state.record_failure(conn["name"], result.get("reason") or result["status"])
+        return {**base, **result}
     driver = spec.get("driver")
     if driver and not _driver_installed(driver):
         return {**base, "status": "driver_missing", "driver": driver,
                 "reason": f"The {driver} driver is not installed in this build. showMe does not add packages; "
                           f"install it to use {conn['name']}."}
-    if spec.get("adapter") == "sqlite":
+    if adapter == "sqlite":
         return _sqlite_probe(conn["name"], base)
     return {**base, "status": "adapter_pending",
             "reason": "The driver is installed, but this build has no adapter for this connector yet."}
@@ -711,7 +725,7 @@ async def test_connector(connector_id: str, *, client: httpx.AsyncClient | None 
     if not conn.get("enabled", True):
         return {**base, "status": "disabled", "reason": "This connector is switched off. Switch it on to test it."}
     if conn.get("origin") == "declared":
-        return _test_declared(conn, base)
+        return await _test_declared(conn, base, client)
     if probe is None:
         return {**base, "status": "no_probe", "reason": "No free probe is defined for this connector yet."}
     endpoint = (probe.get("endpoints") or [None])[0]

@@ -10,6 +10,7 @@
  */
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Card, CardBody, CardHeader } from "@/design-system";
+import { probeVoiceStatus, type VoiceStatus } from "@/lib/gained-dictation";
 import {
   DEFAULT_WAKE_PHRASE,
   getWakeState,
@@ -36,6 +37,20 @@ import {
 } from "@/lib/mic-gain";
 
 const METER_MS = 100;
+
+/**
+ * The local speech engine line. The sidecar reports which engines this install can use
+ * and the reason when none can; the pane shows that text as it is, with its check time.
+ */
+function engineLine(engine: VoiceStatus | null, checked: boolean): string {
+  if (!checked) return "Checking the local speech engine…";
+  if (engine === null) {
+    return "The local speech engine cannot be reached (the sidecar is not running). Dictation uses the browser recogniser.";
+  }
+  const when = new Date(engine.checked_at);
+  const stamp = Number.isNaN(when.getTime()) ? "" : ` Checked ${when.toLocaleTimeString()}.`;
+  return `${engine.detail}${stamp}`;
+}
 
 function wakeMessage(status: string, detail: string | null, phrase: string): string {
   switch (status) {
@@ -69,6 +84,20 @@ export function VoiceSection() {
 
   const dictation = isDictationSupported();
   const speech = isSpeechOutputSupported();
+  const [engine, setEngine] = useState<VoiceStatus | null>(null);
+  const [engineChecked, setEngineChecked] = useState(false);
+
+  useEffect(() => {
+    let live = true;
+    void probeVoiceStatus().then((status) => {
+      if (!live) return;
+      setEngine(status);
+      setEngineChecked(true);
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
 
   const releaseCheck = () => {
     checkTokenRef.current += 1;
@@ -131,6 +160,13 @@ export function VoiceSection() {
               ? "Dictate messages into ASK with the Dictate button. Speech is turned into text by this browser's recogniser; a dictated message is inserted into the draft and never sent."
               : "This browser has no speech recogniser, so dictation is not available here."}
           </p>
+          <p
+            role="status"
+            data-testid="voice-engine-status"
+            style={{ fontSize: 12, color: "var(--text-mute)", margin: "8px 0 0" }}
+          >
+            {engineLine(engine, engineChecked)}
+          </p>
         </CardBody>
       </Card>
 
@@ -184,7 +220,8 @@ export function VoiceSection() {
           </p>
           <p style={{ fontSize: 11, color: "var(--text-mute)", margin: "4px 0 0" }}>
             When the phrase is heard, showMe starts one dictation in ASK. It never sends a
-            message on its own.
+            message on its own. Wake listening uses the browser recogniser, which reads the
+            microphone directly, so the microphone gain does not apply to it.
           </p>
         </CardBody>
       </Card>

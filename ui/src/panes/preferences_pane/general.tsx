@@ -1,13 +1,12 @@
 /**
  * General preferences: what happens when the main window closes, the display
  * currency (amounts converted with ECB reference rates, or shown in USD when
- * the rates are missing or old), and a pointer to the interface language, which
- * lives under Appearance. Every choice is saved on this machine.
+ * the rates are missing or old), and the interface language. Every choice is
+ * saved on this machine.
  */
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { Card, CardBody, CardHeader } from "@/design-system";
-import { locale } from "@/i18n";
-import { navigate } from "@/lib/router";
+import { listLocales, setLocale, useLocale } from "@/i18n";
 import {
   DISPLAY_CURRENCIES,
   describeFxStatus,
@@ -53,6 +52,7 @@ export function GeneralSection() {
   const [closeNote, setCloseNote] = useState<string | null>(null);
   const [currency, setCurrency] = useState<string>(() => readDisplayCurrency());
   const fx = useSyncExternalStore(subscribeFxStatus, getFxStatus, getFxStatus);
+  const language = useLocale();
 
   useEffect(() => {
     void loadFxRates();
@@ -145,17 +145,27 @@ export function GeneralSection() {
       <Card>
         <CardHeader>Interface language</CardHeader>
         <CardBody>
-          <p style={{ fontSize: 13, margin: 0 }}>
-            Current: <strong>{LOCALE_LABELS[locale()]}</strong>
-          </p>
-          <button
-            type="button"
-            className="btn btn--ghost"
-            style={{ marginTop: 8 }}
-            onClick={() => navigate("#/preferences/appearance")}
+          <div
+            role="radiogroup"
+            aria-label="Interface language"
+            className="prefs-locale-grid"
           >
-            Change language in Appearance
-          </button>
+            {listLocales().map((code) => (
+              <button
+                type="button"
+                key={code}
+                role="radio"
+                aria-checked={code === language}
+                onClick={() => setLocale(code)}
+                className={`prefs-locale-btn${code === language ? " prefs-locale-btn--active" : ""}`}
+              >
+                {LOCALE_LABELS[code]}
+              </button>
+            ))}
+          </div>
+          <p style={{ fontSize: 12, color: "var(--text-mute)", margin: "8px 0 0" }}>
+            Saved on this machine. The same choice is also under Appearance.
+          </p>
         </CardBody>
       </Card>
     </div>

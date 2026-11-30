@@ -43,7 +43,7 @@ describe("VoiceSection", () => {
     expect(
       screen.getByRole("switch", { name: "Listen for the wake phrase" }),
     ).toBeDisabled();
-    expect(screen.getByRole("status").textContent).toMatch(/Not available/);
+    expect(screen.getByText(/Not available: this browser/)).toBeTruthy();
   });
 
   it("turns wake listening on and saves the phrase when a recogniser exists", () => {
@@ -53,7 +53,7 @@ describe("VoiceSection", () => {
     fireEvent.click(toggle);
     expect(FakeRecognition.instances).toBe(1);
     expect(localStorage.getItem("showme.voice.wakeEnabled")).toBe("1");
-    expect(screen.getByRole("status").textContent).toMatch(/Listening for "hey showme"/);
+    expect(screen.getByText(/Listening for "hey showme"/)).toBeTruthy();
 
     const phrase = screen.getByLabelText("Wake phrase") as HTMLInputElement;
     fireEvent.change(phrase, { target: { value: "Okay Desk" } });

@@ -54,8 +54,11 @@ def test_catalogue_lists_declared_connectors_in_their_categories_as_not_configur
     assert row["key_present"] is False
     assert row["needs"] == ["SHOWME_REDIS_URL"]
     assert row["probe"] is False
-    assert row["driver"] == "redis"
-    assert isinstance(row["driver_installed"], bool)
+    # Redis is probed by the built-in RESP client, so it needs no driver package: the
+    # driver field is empty and the row does not show "driver missing".
+    assert row["driver"] is None
+    assert row["driver_installed"] is None
+    assert row["adapter"] == "redis"
     # no declared connector is ready without a successful call
     declared = [r for g in cat["groups"] for r in g["connectors"] if r["origin"] == "declared"]
     assert len(declared) == len(dc.DECLARED)
@@ -152,8 +155,8 @@ def test_load_feed_refuses_a_local_address_without_calling_the_network():
 
 
 def test_row_says_driver_missing_when_the_driver_is_not_importable(monkeypatch):
-    monkeypatch.setenv("SHOWME_REDIS_URL", "redis://example.test:6379/0")
+    monkeypatch.setenv("SHOWME_POSTGRES_URL", "postgresql://example.test/db")
     monkeypatch.setattr(cc, "_driver_installed", lambda module: False)
-    row = _row("nosql/redis")
+    row = _row("database/postgres")
     assert row["status"] == "driver_missing"
     assert row["driver_installed"] is False

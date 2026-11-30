@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { setLocale } from "@/i18n";
 
 const { fetchMock, navigateMock } = vi.hoisted(() => ({
   fetchMock: vi.fn(),
@@ -88,10 +89,23 @@ describe("GeneralSection", () => {
     );
   });
 
-  it("points to Appearance for the interface language instead of duplicating it", async () => {
+  it("offers every interface language and marks the active one", async () => {
     render(<GeneralSection />);
     await waitFor(() => expect(screen.getByTestId("fx-status")).toBeTruthy());
-    fireEvent.click(screen.getByRole("button", { name: "Change language in Appearance" }));
-    expect(navigateMock).toHaveBeenCalledWith("#/preferences/appearance");
+    const group = screen.getByRole("radiogroup", { name: "Interface language" });
+    expect(within(group).getAllByRole("radio")).toHaveLength(12);
+    const english = within(group).getByRole("radio", { name: "English" });
+    expect(english).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("switches the interface language from here and saves it", async () => {
+    render(<GeneralSection />);
+    const group = screen.getByRole("radiogroup", { name: "Interface language" });
+    fireEvent.click(within(group).getByRole("radio", { name: "Deutsch" }));
+    await waitFor(() =>
+      expect(within(group).getByRole("radio", { name: "Deutsch" })).toHaveAttribute("aria-checked", "true"),
+    );
+    expect(localStorage.getItem("showme.locale.v1")).toBe("de");
+    setLocale("en");
   });
 });
