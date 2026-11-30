@@ -371,3 +371,43 @@ describe("TECH pane — visibility poll (live adoption)", () => {
     }
   });
 });
+
+describe("TECH pane — indicator readings", () => {
+  it("lists every reading with its window, formula and source; a gap shows the reason", () => {
+    const payload = okPayload();
+    const withRows = {
+      data: {
+        ...payload.data,
+        data: {
+          ...payload.data.data,
+          indicator_rows: [
+            {
+              indicator: "Supertrend",
+              value: 101.5,
+              period: 10,
+              formula: "ATR(n) bands around the median price",
+              provenance: "showme.engine.indicators.supertrend (per bar)",
+            },
+            {
+              indicator: "Keltner",
+              value: null,
+              period: 20,
+              formula: "EMA(n) midline with ATR(n) channels",
+              provenance: "showme.engine.indicators.keltner (per bar)",
+              reason: "Keltner data insufficient",
+            },
+          ],
+        },
+      },
+    };
+    setMockFn({ state: "ok", ...withRows });
+    render(<TECHPane code="TECH" symbol="AAPL" />);
+    expect(screen.getByText(/Indicator readings · 2/)).toBeInTheDocument();
+    expect(screen.getByText("101.50")).toBeInTheDocument();
+    expect(screen.getByText("showme.engine.indicators.supertrend (per bar)")).toBeInTheDocument();
+    expect(screen.getByText("ATR(n) bands around the median price")).toBeInTheDocument();
+    // A gap is shown as "gap" (never a zero) with the engine's reason on hover.
+    const gap = screen.getByText("gap");
+    expect(gap).toHaveAttribute("title", "Keltner data insufficient");
+  });
+});

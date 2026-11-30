@@ -2199,3 +2199,243 @@
     fetch_open_orders: true
     create_order: true
     cancel_order: true
+
+- id: ibkr
+  display_name: Interactive Brokers (Client Portal)
+  aliases: [interactive brokers, ibkr]
+  asset_classes: [equity, etf, bond, fx, commodity, derivatives]
+  regions: [global]
+  adapter: ibkr
+  requires: [account_id]
+  optional: []
+  capabilities:
+    fetch_balance: true
+    fetch_positions: true
+    fetch_open_orders: true
+    create_order: true
+    cancel_order: true
+  notes: "Needs the Client Portal Gateway running on this machine and logged in. Until then the adapter reports not_configured."
+
+- id: upstox
+  display_name: Upstox
+  aliases: [upstox]
+  asset_classes: [equity, futures, options]
+  regions: [in]
+  adapter: upstox
+  requires: [access_token]
+  optional: []
+  capabilities:
+    fetch_balance: true
+    fetch_positions: true
+    fetch_open_orders: true
+    create_order: true
+    cancel_order: true
+  notes: "Paste the access token from your own Upstox developer app. Upstox tokens expire daily."
+
+- id: angel-one
+  display_name: Angel One (SmartAPI)
+  aliases: [angel, angelone, angel one, smartapi]
+  asset_classes: [equity, futures, options]
+  regions: [in]
+  adapter: angel_one
+  requires: [api_key, access_token]
+  optional: [client_ip, public_ip, mac]
+  capabilities:
+    fetch_balance: true
+    fetch_positions: true
+    fetch_open_orders: true
+    create_order: true
+    cancel_order: true
+  notes: "Use the JWT from your own SmartAPI login. Symbols are EXCHANGE|SYMBOLTOKEN|TRADINGSYMBOL."
+
+- id: dhan
+  display_name: Dhan
+  aliases: [dhan]
+  asset_classes: [equity, futures, options]
+  regions: [in]
+  adapter: dhan
+  requires: [client_id, access_token]
+  optional: []
+  capabilities:
+    fetch_balance: true
+    fetch_positions: true
+    fetch_open_orders: true
+    create_order: true
+    cancel_order: true
+  notes: "Symbols are EXCHANGE_SEGMENT:SECURITY_ID, for example NSE_EQ:1333."
+
+- id: fyers
+  display_name: Fyers
+  aliases: [fyers]
+  asset_classes: [equity, futures, options]
+  regions: [in]
+  adapter: fyers
+  requires: [app_id, access_token]
+  optional: []
+  capabilities:
+    fetch_balance: true
+    fetch_positions: true
+    fetch_open_orders: true
+    create_order: true
+    cancel_order: true
+  notes: "App id looks like XXXXXXX-100. Symbols are EXCHANGE:SYMBOL, for example NSE:SBIN-EQ."
+
+- id: shoonya
+  display_name: Shoonya (Finvasia)
+  aliases: [shoonya, finvasia]
+  asset_classes: [equity, futures, options]
+  regions: [in]
+  adapter: shoonya
+  requires: [user_id, susertoken]
+  optional: []
+  capabilities:
+    fetch_balance: true
+    fetch_positions: true
+    fetch_open_orders: true
+    create_order: true
+    cancel_order: true
+  notes: "Use the session token from your own Shoonya login. Symbols are EXCHANGE:TRADINGSYMBOL."
+
+- id: tradier
+  display_name: Tradier
+  aliases: [tradier]
+  asset_classes: [equity, options]
+  regions: [us]
+  adapter: tradier
+  requires: [access_token, account_id]
+  optional: []
+  capabilities:
+    fetch_balance: true
+    fetch_positions: true
+    fetch_open_orders: true
+    create_order: true
+    cancel_order: true
+  notes: "Use the access token and account number from your own Tradier developer dashboard. US equities; positions show cost basis without a live price."
+
+- id: samco
+  display_name: Samco
+  aliases: [samco]
+  asset_classes: [equity, futures, options]
+  regions: [in]
+  adapter: samco
+  requires: [session_token]
+  optional: []
+  capabilities:
+    fetch_balance: true
+    fetch_positions: true
+    fetch_open_orders: true
+    create_order: true
+    cancel_order: true
+  notes: "Paste the session token from your own Samco login. Orders are placed as intraday (MIS). Positions are delivery holdings only."
+
+- id: kite
+  display_name: Zerodha Kite Connect
+  aliases: [zerodha, kite, kiteconnect]
+  asset_classes: [equity, futures, options]
+  regions: [in]
+  adapter: kite
+  requires: [api_key, access_token]
+  optional: []
+  capabilities:
+    fetch_balance: false
+    fetch_positions: false
+    fetch_open_orders: false
+    create_order: false
+    cancel_order: false
+  notes: "Blocked: Kite Connect requires a paid developer subscription. Not connectable until that access is available."
+
+- id: kotak
+  display_name: Kotak Neo
+  aliases: [kotak, kotak-neo]
+  asset_classes: [equity, futures, options]
+  regions: [in]
+  adapter: kotak
+  requires: [auth_token, sid, base_url]
+  optional: [server_id]
+  capabilities:
+    fetch_balance: true
+    fetch_positions: true
+    fetch_open_orders: true
+    create_order: true
+    cancel_order: true
+  notes: "Paste the trading session from your own Kotak Neo login: auth token, sid and the base URL the login returned (server id optional). Orders are delivery (CNC) and take the numeric pSymbol as the symbol, for example NSE:11536."
+
+- id: icici-direct
+  display_name: ICICI Direct (Breeze)
+  aliases: [icici, breeze, icicidirect]
+  asset_classes: [equity]
+  regions: [in]
+  adapter: icici_breeze
+  requires: [api_key, api_secret, session_token]
+  optional: []
+  capabilities:
+    fetch_balance: true
+    fetch_positions: true
+    fetch_open_orders: true
+    create_order: true
+    cancel_order: true
+  notes: "Use the app key, secret key and the session token from your own Breeze login. Cash segment only. Cancels need an order seen in the current session."
+
+- id: iifl
+  display_name: IIFL (XTS)
+  aliases: [iifl, xts, ttblaze]
+  asset_classes: [equity, futures, options]
+  regions: [in]
+  adapter: iifl_xts
+  requires: [api_key, api_secret]
+  optional: []
+  capabilities:
+    fetch_balance: true
+    fetch_positions: true
+    fetch_open_orders: true
+    create_order: true
+    cancel_order: true
+  notes: "Use the interactive app key and secret key from your own XTS developer app. The adapter logs in with them. Symbols are SEGMENT:INSTRUMENTID, for example NSECM:2885."
+
+- id: motilal-oswal
+  display_name: Motilal Oswal
+  aliases: [motilal, mosl, motilal-oswal]
+  asset_classes: [equity, futures, options]
+  regions: [in]
+  adapter: motilal
+  requires: [api_key, api_secret, access_token, user_id]
+  optional: []
+  capabilities:
+    fetch_balance: true
+    fetch_positions: true
+    fetch_open_orders: true
+    create_order: true
+    cancel_order: true
+  notes: "Use the API key, API secret, client code and the access token from your own Motilal Oswal login. Market and limit orders only. Funds rows are read from the margin report and the row mapping is not yet confirmed against the vendor documentation."
+
+- id: groww
+  display_name: Groww
+  aliases: [groww]
+  asset_classes: [equity]
+  regions: [in]
+  adapter: groww
+  requires: [api_key, api_secret]
+  optional: []
+  capabilities:
+    fetch_balance: true
+    fetch_positions: true
+    fetch_open_orders: true
+    create_order: true
+    cancel_order: true
+  notes: "Use the API key and secret from your own Groww developer account. The adapter exchanges them for a session token. Cash segment, delivery product, symbols as NSE:RELIANCE."
+
+- id: saxo
+  display_name: Saxo Bank
+  aliases: [saxo, saxobank]
+  asset_classes: [equity, futures, options, fx, cfd]
+  regions: [global]
+  adapter: saxo
+  requires: [access_token]
+  optional: [environment, account_key]
+  capabilities:
+    fetch_balance: true
+    fetch_positions: true
+    fetch_open_orders: true
+    create_order: true
+    cancel_order: true
+  notes: "Paste the OAuth access token from your own Saxo app (valid about 20 minutes). Set environment to sim for the simulation gateway. Symbols are DISPLAY:UIC:ASSETTYPE, for example ITC:xnse:211:Stock. Closed order history is not read."

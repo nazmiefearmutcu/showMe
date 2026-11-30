@@ -133,6 +133,16 @@ interface AimCards {
   as_of?: string;
 }
 
+/** One broker adapter's status: a live probe row or a curated catalog row. */
+interface AimAdapterState {
+  name?: string;
+  exchange_id?: string;
+  display_name?: string;
+  adapter?: string;
+  state?: string;
+  detail?: string;
+}
+
 interface AimPayload {
   status?: string;
   reason?: string;
@@ -140,6 +150,7 @@ interface AimPayload {
   cards?: AimCards;
   brokers_checked?: string[];
   brokers_online?: string[];
+  adapter_states?: AimAdapterState[];
   data_mode?: string;
   as_of?: string;
   methodology?: string;
@@ -501,6 +512,9 @@ export function AIMPane({ code, symbol }: FunctionPaneProps) {
             </div>
           ) : (
             <div className="u-grid-gap-14">
+              <AdapterStatesPanel
+                rows={Array.isArray(payload.adapter_states) ? payload.adapter_states : []}
+              />
               {/* H3 — the degraded/cached state EXPLAINS itself rather than just
                   colouring a pill. role=status so the reason reaches SR users. */}
               {!isLive ? (
@@ -650,6 +664,46 @@ export function AIMPane({ code, symbol }: FunctionPaneProps) {
 
 // D1 — design-system Pill (not a hand-rolled span) so side is theme-consistent.
 // A3 — accessible name so buy/sell isn't conveyed by colour alone.
+/** Labels and tones for an adapter state; an unknown state is shown as is. */
+const ADAPTER_STATE: Record<string, { label: string; tone: "positive" | "negative" | "warn" | "muted" | "neutral" }> = {
+  connected: { label: "connected", tone: "positive" },
+  configured: { label: "configured", tone: "neutral" },
+  not_configured: { label: "not configured", tone: "muted" },
+  blocked: { label: "blocked", tone: "warn" },
+  error: { label: "error", tone: "negative" },
+};
+
+/**
+ * Native broker adapters and their honest state. "not configured" and "blocked"
+ * are shown as states, never as an empty book. Collapsed by default to keep the
+ * pane calm; the summary counts the rows.
+ */
+function AdapterStatesPanel({ rows }: { rows: AimAdapterState[] }) {
+  if (rows.length === 0) return null;
+  return (
+    <details style={adapterPanelStyle} aria-label="Broker adapters">
+      <summary style={adapterSummaryStyle}>Broker adapters · {rows.length}</summary>
+      <ul style={adapterListStyle}>
+        {rows.map((row, i) => {
+          const key = row.state ?? "";
+          const meta = ADAPTER_STATE[key] ?? { label: key || "unknown", tone: "neutral" as const };
+          return (
+            <li key={`${row.name ?? row.exchange_id ?? "adapter"}-${i}`} style={adapterRowStyle}>
+              <span style={adapterNameStyle}>{row.display_name ?? row.name ?? row.exchange_id ?? "—"}</span>
+              <Pill tone={meta.tone} variant="soft" withDot={false}>
+                {meta.label}
+              </Pill>
+              <span className="u-text-mute" style={adapterDetailStyle}>
+                {row.detail ?? ""}
+              </span>
+            </li>
+          );
+        })}
+      </ul>
+    </details>
+  );
+}
+
 function SideChip({ side }: { side?: string | null }) {
   const s = (side ?? "").toLowerCase();
   if (!s) return <span style={mutedNumStyle}>{formatMissing}</span>;
@@ -810,6 +864,41 @@ const mutedNumStyle: CSSProperties = {
   fontFamily: "JetBrains Mono, monospace",
   fontVariantNumeric: "tabular-nums",
   color: "var(--text-secondary)",
+};
+
+const adapterPanelStyle: CSSProperties = {
+  display: "grid",
+  gap: 8,
+};
+
+const adapterSummaryStyle: CSSProperties = {
+  cursor: "pointer",
+  color: "var(--text-mute)",
+  fontSize: 12,
+};
+
+const adapterListStyle: CSSProperties = {
+  listStyle: "none",
+  margin: 0,
+  padding: 0,
+  display: "grid",
+  gap: 6,
+};
+
+const adapterRowStyle: CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  gap: 10,
+  flexWrap: "wrap",
+};
+
+const adapterNameStyle: CSSProperties = {
+  fontWeight: 600,
+  minWidth: 180,
+};
+
+const adapterDetailStyle: CSSProperties = {
+  fontSize: 12,
 };
 
 const fillTagStyle: CSSProperties = {

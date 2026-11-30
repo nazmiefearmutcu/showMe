@@ -36,6 +36,10 @@ import numpy as np
 import pandas as pd
 
 from showme.engine.indicators import breadth
+from showme.engine.indicators.keltner import keltner_series
+from showme.engine.indicators.mfi import mfi_series
+from showme.engine.indicators.roc import roc_series
+from showme.engine.indicators.supertrend import supertrend_series
 from showme.strategies.label_indicators import LABEL_FUNCTIONS
 from showme.strategies.spec import IndicatorRef
 
@@ -476,7 +480,60 @@ def _compute_cmf(df: pd.DataFrame, params: dict[str, Any]) -> pd.Series:
     ).rename("cmf")
 
 
+def _warm(series: pd.Series, atr: pd.Series) -> pd.Series:
+    """Blank out bars where the ATR window has not warmed up yet (gaps, not zeros)."""
+    return series.where(atr.notna())
+
+
+def _supertrend_frame(df: pd.DataFrame, params: dict[str, Any]) -> pd.DataFrame:
+    atr, st, trend = supertrend_series(
+        df,
+        int(_param(params, "period", 10)),
+        float(_param(params, "multiplier", 3.0)),
+    )
+    return pd.DataFrame(
+        {
+            "supertrend": _warm(pd.Series(st, index=df.index), atr),
+            "trend": _warm(pd.Series(trend, index=df.index).astype(float), atr),
+        },
+        index=df.index,
+    )
+
+
+def _compute_supertrend(df: pd.DataFrame, params: dict[str, Any]) -> pd.Series:
+    """Primary output = Supertrend line; ``{alias}_trend`` (+1 UP / -1 DOWN) via the registry."""
+    return _supertrend_frame(df, params)["supertrend"].rename("supertrend")
+
+
+def _keltner_frame(df: pd.DataFrame, params: dict[str, Any]) -> pd.DataFrame:
+    return keltner_series(
+        df,
+        int(_param(params, "period", 20)),
+        int(_param(params, "atr_period", 10)),
+        float(_param(params, "multiplier", 2.0)),
+    )
+
+
+def _compute_keltner(df: pd.DataFrame, params: dict[str, Any]) -> pd.Series:
+    """Primary output = Keltner midline; ``{alias}_upper`` / ``{alias}_lower`` via the registry."""
+    return _keltner_frame(df, params)["mid"].rename("keltner_mid")
+
+
+def _compute_mfi(df: pd.DataFrame, params: dict[str, Any]) -> pd.Series:
+    if "volume" not in df.columns:
+        raise ValueError("MFI needs a volume column")
+    return mfi_series(df, int(_param(params, "period", 14))).rename("mfi")
+
+
+def _compute_roc(df: pd.DataFrame, params: dict[str, Any]) -> pd.Series:
+    return roc_series(df["close"], int(_param(params, "period", 12))).rename("roc")
+
+
 _FUNCTIONS: dict[str, Callable[[pd.DataFrame, dict[str, Any]], pd.Series]] = {
+    "supertrend": _compute_supertrend,
+    "keltner": _compute_keltner,
+    "mfi": _compute_mfi,
+    "roc": _compute_roc,
     "wma": _compute_wma,
     "dema": _compute_dema,
     "tema": _compute_tema,
@@ -515,6 +572,11 @@ _FUNCTIONS: dict[str, Callable[[pd.DataFrame, dict[str, Any]], pd.Series]] = {
 _MULTI_OUTPUTS: dict[
     str, Callable[[pd.DataFrame, dict[str, Any]], dict[str, pd.Series]]
 ] = {
+    "supertrend": lambda df, p: {"trend": _supertrend_frame(df, p)["trend"]},
+    "keltner": lambda df, p: {
+        "upper": _keltner_frame(df, p)["upper"],
+        "lower": _keltner_frame(df, p)["lower"],
+    },
     "donchian": _donchian_outputs,
     "aroon": lambda df, p: {
         "down": breadth.aroon(df["high"], df["low"], int(_param(p, "period", 25)))["aroon_down"],
@@ -539,7 +601,8 @@ _MULTI_OUTPUTS: dict[
 def computable_indicator_ids() -> frozenset[str]:
     """Indicator ids the rule engine can evaluate, primary and multi-output.
 
-    The breadth families (WMA, DEMA, TEMA, Donchian, Aroon, CMF) are computable
+    The breadth families (WMA, DEMA, TEMA, Donchian, Aroon, CMF) and the
+    engine-backed families (Supertrend, Keltner, MFI, ROC) are computable
     before they have curated catalog metadata; rule validation accepts them
     alongside the catalog ids, so a rule never fails on a missing id that the
     engine can in fact compute.

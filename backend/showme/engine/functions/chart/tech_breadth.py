@@ -3,12 +3,14 @@
 Two sources, both real and both reported with formula, window and provenance:
 
 * Series families (WMA, DEMA, TEMA, Aroon, Donchian, CMF) come from
-  ``showme.engine.indicators.breadth``. They are computed bar by bar, so the
-  rows, the chart overlays and the summary all carry them.
-* Engine families (Supertrend, Keltner, MFI, CCI, Williams %R, ROC) come from
-  the signal modules in ``showme.engine.indicators``. Those modules return a
-  verdict on the latest bar plus its raw values, not a series, so TECH reports
-  the latest reading and the verdict and never invents a history for them.
+  ``showme.engine.indicators.breadth``. Series families (Supertrend, Keltner,
+  MFI, ROC) come from the engine modules' ``*_series`` helpers, which are the
+  same functions their signal verdicts use. All of them are computed bar by
+  bar, so the rows, the chart overlays and the summary all carry them.
+* Engine families (CCI, Williams %R) come from the signal modules in
+  ``showme.engine.indicators``. Those modules return a verdict on the latest
+  bar plus its raw values, not a series, so TECH reports the latest reading and
+  the verdict and never invents a history for them.
 
 A family with too little history is a gap (``None``), never a zero.
 """
@@ -23,6 +25,14 @@ import numpy as np
 import pandas as pd
 
 from showme.engine.indicators.breadth import aroon, cmf, dema, donchian, tema, wma
+from showme.engine.indicators.keltner import keltner_series
+from showme.engine.indicators.mfi import mfi_series
+from showme.engine.indicators.roc import roc_series
+from showme.engine.indicators.supertrend import supertrend_series
+
+# Keltner ATR window: the catalog default (indicators.yml atr_period = 10), the same
+# value strategies/compute.py uses, so a rule and the chart show identical bands.
+_KELTNER_ATR_PERIOD = 10
 
 # Family -> default window. Each one is overridable through a
 # ``<family lower>_period`` parameter (validated to 2..500).
@@ -41,8 +51,18 @@ DEFAULT_PERIODS: dict[str, int] = {
     "ROC": 12,
 }
 
-SERIES_FAMILIES: tuple[str, ...] = ("WMA", "DEMA", "TEMA", "Aroon", "Donchian", "CMF")
-ENGINE_FAMILIES: tuple[str, ...] = ("Supertrend", "Keltner", "MFI", "CCI", "WilliamsR", "ROC")
+SERIES_FAMILIES: tuple[str, ...] = (
+    "WMA", "DEMA", "TEMA", "Aroon", "Donchian", "CMF", "Supertrend", "Keltner", "MFI", "ROC",
+)
+ENGINE_FAMILIES: tuple[str, ...] = ("CCI", "WilliamsR")
+
+# Module that produces each family's numbers (the provenance shown in the pane).
+_SERIES_MODULE: dict[str, str] = {
+    "Supertrend": "supertrend",
+    "Keltner": "keltner",
+    "MFI": "mfi",
+    "ROC": "roc",
+}
 
 _FORMULAS: dict[str, str] = {
     "WMA": "linearly weighted mean of the last n closes (weights 1..n)",
@@ -52,8 +72,8 @@ _FORMULAS: dict[str, str] = {
     "Donchian": "highest high and lowest low over n bars, midline = mean of both",
     "CMF": "sum(money-flow multiplier * volume, n) / sum(volume, n)",
     "Supertrend": "ATR(n) bands around the median price, trend flips on close",
-    "Keltner": "EMA(n) midline with ATR(n) channels; Bollinger squeeze flag",
-    "MFI": "100 - 100 / (1 + positive money flow / negative money flow) over n bars",
+    "Keltner": "EMA(n) midline with 2 x ATR(10) channels",
+    "MFI": "100 - 100 / (1 + positive money flow / negative money flow) over n bars; 100 when the window has no negative flow",
     "CCI": "(typical price - SMA(n)) / (0.015 * mean absolute deviation)",
     "WilliamsR": "-100 * (highest high(n) - close) / (highest high(n) - lowest low(n))",
     "ROC": "100 * (close - close[n]) / close[n]",
@@ -61,15 +81,9 @@ _FORMULAS: dict[str, str] = {
 
 _ENGINE_MODULES: dict[str, tuple[str, str, str, Callable[[int], dict[str, int]]]] = {
     # family: (module, class name, raw value key, thresholds builder)
-    "Supertrend": ("supertrend", "SupertrendIndicator", "supertrend",
-                   lambda p: {"atr_period": p}),
-    "Keltner": ("keltner", "KeltnerIndicator", "mid",
-                lambda p: {"ema_period": p, "atr_period": p, "bb_period": p}),
-    "MFI": ("mfi", "MFIIndicator", "mfi", lambda p: {"period": p}),
     "CCI": ("cci", "CCIIndicator", "cci", lambda p: {"period": p}),
     "WilliamsR": ("williams_r", "WilliamsRIndicator", "williams_r",
                   lambda p: {"period": p}),
-    "ROC": ("roc", "ROCIndicator", "roc", lambda p: {"period": p}),
 }
 
 
@@ -115,6 +129,21 @@ def series_columns(
         cols["donchian_mid"] = frame["mid"]
     if wanted("CMF") and "volume" in df.columns:
         cols["cmf"] = cmf(high, low, close, df["volume"], periods["CMF"])
+    if wanted("Supertrend"):
+        # Bars before the ATR warm-up are gaps: the engine's placeholder line is masked.
+        atr, st, trend = supertrend_series(df, periods["Supertrend"], 3.0)
+        warm = atr.notna()
+        cols["supertrend"] = pd.Series(st, index=df.index).where(warm)
+        cols["supertrend_trend"] = pd.Series(trend, index=df.index).astype(float).where(warm)
+    if wanted("Keltner"):
+        bands = keltner_series(df, periods["Keltner"], _KELTNER_ATR_PERIOD, 2.0)
+        cols["keltner_mid"] = bands["mid"]
+        cols["keltner_upper"] = bands["upper"]
+        cols["keltner_lower"] = bands["lower"]
+    if wanted("MFI") and "volume" in df.columns:
+        cols["mfi"] = mfi_series(df, periods["MFI"])
+    if wanted("ROC"):
+        cols["roc"] = roc_series(close, periods["ROC"])
     return cols
 
 
@@ -123,6 +152,9 @@ _SERIES_COLUMN_FAMILY: dict[str, str] = {
     "aroon_up": "Aroon", "aroon_down": "Aroon",
     "donchian_upper": "Donchian", "donchian_lower": "Donchian", "donchian_mid": "Donchian",
     "cmf": "CMF",
+    "supertrend": "Supertrend", "supertrend_trend": "Supertrend",
+    "keltner_mid": "Keltner", "keltner_upper": "Keltner", "keltner_lower": "Keltner",
+    "mfi": "MFI", "roc": "ROC",
 }
 
 
@@ -185,12 +217,13 @@ def breadth_rows(
         if not wanted(family):
             continue
         value_keys = [k for k, f in _SERIES_COLUMN_FAMILY.items() if f == family]
+        module = _SERIES_MODULE.get(family, "breadth")
         rows.append({
             "indicator": family,
             "value": summary.get(value_keys[0]) if value_keys else None,
             "period": periods[family],
             "formula": _FORMULAS[family],
-            "provenance": "showme.engine.indicators.breadth (per bar)",
+            "provenance": f"showme.engine.indicators.{module} (per bar)",
         })
     for family in ENGINE_FAMILIES:
         if not wanted(family):
