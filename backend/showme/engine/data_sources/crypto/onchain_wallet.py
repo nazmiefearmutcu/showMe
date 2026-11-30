@@ -23,12 +23,14 @@ EVM_CHAINS: dict[str, dict[str, str]] = {
         "explorer": "https://etherscan.io/tx/",
         "native": "ETH",
         "native_name": "Ether",
+        "coingecko_platform": "ethereum",
     },
     "base": {
         "api": "https://base.blockscout.com/api/v2",
         "explorer": "https://basescan.org/tx/",
         "native": "ETH",
         "native_name": "Ether",
+        "coingecko_platform": "base",
     },
 }
 SOLANA: dict[str, str] = {
@@ -124,28 +126,45 @@ def parse_evm_holdings(native: dict[str, Any], tokens: list[dict[str, Any]], cha
     rows: list[dict[str, Any]] = []
     native_bal = _scaled(native.get("coin_balance"), 18)
     if native_bal is not None and native_bal > 0:
-        rate = _num(native.get("exchange_rate"))
+        rate = _price(native.get("exchange_rate"))
         rows.append(_holding(
             symbol=EVM_CHAINS[chain]["native"], name=EVM_CHAINS[chain]["native_name"], contract="native",
             balance=native_bal, price=rate, price_source="blockscout" if rate is not None else None,
         ))
     for item in tokens:
         token = item.get("token") if isinstance(item.get("token"), dict) else {}
+        raw = _num(item.get("value"))
         bal = _scaled(item.get("value"), token.get("decimals"))
-        if bal is None or bal <= 0:
+        if raw is None or raw <= 0:
             continue
-        rate = _num(token.get("exchange_rate"))
+        rate = _price(token.get("exchange_rate"))
+        contract = str(token.get("address") or token.get("address_hash") or "")
+        flagged = str(token.get("reputation") or "").lower() == "scam"
+        verified = _verified(token)
+        if bal is None:
+            # The balance is real but its size is unknown without decimals: a gap, never dropped and never zero.
+            rows.append(_holding(
+                symbol=str(token.get("symbol") or "") or None, name=token.get("name"), contract=contract,
+                balance=None, price=None, price_source=None, flagged=flagged, verified=verified,
+            ))
+            continue
         rows.append(_holding(
             symbol=str(token.get("symbol") or "") or None,
             name=token.get("name"),
-            contract=str(token.get("address") or token.get("address_hash") or ""),
+            contract=contract,
             balance=bal,
             price=rate,
             price_source="blockscout" if rate is not None else None,
-            flagged=str(token.get("reputation") or "").lower() == "scam",
-            verified=_verified(token),
+            flagged=flagged,
+            verified=verified,
         ))
     return rows
+
+
+def _price(value: Any) -> float | None:
+    """A usable USD price: finite and above zero. Zero or missing is no price (a gap), never a $0 value."""
+    price = _num(value)
+    return price if price is not None and price > 0 else None
 
 
 def parse_evm_activity(address: str, txs: list[dict[str, Any]], transfers: list[dict[str, Any]],
@@ -357,10 +376,10 @@ def _verified(token: dict[str, Any]) -> bool | None:
     return None
 
 
-def _holding(*, symbol: str | None, name: str | None, contract: str, balance: float,
+def _holding(*, symbol: str | None, name: str | None, contract: str, balance: float | None,
              price: float | None, price_source: str | None, flagged: bool = False,
              verified: bool | None = None) -> dict[str, Any]:
-    usd = round(balance * price, 2) if price is not None else None
+    usd = round(balance * price, 2) if price is not None and balance is not None else None
     return {
         "symbol": symbol,
         "name": name,
@@ -428,7 +447,7 @@ async def solana_prices(client: httpx.AsyncClient, contracts: list[str]) -> tupl
         if r.status_code == 200:
             body = r.json()
             sol_body = body.get("solana") if isinstance(body, dict) else None
-            sol = _num(sol_body.get("usd")) if isinstance(sol_body, dict) else None
+            sol = _price(sol_body.get("usd")) if isinstance(sol_body, dict) else None
     except Exception:  # noqa: BLE001 - a price feed failure is a gap, never a failed wallet read
         sol = None
     mints = [c for c in contracts if c and c != "native"][:30]
@@ -440,7 +459,7 @@ async def solana_prices(client: httpx.AsyncClient, contracts: list[str]) -> tupl
                 body = r.json()
                 if isinstance(body, dict):
                     for key, entry in body.items():
-                        price = _num(entry.get("usd")) if isinstance(entry, dict) else None
+                        price = _price(entry.get("usd")) if isinstance(entry, dict) else None
                         if price is None:
                             continue
                         # CoinGecko may echo a mint in another case: match it back to the requested mint.
@@ -452,8 +471,47 @@ async def solana_prices(client: httpx.AsyncClient, contracts: list[str]) -> tupl
     return prices, sol
 
 
+async def evm_prices_coingecko(client: httpx.AsyncClient, chain: str,
+                               contracts: list[str]) -> tuple[dict[str, float], float | None]:
+    """Keyless CoinGecko fallback for EVM holdings Blockscout left unpriced.
+
+    Returns (contract -> USD, native coin USD). Token keys are the contracts as requested;
+    CoinGecko's lowercase echo is matched back to them. Any failure is a gap, never a failed read.
+    """
+    platform = EVM_CHAINS[chain]["coingecko_platform"]
+    native: float | None = None
+    prices: dict[str, float] = {}
+    try:
+        r = await client.get(f"{COINGECKO}/simple/price", params={"ids": "ethereum", "vs_currencies": "usd"})
+        if r.status_code == 200:
+            body = r.json()
+            eth = body.get("ethereum") if isinstance(body, dict) else None
+            native = _price(eth.get("usd")) if isinstance(eth, dict) else None
+    except Exception:  # noqa: BLE001 - a price feed failure is a gap
+        native = None
+    wanted = [c for c in dict.fromkeys(contracts) if c and c != "native" and _EVM_ADDR.match(c)][:30]
+    if wanted:
+        try:
+            r = await client.get(f"{COINGECKO}/simple/token_price/{platform}",
+                                 params={"contract_addresses": ",".join(wanted), "vs_currencies": "usd"})
+            if r.status_code == 200:
+                body = r.json()
+                if isinstance(body, dict):
+                    for key, entry in body.items():
+                        price = _price(entry.get("usd")) if isinstance(entry, dict) else None
+                        if price is None:
+                            continue
+                        for contract in wanted:
+                            if contract.lower() == str(key).lower():
+                                prices[contract] = price
+        except Exception:  # noqa: BLE001 - token prices are optional; unpriced rows stay gaps
+            pass
+    return prices, native
+
+
 __all__ = [
     "CHAINS", "EVM_CHAINS", "SOLANA", "SOLANA_TX_SAMPLE", "apply_prices", "evm_address",
+    "evm_prices_coingecko",
     "evm_token_balances", "evm_token_transfers", "evm_transactions", "parse_evm_activity",
     "parse_evm_holdings", "parse_sol_activity", "parse_sol_holdings", "share_of_priced",
     "sol_balance", "sol_signatures", "sol_token_accounts", "sol_transaction", "solana_prices",

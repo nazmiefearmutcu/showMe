@@ -77,6 +77,16 @@ class WLTFunction(BaseFunction):
             )
             rows = ow.parse_evm_holdings(native, tokens, chain)
             source = ["blockscout"]
+            # Blockscout's exchange_rate is null for many tokens; the keyless CoinGecko token price fills those gaps.
+            if any(not r["priced"] for r in rows):
+                prices, native_usd = await ow.evm_prices_coingecko(
+                    client, chain, [r["contract"] for r in rows if not r["priced"]],
+                )
+                if native_usd is not None:
+                    prices = {**prices, "native": native_usd}
+                ow.apply_prices(rows, prices, "coingecko")
+                if any(r["price_source"] == "coingecko" for r in rows):
+                    source.append("coingecko")
         else:
             balance, accounts = await asyncio.gather(
                 ow.sol_balance(client, address), ow.sol_token_accounts(client, address),
@@ -149,7 +159,8 @@ class WLTFunction(BaseFunction):
 
 _HOLDINGS_METHOD = (
     "WLT reads a public address without a key. EVM balances come from Blockscout (the native coin and ERC-20 "
-    "tokens); USD prices are Blockscout's exchange_rate. Solana reads SOL and SPL token accounts over public RPC "
+    "tokens); USD prices are Blockscout's exchange_rate, and holdings Blockscout does not price are priced from "
+    "keyless CoinGecko when CoinGecko knows the contract. Solana reads SOL and SPL token accounts over public RPC "
     "and prices them from keyless CoinGecko. A holding with no independent price is unpriced, excluded from the "
     "portfolio share, and never valued at zero. Share is the holding's USD value over the priced total."
 )
