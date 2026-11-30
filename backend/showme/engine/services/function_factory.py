@@ -68,6 +68,7 @@ class FunctionFactory:
         # News
         from showme.engine.data_sources.news.gdelt_adapter import GDELTAdapter
         from showme.engine.data_sources.news.rss_adapter import RSSAdapter
+        from showme.engine.services.news_sources_store import enabled_source_plan
         from showme.engine.data_sources.news.finnhub_news_adapter import FinnhubNewsAdapter
         # Alt
         from showme.engine.data_sources.alt.reddit_adapter import RedditAdapter
@@ -119,7 +120,7 @@ class FunctionFactory:
             "ustreasury":      USTreasuryAdapter(cfg_for("ustreasury")),
             "treasury_auctions": TreasuryAuctionsAdapter(cfg_for("treasury_auctions")),
             "gdelt":           GDELTAdapter(cfg_for("gdelt")),
-            "rss":             RSSAdapter(cfg_for("rss")),
+            "rss":             RSSAdapter(cfg_for("rss"), registry=enabled_source_plan),
             "finnhub_news":    FinnhubNewsAdapter(cfg_for("finnhub_news")),
             "reddit":          RedditAdapter(cfg_for("reddit")),
             "stocktwits":      StockTwitsAdapter(cfg_for("stocktwits")),

@@ -52,3 +52,39 @@ describe("NewsSidePanels", () => {
     expect(screen.queryByText("markets for 0 headlines")).toBeNull();
   });
 });
+
+describe("NewsSidePanels enabled-sources panel", () => {
+  it("shows no enabled-sources button when the pane has no feed block", () => {
+    render(<NewsSidePanels headlines={[]} />);
+    expect(screen.queryByRole("button", { name: /Enabled sources/ })).toBeNull();
+  });
+
+  it("names the enabled-feed item count on the button and opens the items on click", () => {
+    render(
+      <NewsSidePanels
+        headlines={[]}
+        feedRows={{
+          status: "ok",
+          rows: [],
+          count: 4,
+          sources: [],
+          as_of: "2026-11-30T10:00:00+00:00",
+          note: "Feed items from your enabled sources, newest first. They are not ranked.",
+        }}
+      />,
+    );
+    const button = screen.getByRole("button", { name: "Enabled sources (4)" });
+    expect(button).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(button);
+    expect(button).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("note")).toHaveTextContent("not ranked");
+  });
+
+  it("passes the drawer callback through, so a feed change reloads the pane's block", () => {
+    const onSourcesChanged = vi.fn();
+    render(<NewsSidePanels headlines={[]} feedRows={null} onSourcesChanged={onSourcesChanged} />);
+    expect(screen.getByRole("button", { name: "Enabled sources" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Sources" }));
+    expect(screen.getByText("sources drawer")).toBeInTheDocument();
+  });
+});

@@ -9,11 +9,17 @@
  * country. The coverage line states how many stories were placed, so a thin map is explained
  * rather than hidden.
  *
+ * Nearby infrastructure is looked up for one story at a time: the reader picks a located story
+ * from the list and its airports, military sites, power plants and ports (OpenStreetMap, NINF)
+ * appear as extra markers. Nothing is fetched until a story is picked, and the backend caches each
+ * geocode, so the map never runs a lookup per row.
+ *
  * FeedGeoPanel is the disclosure the NI and TOP feeds place under the signals. It is collapsed
  * by default; its label already carries the located count, so the map is discoverable without
  * opening it.
  */
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
+import { useFunction } from "@/lib/useFunction";
 import { WorldMap, divergingColor, useVizTheme, type MapMarker } from "@/viz";
 import {
   GEO_POINT_PREFIX,
@@ -22,9 +28,17 @@ import {
   geoSummary,
   type GeoCountry,
 } from "./feed-geo";
+import {
+  NEARBY_RADIUS_KM,
+  infraMarkers,
+  ninfRequestFor,
+  type NinfPayload,
+} from "./NearbyInfra";
 import type { NewsRow } from "./news-types";
 
 const PLACE_LIST_LIMIT = 8;
+/** Stories offered in the infrastructure picker; the list stays short so the choice is deliberate. */
+const INFRA_STORY_LIMIT = 40;
 
 export interface FeedGeoMapProps {
   rows: readonly NewsRow[];
@@ -39,9 +53,64 @@ function signed(value: number): string {
   return `${value >= 0 ? "+" : ""}${value.toFixed(2)}`;
 }
 
+/** One line under the picker: what the lookup found, or the named reason it found nothing. */
+function infraStatusLine(
+  state: string,
+  title: string,
+  payload: NinfPayload | null,
+  mapped: number,
+): string | null {
+  if (state === "idle") return null;
+  if (state === "loading" || state === "refreshing") return `Looking up infrastructure around “${title}”.`;
+  if (state === "error") return "Nearby infrastructure could not be loaded.";
+  if (!payload) return "Nearby infrastructure returned no data.";
+  if (payload.status === "provider_unavailable") {
+    return `The OpenStreetMap lookup failed, so infrastructure around “${title}” is unknown, not absent. ${payload.reason ?? ""}`.trim();
+  }
+  if (payload.status !== "ok" && payload.status !== "no_results") {
+    // no_geocode and every invalid_* status: the backend's reason names what was wrong.
+    return payload.reason ?? `Nearby infrastructure for “${title}” could not be looked up.`;
+  }
+  const items = payload.items ?? [];
+  if (items.length === 0) {
+    return `No infrastructure within ${NEARBY_RADIUS_KM} km of “${title}” in OpenStreetMap.`;
+  }
+  const asOf = payload.as_of ? ` · as of ${payload.as_of.slice(0, 16).replace("T", " ")} UTC` : "";
+  const cached = payload.cached ? " · cached" : "";
+  return `${items.length} within ${NEARBY_RADIUS_KM} km of “${title}”, ${mapped} plotted. ${
+    payload.attribution ?? "Source: OpenStreetMap contributors (ODbL)"
+  }${asOf}${cached}`;
+}
+
 export function FeedGeoMap({ rows, windowLabel, activeEntity, onFilter }: FeedGeoMapProps) {
   const theme = useVizTheme();
   const geo = useMemo(() => geoSummary(rows), [rows]);
+  const pickerId = useId();
+  const [infraId, setInfraId] = useState("");
+
+  const infraStories = useMemo(
+    () => rows.filter((r) => ninfRequestFor(r).enabled).slice(0, INFRA_STORY_LIMIT),
+    [rows],
+  );
+  const infraRow = infraStories.find((r) => r.id === infraId) ?? null;
+  const infraReq = infraRow ? ninfRequestFor(infraRow) : null;
+  const infra = useFunction<NinfPayload>({
+    code: "NINF",
+    params: infraReq?.params ?? {},
+    enabled: infraReq !== null && infraReq.enabled,
+  });
+  const infraPayload: NinfPayload | null =
+    infra.state === "ok" || infra.state === "refreshing" ? (infra.data?.data ?? null) : null;
+  const infraMapped = useMemo(
+    () =>
+      infraPayload?.status === "ok"
+        ? infraMarkers(infraPayload.items ?? [], infraPayload.center ?? infraReq?.loc ?? null)
+        : [],
+    [infraPayload, infraReq],
+  );
+  const infraLine = infraRow
+    ? infraStatusLine(infra.state, infraRow.title ?? "this story", infraPayload, Math.max(0, infraMapped.filter((m) => m.id !== "story").length))
+    : null;
 
   const markers: MapMarker[] = useMemo(() => {
     const toneColor = (tone: number | null): string =>
@@ -83,6 +152,8 @@ export function FeedGeoMap({ rows, windowLabel, activeEntity, onFilter }: FeedGe
     return out;
   }, [geo, theme]);
 
+  const allMarkers: MapMarker[] = useMemo(() => [...markers, ...infraMapped], [markers, infraMapped]);
+
   const activeCountry = geo.countries.find((c) => c.iso2 === activeEntity) ?? null;
   const places = geo.countries.slice(0, PLACE_LIST_LIMIT);
   const pointCount = geo.points.reduce((n, p) => n + p.count, 0);
@@ -104,7 +175,32 @@ export function FeedGeoMap({ rows, windowLabel, activeEntity, onFilter }: FeedGe
           ? " Stories without a country or coordinates are not placed."
           : null}
       </p>
-      {markers.length === 0 ? (
+      {infraStories.length > 0 ? (
+        <div className="aw-geo__infra">
+          <label className="aw-mono aw-muted" htmlFor={pickerId}>
+            Nearby infrastructure for
+          </label>{" "}
+          <select
+            id={pickerId}
+            className="aw-geo__infra-select"
+            value={infraId}
+            onChange={(e) => setInfraId(e.target.value)}
+          >
+            <option value="">None, no lookup</option>
+            {infraStories.map((r) => (
+              <option key={r.id} value={r.id}>
+                {r.title}
+              </option>
+            ))}
+          </select>
+          {infraLine ? (
+            <p className="aw-drawer__empty aw-mono" role="status" data-testid="feed-geo-infra-status">
+              {infraLine}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+      {allMarkers.length === 0 ? (
         <p className="aw-drawer__empty">
           {geo.total === 0
             ? "No stories loaded, so there is nothing to place."
@@ -113,7 +209,7 @@ export function FeedGeoMap({ rows, windowLabel, activeEntity, onFilter }: FeedGe
       ) : (
         <>
           <WorldMap
-            markers={markers}
+            markers={allMarkers}
             highlight={activeCountry?.iso3 ?? null}
             onSelectMarker={select}
             height={260}

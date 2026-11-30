@@ -88,3 +88,12 @@ def _reset_poly_full_universe():
     polymarket_universe.reset()
     yield
     polymarket_universe.reset()
+
+
+@pytest.fixture(autouse=True)
+def _no_live_news_feed_block(monkeypatch):
+    """NI and TOP start the enabled-feed block; with the registry's built-in feeds enabled that is a network
+    round. Tests keep it off unless they turn it on (test_news_source_feed_block.py does, with a mock transport)."""
+    from showme.engine.services import news_source_items
+
+    monkeypatch.setattr(news_source_items, "FEED_BLOCK_ENABLED", False)
