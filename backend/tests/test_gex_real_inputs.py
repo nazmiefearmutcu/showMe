@@ -268,3 +268,21 @@ def test_gex_declares_the_underlying_currency_from_the_instrument() -> None:
     assert declared.data["currency"] == "USD"
     undeclared = _run(fn.execute(symbol="SPY", spot=100.0, live_options=True))
     assert undeclared.data["currency"] is None
+
+
+def test_gex_declares_a_non_usd_underlying_currency_unconverted() -> None:
+    # A EUR-listed underlying's gamma figures are declared in EUR (never converted to USD).
+    from showme.engine.core.instrument import AssetClass, Instrument
+
+    stamp_day = (datetime.now(timezone.utc) - timedelta(days=5)).strftime("%Y-%m-%d")
+    fn = GEXFunction(deps=FunctionDeps(yfinance=_StampedChainYf(f"{stamp_day} 20:59:00")))
+    asml = Instrument(symbol="ASML", asset_class=AssetClass.EQUITY, currency="EUR")
+    out = _run(fn.execute(instrument=asml, symbol="ASML", spot=100.0, live_options=True))
+    assert out.data["currency"] == "EUR"
+
+
+def test_gex_without_an_instrument_declares_no_currency_on_the_fallback() -> None:
+    # No instrument and no chain: nothing is priced, so no amount and no declared unit.
+    fn = GEXFunction(deps=FunctionDeps())
+    out = _run(fn.execute(symbol="SPY", spot=100.0, live_options=True))
+    assert out.data.get("currency") is None

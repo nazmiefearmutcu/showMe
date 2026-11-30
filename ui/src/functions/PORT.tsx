@@ -265,11 +265,17 @@ function PortfolioCommandBar() {
   // Broker equity is summed in each account's own currency. One currency is shown
   // in that currency (never converted as if it were USD); mixed currencies are not
   // added together, so the total shows as a plain number with a "mixed" note.
-  const equityCurrencies = Array.from(new Set(groups.map((g) => g.account?.currency ?? "USD")));
+  // An account with no declared currency is an unverified unit (null), never assumed to be USD.
+  const equityCurrencies = Array.from(
+    new Set(groups.map((g) => (g.account?.currency ?? "").trim() || null)),
+  );
+  // No connection means no equity to show: a gap, not a zero.
   const brokerEquityText =
-    equityCurrencies.length <= 1
-      ? formatCurrency(accountEquity, { compact: true, currency: equityCurrencies[0] ?? "USD" })
-      : `${formatCompactNumber(accountEquity)} mixed`;
+    groups.length === 0
+      ? formatMissing
+      : equityCurrencies.length <= 1
+        ? formatDeclaredAmount(accountEquity, equityCurrencies[0] ?? null, { compact: true })
+        : `${formatCompactNumber(accountEquity)} mixed`;
   const positions = groups.reduce((sum, g) => sum + g.positions.length, 0);
   const orders = groups.reduce((sum, g) => sum + g.orders.length, 0);
   const currencies = Object.keys(totals.equity_by_currency ?? {});
@@ -278,7 +284,11 @@ function PortfolioCommandBar() {
     <div className="port-command-bar">
       <div className="port-command-bar__hero">
         <span className="port-label">Net liquidation</span>
-        <strong>{formatCurrency(totals.stable_usd_equivalent ?? 0, { compact: true })}</strong>
+        <strong>
+          {totals.stable_usd_equivalent == null
+            ? formatMissing
+            : formatCurrency(totals.stable_usd_equivalent, { compact: true })}
+        </strong>
         <span className="port-subtle">
           {currencies.length ? currencies.join(" / ") : "USD stable eq."}
         </span>
@@ -1646,7 +1656,7 @@ function WeightFill({ pct }: { pct: number | null }) {
   );
 }
 
-function ClosePreviewPanel({
+export function ClosePreviewPanel({
   preview,
   error,
 }: {
@@ -1685,7 +1695,7 @@ function ClosePreviewPanel({
           numeric
           value={
             r.exit_price != null && Number.isFinite(r.exit_price)
-              ? `$${formatPrice(r.exit_price)}`
+              ? `${currencyAffixes(r.currency).prefix}${formatPrice(r.exit_price)}${currencyAffixes(r.currency).suffix}`
               : formatMissing
           }
         />

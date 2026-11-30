@@ -98,3 +98,44 @@ describe("PORT totals currency", () => {
     expect(text).not.toMatch(/\$1(\.\d+)?K/);
   });
 });
+
+describe("PORT command bar currency", () => {
+  function account(currency: string | undefined, equity: number) {
+    return {
+      credential_id: `cred-${equity}`,
+      exchange_id: "ibkr",
+      account_label: "main",
+      permissions: ["read"],
+      error: null,
+      account: { equity, cash: 0, buying_power: 0, ...(currency === undefined ? {} : { currency }) },
+      positions: [],
+      orders: [],
+    };
+  }
+
+  it("shows broker equity in the account's declared currency", () => {
+    useExchangeStore.setState({ credentials: [{ id: "c1" }] as never });
+    usePortfolioStore.setState({ groups: [account("EUR", 1000)] as never });
+    mockFunction({ data: book("EUR"), sources: ["portfolio_state"] });
+    const { container } = render(<PORTPane code="PORT" />);
+    expect(container.textContent ?? "").toMatch(/Broker equity\s*€1K/);
+  });
+
+  it("never assumes dollars for an account with no declared currency", () => {
+    useExchangeStore.setState({ credentials: [{ id: "c1" }] as never });
+    usePortfolioStore.setState({ groups: [account(undefined, 1000)] as never });
+    mockFunction({ data: book("EUR"), sources: ["portfolio_state"] });
+    const { container } = render(<PORTPane code="PORT" />);
+    const text = container.textContent ?? "";
+    expect(text).toMatch(/Broker equity\s*1K/);
+    expect(text).not.toMatch(/Broker equity\s*\$/);
+  });
+
+  it("shows a gap, not a zero, for broker equity when no account is connected", () => {
+    useExchangeStore.setState({ credentials: [{ id: "c1" }] as never });
+    usePortfolioStore.setState({ groups: [] });
+    mockFunction({ data: book("EUR"), sources: ["portfolio_state"] });
+    const { container } = render(<PORTPane code="PORT" />);
+    expect(container.textContent ?? "").toMatch(/Broker equity\s*—/);
+  });
+});

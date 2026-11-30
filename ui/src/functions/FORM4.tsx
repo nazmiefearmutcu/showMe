@@ -73,6 +73,8 @@ interface FORM4Data {
   status?: string;
   data_mode?: string;
   symbol?: string;
+  /** The unit every amount is reported in, declared by the backend; null when undeclared. */
+  currency?: string | null;
   n?: number;
   rows?: FORM4Row[];
   filings?: FORM4Filing[];
@@ -572,7 +574,7 @@ export function FORM4Pane({ code, symbol }: FunctionPaneProps) {
       </section>
       {netBuckets.length > 0 && (
         <section aria-label="FORM4 monthly net insider flow">
-          <MonthlyNetFlow buckets={netBuckets} />
+          <MonthlyNetFlow buckets={netBuckets} ccy={payload?.currency ?? null} />
         </section>
       )}
       {allMetadataOnly && (
@@ -586,7 +588,7 @@ export function FORM4Pane({ code, symbol }: FunctionPaneProps) {
           <div style={noteStyle}>
             <strong>SEC Form 4 XML trades</strong>
             {" — "}
-            {planSales ? planSummary(planSales) : "no parsed trades"}
+            {planSales ? planSummary(planSales, payload?.currency ?? null) : "no parsed trades"}
           </div>
           {payload?.xml_notes && payload.xml_notes.length > 0 ? (
             <div className="u-text-mute" style={noteStyle}>
@@ -765,7 +767,7 @@ function MonthlyHistogram({
  * left). Unresolved months render an em-dash and no bar; the row title spells
  * out why (metadata-only filings have no parsed shares × price).
  */
-function MonthlyNetFlow({ buckets }: { buckets: MonthlyNetBucket[] }) {
+function MonthlyNetFlow({ buckets, ccy }: { buckets: MonthlyNetBucket[]; ccy: string | null }) {
   const shown = recentChronological(buckets);
   const maxAbs = shown.reduce(
     (m, b) => (b.net != null ? Math.max(m, Math.abs(b.net)) : m),
@@ -818,7 +820,7 @@ function MonthlyNetFlow({ buckets }: { buckets: MonthlyNetBucket[] }) {
                     ? `${b.missing} buy/sell filing(s) without parsed shares × price`
                     : "no parsed buy/sell rows"
                 }`
-              : `${b.month}: buy ${fmtMoney(b.buy)}, sell ${fmtMoney(b.sell)}, net ${fmtSignedMoney(b.net)}`;
+              : `${b.month}: buy ${fmtMoney(b.buy, ccy)}, sell ${fmtMoney(b.sell, ccy)}, net ${fmtSignedMoney(b.net, ccy)}`;
             return (
               <tr
                 key={b.month}
@@ -829,14 +831,14 @@ function MonthlyNetFlow({ buckets }: { buckets: MonthlyNetBucket[] }) {
                 <th scope="row" style={netMonthStyle}>
                   {b.month}
                 </th>
-                <td style={netMoneyStyle}>{fmtMoney(b.buy)}</td>
-                <td style={netMoneyStyle}>{fmtMoney(b.sell)}</td>
+                <td style={netMoneyStyle}>{fmtMoney(b.buy, ccy)}</td>
+                <td style={netMoneyStyle}>{fmtMoney(b.sell, ccy)}</td>
                 <td style={netCellStyle}>
                   <span
                     data-testid="form4-net-value"
                     style={{ ...netValueStyle, color: tone }}
                   >
-                    {fmtSignedMoney(b.net)}
+                    {fmtSignedMoney(b.net, ccy)}
                   </span>
                   {net != null && (
                     <span style={netBarWrapStyle} aria-hidden="true">
@@ -868,23 +870,22 @@ function MonthlyNetFlow({ buckets }: { buckets: MonthlyNetBucket[] }) {
 }
 
 /**
- * Insider-trade values are US-dollar figures: Form 4 is the SEC filing of a US issuer, and the
- * notional is shares x the per-share price the filing reports. Declared as USD, so the amount
- * follows the display currency like every other USD amount; it is never assumed for other units.
+ * Insider-trade amounts are in the currency the payload declares (`currency`, set by the backend
+ * from the Form 4 filing unit). A missing declaration is shown as a plain number, never assumed
+ * to be dollars: the amount is never converted or re-labelled.
  */
-const FORM4_CURRENCY = "USD";
 const CURRENCY_OPTS = { compact: true, fractionDigits: 1 } as const;
 
-function fmtMoney(v: number | null): string {
-  return formatDeclaredAmount(v, FORM4_CURRENCY, CURRENCY_OPTS);
+function fmtMoney(v: number | null, ccy: string | null): string {
+  return formatDeclaredAmount(v, ccy, CURRENCY_OPTS);
 }
 
-function fmtSignedMoney(v: number | null): string {
-  return formatDeclaredAmount(v, FORM4_CURRENCY, { ...CURRENCY_OPTS, signed: true });
+function fmtSignedMoney(v: number | null, ccy: string | null): string {
+  return formatDeclaredAmount(v, ccy, { ...CURRENCY_OPTS, signed: true });
 }
 
 /** One-line summary of the share of sold value executed under a Rule 10b5-1 plan. */
-export function planSummary(p: FORM4PlanSales): string {
+export function planSummary(p: FORM4PlanSales, ccy: string | null = null): string {
   const sales = p.sales_count ?? 0;
   if (sales === 0) return "no open-market sales among the parsed trades";
   if (p.plan_share_pct == null) {
@@ -896,7 +897,7 @@ export function planSummary(p: FORM4PlanSales): string {
     ].filter((r): r is string => r !== null);
     return `Rule 10b5-1 share not computed: ${reasons.join("; ") || "sale data incomplete"}`;
   }
-  return `${p.plan_share_pct.toFixed(1)}% of sold value (${fmtMoney(p.sales_value_10b5_1 ?? null)} of ${fmtMoney(p.sales_value ?? null)}) was executed under a Rule 10b5-1 plan`;
+  return `${p.plan_share_pct.toFixed(1)}% of sold value (${fmtMoney(p.sales_value_10b5_1 ?? null, ccy)} of ${fmtMoney(p.sales_value ?? null, ccy)}) was executed under a Rule 10b5-1 plan`;
 }
 
 function fmtNum(v: unknown, digits: number): string {
