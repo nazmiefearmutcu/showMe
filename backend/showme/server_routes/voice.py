@@ -16,6 +16,7 @@ from __future__ import annotations
 import importlib.util
 import os
 import re
+import time
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -156,13 +157,19 @@ async def transcribe_clip(body: bytes, content_type: str, language: str | None) 
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{uuid.uuid4().hex}{_EXTENSIONS[content_type]}"
     path.write_bytes(body)
+    started = time.perf_counter()
     try:
         result = await transcription_service.transcribe(path, language=language)
     except Exception as exc:  # noqa: BLE001 - the engine error becomes a state
         result = {"error": str(exc) or type(exc).__name__}
     finally:
         path.unlink(missing_ok=True)
-    return _normalise_result(result)
+    elapsed_ms = round((time.perf_counter() - started) * 1000)
+    normalised = _normalise_result(result)
+    # Measured per call, so the cost of local transcription is recorded, not guessed.
+    normalised["elapsed_ms"] = elapsed_ms
+    normalised["clip_bytes"] = len(body)
+    return normalised
 
 
 def register(app: FastAPI, deps: AppDeps) -> None:

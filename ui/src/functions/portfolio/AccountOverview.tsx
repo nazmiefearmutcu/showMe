@@ -29,6 +29,7 @@ import {
   DataQualityBadge,
   emptyCopy,
   fmtMoney,
+  rowCurrency,
   MetricStrip,
   numLoose,
   PaneGate,
@@ -75,7 +76,7 @@ const ACCOUNT_BASE_COLUMNS: DataGridColumn<Row>[] = [
     align: "right",
     numeric: true,
     render: (row) => (
-      <span className="portfolio-analytics-num">{fmtMoney(row.market_value)}</span>
+      <span className="portfolio-analytics-num">{fmtMoney(row.market_value, false, rowCurrency(row))}</span>
     ),
   },
   {
@@ -86,7 +87,7 @@ const ACCOUNT_BASE_COLUMNS: DataGridColumn<Row>[] = [
     numeric: true,
     render: (row) => (
       <span className={`portfolio-analytics-num ${toneClass(typeof row.unrealized_pnl === "number" ? row.unrealized_pnl : null) ?? ""}`}>
-        {fmtMoney(row.unrealized_pnl)}
+        {fmtMoney(row.unrealized_pnl, false, rowCurrency(row))}
       </span>
     ),
   },
@@ -223,7 +224,7 @@ const POSITION_COLUMNS: DataGridColumn<Row>[] = [
     align: "right",
     numeric: true,
     render: (row) => (
-      <span className="portfolio-analytics-num">{fmtMoney(row.market_value)}</span>
+      <span className="portfolio-analytics-num">{fmtMoney(row.market_value, false, rowCurrency(row))}</span>
     ),
   },
   {
@@ -234,7 +235,7 @@ const POSITION_COLUMNS: DataGridColumn<Row>[] = [
     numeric: true,
     render: (row) => (
       <span className={`portfolio-analytics-num ${toneClass(typeof row.unrealized_pnl === "number" ? row.unrealized_pnl : null) ?? ""}`}>
-        {fmtMoney(row.unrealized_pnl)}
+        {fmtMoney(row.unrealized_pnl, false, rowCurrency(row))}
       </span>
     ),
   },
@@ -274,11 +275,11 @@ export function AccountOverviewPane({ code }: FunctionPaneProps) {
     ? (summary?.unreadable_cash_currencies as unknown[]).map(String)
     : [];
   const cashText = Object.keys(cashByCcy).length
-    ? Object.entries(cashByCcy).map(([ccy, v]) => `${ccy} ${fmtMoney(v)}`).join(" · ")
+    ? Object.entries(cashByCcy).map(([ccy, v]) => `${ccy} ${fmtMoney(v, false, ccy)}`).join(" · ")
     : unreadableCash.length ? `unreadable (${unreadableCash.join(", ")})` : formatMissing;
   const equityText = Object.keys(equityByCcy).length
     ? Object.entries(equityByCcy)
-        .map(([ccy, v]) => `${ccy} ${typeof v === "number" ? fmtMoney(v) : "unknown"}`)
+        .map(([ccy, v]) => `${ccy} ${typeof v === "number" ? fmtMoney(v, false, ccy) : "unknown"}`)
         .join(" · ")
     : formatMissing;
 

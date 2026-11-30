@@ -17,6 +17,9 @@ import { displayAmount } from "./display-currency";
 /** Em-dash sentinel for missing / not-applicable values. */
 export const formatMissing = "—";
 
+/** A three-letter ISO 4217 code. Other codes (e.g. "USDT") cannot go to Intl.NumberFormat. */
+const ISO_4217 = /^[A-Z]{3}$/;
+
 const isFiniteNumber = (n: unknown): n is number =>
   typeof n === "number" && Number.isFinite(n);
 
@@ -55,10 +58,21 @@ export function formatCurrency(
   // fractionDigits is omitted we keep the legacy min-0 behaviour. Compact
   // notation is left untouched so "$1.2B" never grows unwanted min digits.
   const minDigits = fractionDigits != null && !compact ? fractionDigits : 0;
+  const notation = compact ? "compact" : "standard";
+  if (!ISO_4217.test(currency)) {
+    // Not an ISO 4217 code (for example the stablecoin "USDT"): Intl would throw, so
+    // show the number with the code written after it. The amount is never converted.
+    const body = new Intl.NumberFormat("en-US", {
+      notation,
+      maximumFractionDigits: digits,
+      minimumFractionDigits: minDigits,
+    }).format(Math.abs(n));
+    return `${n < 0 ? "-" : ""}${body} ${currency}`;
+  }
   const fmt = new Intl.NumberFormat("en-US", {
     style: "currency",
     currency,
-    notation: compact ? "compact" : "standard",
+    notation,
     maximumFractionDigits: digits,
     minimumFractionDigits: minDigits,
   });

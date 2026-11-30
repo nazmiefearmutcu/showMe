@@ -38,6 +38,7 @@ from showme.app_paths import app_home
 from showme.engine.core.base_data_source import BaseDataSource
 from showme.engine.data_sources import connector_declared as dc
 from showme.engine.data_sources import connector_declared_adapters as declared_adapters
+from showme.engine.data_sources import connector_driver_adapters as driver_adapters
 from showme.engine.data_sources import connector_state
 from showme.providers.base import ProviderAdapter, redact_secrets
 
@@ -449,6 +450,15 @@ async def _test_declared(conn: dict[str, Any], base: dict[str, Any],
                           f"install it to use {conn['name']}."}
     if adapter == "sqlite":
         return _sqlite_probe(conn["name"], base)
+    if driver_adapters.has_probe(conn["name"]):
+        # Driver-backed probe: one real call through the driver. Only success makes it ready.
+        result = await driver_adapters.run(conn["name"], _env_value)
+        if result is not None:
+            if result["status"] == "ok":
+                connector_state.record_success(conn["name"])
+            elif result["status"] != "driver_missing":
+                connector_state.record_failure(conn["name"], result.get("reason") or result["status"])
+            return {**base, **result}
     return {**base, "status": "adapter_pending",
             "reason": "The driver is installed, but this build has no adapter for this connector yet."}
 

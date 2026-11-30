@@ -150,7 +150,10 @@ export function FAPane({ code, symbol }: FunctionPaneProps) {
   const periodEnd =
     typeof payload?.period_end === "string" ? payload.period_end : undefined;
 
-  const heroRatios = useMemo(() => deriveHeroRatios(payload?.ratios), [payload?.ratios]);
+  const heroRatios = useMemo(
+    () => deriveHeroRatios(payload?.ratios, payload?.currency ?? "USD"),
+    [payload?.ratios, payload?.currency],
+  );
   const analytics = useMemo(() => readAnalytics(payload), [payload]);
   const sourceLabel = sourceText(payload?.source);
   const asOf = analytics.latest_period_end ?? periodEnd ?? null;
@@ -383,7 +386,7 @@ interface HeroRatio {
   tone: "positive" | "negative" | "neutral";
 }
 
-function deriveHeroRatios(ratios?: Record<string, unknown>): HeroRatio[] {
+function deriveHeroRatios(ratios: Record<string, unknown> | undefined, currency: string): HeroRatio[] {
   if (!ratios) return [];
   const out: HeroRatio[] = [];
   for (const spec of HERO_RATIO_KEYS) {
@@ -392,7 +395,7 @@ function deriveHeroRatios(ratios?: Record<string, unknown>): HeroRatio[] {
       .find((value) => value != null);
     if (found == null) continue;
     const raw = typeof found === "number" ? found : Number(found);
-    const value = formatHeroValue(spec.key, found);
+    const value = formatHeroValue(spec.key, found, currency);
     const tone: "positive" | "negative" | "neutral" =
       Number.isFinite(raw) && spec.key !== "pe" && spec.key !== "pb"
         ? raw > 0
@@ -426,12 +429,12 @@ function RatioRibbon({ ratios }: { ratios: HeroRatio[] }) {
   );
 }
 
-function formatHeroValue(key: string, value: unknown): string {
+function formatHeroValue(key: string, value: unknown, currency: string): string {
   if (value == null) return formatMissing;
   const n = typeof value === "number" ? value : Number(value);
   if (!Number.isFinite(n)) return String(value);
   if (key === "revenue") {
-    return formatCurrency(n, { compact: true, fractionDigits: 2 });
+    return formatCurrency(n, { compact: true, fractionDigits: 2, currency });
   }
   if (key === "gross_margin" || key === "operating_margin") {
     // payload stores as 0-1 ratio or already-percent; detect.
@@ -439,7 +442,7 @@ function formatHeroValue(key: string, value: unknown): string {
     return formatPercent(n, { fromFraction, digits: 1 });
   }
   if (key === "eps") {
-    return formatCurrency(n, { fractionDigits: 2 });
+    return formatCurrency(n, { fractionDigits: 2, currency });
   }
   if (key === "pe" || key === "pb") {
     return `${n.toFixed(2)}x`;

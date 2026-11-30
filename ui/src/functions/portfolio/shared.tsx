@@ -85,10 +85,25 @@ export function sortByField(rows: Row[], key: string): Row[] {
 
 /* ── formatting ────────────────────────────────────────────────────── */
 
-export function fmtMoney(value: unknown, compact = false): string {
+/**
+ * Money in a portfolio pane. Pass `currency` whenever the amount is held in a
+ * known currency (account, position or cash-book currency): it is then shown in
+ * that currency and never converted. Without it the amount is treated as USD and
+ * follows the display currency.
+ */
+export function fmtMoney(value: unknown, compact = false, currency?: string): string {
   const n = num(value);
   if (n == null) return formatMissing;
-  return formatCurrency(n, { compact: compact || Math.abs(n) >= 100000 });
+  const compactOn = compact || Math.abs(n) >= 100000;
+  return currency
+    ? formatCurrency(n, { compact: compactOn, currency })
+    : formatCurrency(n, { compact: compactOn });
+}
+
+/** The row's own ISO currency code when the backend sent one. Never guessed. */
+export function rowCurrency(row: Row): string | undefined {
+  const c = row.currency;
+  return typeof c === "string" && /^[A-Z]{3}$/.test(c) ? c : undefined;
 }
 
 export function fmtPct(
