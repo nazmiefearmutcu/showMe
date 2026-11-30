@@ -142,6 +142,23 @@ describe("sourceHealthLine", () => {
     expect(line.records).toBe("—");
   });
 
+  it("falls back to the newest stored fix, labelled as stored, when this read received none", () => {
+    const line = sourceHealthLine({
+      ...base,
+      sources: [{ id: "aisstream", status: "ok", last_position_utc: null, position_age_min: null }],
+      records: {
+        positions_stored: 3,
+        vessels_stored: 1,
+        shown: 1,
+        window_hours: 2,
+        newest_position_utc: "2026-11-29T10:05:00Z",
+        newest_position_age_min: 4,
+      },
+    });
+    expect(line.lastPosition).toContain("4 min ago");
+    expect(line.lastPosition).toContain("stored");
+  });
+
   it("names a missing key and never shows a position time for it", () => {
     const line = sourceHealthLine({
       ...base,

@@ -132,7 +132,9 @@ async def _snapshot(conn: Any, bbox: tuple[float, float, float, float] | None, s
     if _snapshot_cache["key"] == cache_key and time.monotonic() - _snapshot_cache["at"] < SNAPSHOT_TTL_S:
         return {**_snapshot_cache["meta"], "cached": True}
     result = await aisstream.read_snapshot(aisstream.api_key() or "", bbox, seconds=seconds)
-    written = store.write_snapshot(conn, result.positions, result.statics, now=now)
+    # The store stamp is the time the rows were written, which is after the listen, not the request start.
+    written_at = _utc_now()
+    written = store.write_snapshot(conn, result.positions, result.statics, now=written_at)
     if result.error and result.messages == 0:
         status, reason = "provider_unavailable", result.error
     elif result.error:
@@ -150,7 +152,7 @@ async def _snapshot(conn: Any, bbox: tuple[float, float, float, float] | None, s
         "statics_written": written["statics"],
         # Position and static freshness are separate: a static-only read must not look like a position feed.
         "last_position_utc": max((p["ts"] for p in result.positions if p.get("ts")), default=None),
-        "last_static_utc": store.utc_iso(now) if written["statics"] else None,
+        "last_static_utc": store.utc_iso(written_at) if written["statics"] else None,
         "credits": CREDITS_NOTE,
     }
     _snapshot_cache.update({"at": time.monotonic(), "key": cache_key, "meta": meta})
@@ -179,12 +181,16 @@ def _aisstream_source(snap: dict[str, Any], now: datetime) -> dict[str, Any]:
 def _records(conn: Any, now: datetime, shown: int) -> dict[str, Any]:
     """Exact local store record counts plus the number of vessels on screen."""
     counts = store.stats(conn)
+    newest = counts["newest_position_utc"]
     return {
         "positions_stored": counts["positions_stored"],
         "vessels_stored": counts["vessels_stored"],
         "shown": shown,
         "window_hours": store.RECENT_HOURS,
-        "newest_position_utc": counts["newest_position_utc"],
+        "newest_position_utc": newest,
+        # Age of the newest stored position, so the footer can say how old the store's latest fix is
+        # even when this read received none.
+        "newest_position_age_min": _age_min(newest, now),
         "newest_static_utc": counts["newest_static_utc"],
     }
 

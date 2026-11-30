@@ -62,6 +62,7 @@ export interface VslRecords {
   shown: number | null;
   window_hours: number | null;
   newest_position_utc?: string | null;
+  newest_position_age_min?: number | null;
   newest_static_utc?: string | null;
 }
 
@@ -281,11 +282,16 @@ export function sourceHealthLine(payload: VslPayload | undefined): VslHealthLine
   const r = payload?.records ?? null;
   const count = (n: number | null | undefined, unit: string) =>
     `${typeof n === "number" && Number.isFinite(n) ? n.toLocaleString("en-US") : "—"} ${unit}`;
+  // This read's newest fix when it received one; otherwise the newest fix the local store holds, labelled
+  // as stored so a quiet listen never reads as "no position" while vessels on screen have fixes.
+  const lastPosition = feed?.last_position_utc
+    ? `${formatAsOf(feed.last_position_utc)} (${formatAge(feed.position_age_min)})`
+    : r?.newest_position_utc
+      ? `${formatAsOf(r.newest_position_utc)} (${formatAge(r.newest_position_age_min)}) · stored`
+      : "no position yet";
   return {
     feed: feedLabel,
-    lastPosition: feed?.last_position_utc
-      ? `${formatAsOf(feed.last_position_utc)} (${formatAge(feed.position_age_min)})`
-      : "no position yet",
+    lastPosition,
     records: r
       ? `${count(r.positions_stored, "positions")} · ${count(r.vessels_stored, "vessels with static data")} stored`
       : "—",

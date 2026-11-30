@@ -101,6 +101,30 @@ describe("VSLPane selected vessel track", () => {
   });
 });
 
+describe("VSLPane track ownership", () => {
+  it("never shows a previous vessel's fixes under a newly selected vessel while its track loads", () => {
+    answers.fleet = {
+      view: "fleet",
+      as_of: "2026-11-29T10:06:00Z",
+      vessels: [FLEET_VESSEL],
+      notes: [],
+    };
+    // The track payload on hand names another vessel (the one selected before).
+    answers.track = {
+      view: "track",
+      mmsi: 111111111,
+      points: TRACK_POINTS,
+      history_starts: "2026-11-01T00:00:00Z",
+      notes: [],
+    };
+    render(<VSLPane code="VSL" />);
+    fireEvent.click(screen.getByText("MV TEST CARRIER"));
+    expect(screen.queryByRole("table", { name: "Selected vessel track" })).toBeNull();
+    expect(screen.getByText(/Loading the recorded track for this vessel/)).toBeTruthy();
+    expect(screen.getByTestId("vsl-map-stub").getAttribute("data-markers")).toBe("1");
+  });
+});
+
 describe("VSL fleet map trail and source health", () => {
   it("adds the tracked vessel's recorded fixes to the map once its track is loaded", () => {
     answers.fleet = { view: "fleet", as_of: "2026-11-29T10:06:00Z", vessels: [FLEET_VESSEL], notes: [] };

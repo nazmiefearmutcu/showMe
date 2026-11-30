@@ -169,3 +169,38 @@ def test_lookup_live_source_uses_the_same_position_and_static_fields(monkeypatch
     assert src["last_position_utc"] is not None
     assert src["position_age_min"] is not None
     assert "last_message_utc" not in src
+
+
+def test_static_stamp_is_the_store_write_time_after_the_listen(monkeypatch: pytest.MonkeyPatch):
+    """The static stamp is when rows were written, which is after the listen, not when the request began."""
+    monkeypatch.setenv(aisstream.KEY_ENV, "test-key")
+    request_start = datetime(2026, 11, 29, 10, 0, 0, tzinfo=timezone.utc)
+    written_at = request_start + timedelta(minutes=10)
+    clock = iter([request_start, written_at])
+    monkeypatch.setattr(vsl, "_utc_now", lambda: next(clock, written_at))
+
+    async def fake(key, bbox, *, seconds, max_messages=5000, connect=None):
+        return aisstream.SnapshotResult(
+            statics=[{"mmsi": 211000001, "imo": 9321483, "name": "EXAMPLE", "destination": None, "ship_type": 80}],
+            messages=1,
+        )
+
+    monkeypatch.setattr(aisstream, "read_snapshot", fake)
+    d = _run(vsl.VSLFunction().execute(view="fleet")).data
+    assert _source(d)["last_static_utc"] == "2026-11-29T10:10:00Z"
+
+
+def test_records_report_the_age_of_the_newest_stored_fix_even_when_this_read_got_none(_isolate):
+    conn = store.connect(_isolate)
+    store.write_snapshot(conn, [_pos(211000001, _iso(4), 51.9, 4.1)], [])
+    conn.close()
+    d = _run(vsl.VSLFunction().execute(view="fleet")).data
+    assert _source(d)["last_position_utc"] is None
+    assert d["records"]["newest_position_utc"] is not None
+    assert 3.5 <= d["records"]["newest_position_age_min"] <= 4.6
+
+
+def test_records_newest_fix_age_is_null_when_the_store_is_empty(_isolate):
+    d = _run(vsl.VSLFunction().execute(view="fleet")).data
+    assert d["records"]["newest_position_utc"] is None
+    assert d["records"]["newest_position_age_min"] is None
