@@ -292,15 +292,48 @@ describe("Report Builder pane", () => {
     await waitFor(() => expect(screen.getByText(/Sent to the print dialog/)).toBeTruthy());
   });
 
-  it("previews the same print layout in a frame and returns to the canvas", () => {
+  it("previews the same print layout in a frame and returns to the canvas", async () => {
     renderPane();
     addComponent("Heading");
     fireEvent.click(screen.getByRole("button", { name: "Preview" }));
-    const frame = screen.getByTitle("Print preview") as HTMLIFrameElement;
-    expect(frame.getAttribute("srcdoc")).toContain("@page");
+    await waitFor(() =>
+      expect((screen.getByTitle("Print preview") as HTMLIFrameElement).getAttribute("srcdoc")).toContain(
+        "@page",
+      ),
+    );
     expect(screen.queryByRole("button", { name: "Add Heading" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
     expect(screen.queryByTitle("Print preview")).toBeNull();
+  });
+
+  it("previews a remote image embedded as a data URL, never as a remote source", async () => {
+    const bytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+    const headers = new Map([["content-type", "image/png"]]);
+    const fetchMock = vi.fn(async () => ({
+      ok: true,
+      headers: { get: (k: string) => headers.get(k.toLowerCase()) ?? null },
+      arrayBuffer: async () => bytes.slice().buffer,
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      renderPane();
+      addComponent("Image");
+      fireEvent.change(screen.getAllByLabelText(/^src/)[0], { target: { value: "https://img.example/p.png" } });
+      fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+      await waitFor(() =>
+        expect((screen.getByTitle("Print preview") as HTMLIFrameElement).getAttribute("srcdoc")).toContain(
+          'src="data:image/png;base64,',
+        ),
+      );
+      const srcdoc = (screen.getByTitle("Print preview") as HTMLIFrameElement).getAttribute("srcdoc") ?? "";
+      expect(srcdoc).not.toMatch(/src\s*=\s*["']?https?:/i);
+      fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+      fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+      await waitFor(() => expect(screen.getByTitle("Print preview")).toBeTruthy());
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("changes the report theme from the toolbar", () => {

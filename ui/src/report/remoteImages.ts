@@ -91,3 +91,26 @@ export async function embedRemoteImages(
   }
   return out;
 }
+
+/**
+ * Returns an embedder that remembers each successful embed for as long as it lives, so a
+ * preview that rebuilds does not fetch the same picture again. A failed fetch is not
+ * remembered, so a later build retries it. The result holds only the sources that could be
+ * embedded, keyed as in the input.
+ */
+export function createEmbedCache(fetcher: typeof fetch = fetch) {
+  const done = new Map<string, string>();
+  return async (urls: string[]): Promise<Record<string, string>> => {
+    const missing = urls.filter((u) => !done.has(u));
+    if (missing.length > 0) {
+      const got = await embedRemoteImages(missing, fetcher);
+      for (const [url, dataUrl] of Object.entries(got)) done.set(url, dataUrl);
+    }
+    const out: Record<string, string> = {};
+    for (const url of urls) {
+      const dataUrl = done.get(url);
+      if (dataUrl) out[url] = dataUrl;
+    }
+    return out;
+  };
+}

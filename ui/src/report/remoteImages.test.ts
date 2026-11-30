@@ -3,6 +3,7 @@ import {
   MAX_REMOTE_IMAGE_BYTES,
   MAX_REMOTE_IMAGES,
   embedRemoteImage,
+  createEmbedCache,
   embedRemoteImages,
   isEmbeddableImageDataUrl,
   remoteImageSources,
@@ -159,5 +160,39 @@ describe("embedRemoteImages", () => {
     const out = await embedRemoteImages(urls, fetcher as unknown as typeof fetch);
     expect(fetcher).toHaveBeenCalledTimes(MAX_REMOTE_IMAGES);
     expect(Object.keys(out)).toHaveLength(MAX_REMOTE_IMAGES);
+  });
+});
+
+describe("createEmbedCache", () => {
+  it("fetches each source once and reuses the embed on later builds", async () => {
+    const fetcher = vi.fn(async () => response());
+    const embed = createEmbedCache(fetcher as unknown as typeof fetch);
+    const first = await embed(["https://img.example/a.png"]);
+    const second = await embed(["https://img.example/a.png"]);
+    expect(first["https://img.example/a.png"]).toMatch(/^data:image\/png;base64,/);
+    expect(second).toEqual(first);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not remember a failed fetch, so a later build retries it", async () => {
+    const fetcher = vi
+      .fn()
+      .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+      .mockResolvedValueOnce(response());
+    const embed = createEmbedCache(fetcher as unknown as typeof fetch);
+    expect(await embed(["https://img.example/b.png"])).toEqual({});
+    expect(Object.keys(await embed(["https://img.example/b.png"]))).toEqual([
+      "https://img.example/b.png",
+    ]);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it("returns only the sources it can embed, keyed as given", async () => {
+    const fetcher = vi.fn(async (url: string) =>
+      url.endsWith("bad.png") ? response({ type: "text/html" }) : response(),
+    );
+    const embed = createEmbedCache(fetcher as unknown as typeof fetch);
+    const out = await embed(["https://x.example/ok.png", "https://x.example/bad.png"]);
+    expect(Object.keys(out)).toEqual(["https://x.example/ok.png"]);
   });
 });

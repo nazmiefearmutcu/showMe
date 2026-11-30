@@ -81,7 +81,7 @@ import {
 } from "@/report/templates";
 import { themeFor, themeVariables, THEMES } from "@/report/themes";
 import { buildReportHtml, type BlockSnapshot, type SnapshotMap } from "@/report/exportHtml";
-import { embedRemoteImages, remoteImageSources } from "@/report/remoteImages";
+import { createEmbedCache, embedRemoteImages, remoteImageSources } from "@/report/remoteImages";
 import { captureChartCapture, countTooLarge, type ChartCapture } from "@/report/chartImages";
 import { BlockView } from "@/report/BlockView";
 import { PropsEditor } from "@/report/PropsEditor";
@@ -152,19 +152,34 @@ export function RPTPane({ code }: FunctionPaneProps) {
     savedFingerprint === null ? doc.blocks.length > 0 : fingerprint !== savedFingerprint;
   const selected = selectedId ? (findBlock(doc, selectedId) ?? null) : null;
   const theme = themeFor(doc.theme);
-  const previewHtml = useMemo(
-    () =>
-      mode === "preview"
-        ? buildReportHtml(doc, {
-            generatedAt: new Date().toISOString(),
-            snapshots,
-            chartImages: chartCapture.images,
-            chartSkipped: chartCapture.skipped,
-            print: true,
-          })
-        : "",
-    [mode, doc, snapshots, chartCapture],
-  );
+  // The preview is the file as it will be written: remote images are embedded first, so the
+  // frame makes no image request. Until they are ready the frame shows a plain status line.
+  const [embedImages] = useState(() => createEmbedCache());
+  const [previewHtml, setPreviewHtml] = useState<string | null>(null);
+  useEffect(() => {
+    if (mode !== "preview") {
+      setPreviewHtml(null);
+      return;
+    }
+    let cancelled = false;
+    setPreviewHtml(null);
+    void embedImages(remoteImageSources(doc)).then((embeddedImages) => {
+      if (cancelled) return;
+      setPreviewHtml(
+        buildReportHtml(doc, {
+          generatedAt: new Date().toISOString(),
+          snapshots,
+          chartImages: chartCapture.images,
+          chartSkipped: chartCapture.skipped,
+          embeddedImages,
+          print: true,
+        }),
+      );
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [mode, doc, snapshots, chartCapture, embedImages]);
   const bound = boundCodes(doc);
   const outline = useMemo(() => headingsOf(doc), [doc]);
 
@@ -683,13 +698,20 @@ export function RPTPane({ code }: FunctionPaneProps) {
               }}
             >
               {mode === "preview" ? (
-                <iframe
-                  className="rpt-preview"
-                  title="Print preview"
-                  srcDoc={previewHtml}
-                  // Empty sandbox: the preview runs no script and cannot reach the app origin.
-                  sandbox=""
-                />
+                previewHtml === null ? (
+                  <p className="rpt-preview-status" role="status">
+                    Preparing the preview. Remote images are fetched first so the preview matches
+                    the file.
+                  </p>
+                ) : (
+                  <iframe
+                    className="rpt-preview"
+                    title="Print preview"
+                    srcDoc={previewHtml}
+                    // Empty sandbox: the preview runs no script and cannot reach the app origin.
+                    sandbox=""
+                  />
+                )
               ) : (
                 <div className="rpt-page" aria-label="Report page">
                   <input
