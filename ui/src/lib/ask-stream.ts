@@ -70,6 +70,56 @@ export function slowRunningCalls(
   });
 }
 
+/** A finished call whose own elapsed time reached the slow threshold. Unknown time is never slow. */
+export function isSlowCompletedCall(
+  call: AskTraceCall,
+  thresholdMs: number = SLOW_CALL_THRESHOLD_MS,
+): boolean {
+  return (
+    !isRunningCall(call) &&
+    typeof call.elapsed_ms === "number" &&
+    Number.isFinite(call.elapsed_ms) &&
+    call.elapsed_ms >= thresholdMs
+  );
+}
+
+/** One slow call tracked as a background record: still running, or finished after the threshold. */
+export interface BackgroundCallRecord {
+  n: number | null;
+  code: string | null;
+  state: "running" | "completed";
+  /** Client-clock time for a running call; the call's own elapsed_ms once it has finished. */
+  elapsed_ms: number | null;
+}
+
+/**
+ * Background records for one answer's calls. Derived from each call's own timing
+ * (its start stamp or its elapsed_ms), so a reloaded trace shows the same records.
+ */
+export function backgroundCallRecords(
+  calls: AskTraceCall[],
+  nowMs: number,
+  thresholdMs: number = SLOW_CALL_THRESHOLD_MS,
+): BackgroundCallRecord[] {
+  const out: BackgroundCallRecord[] = [];
+  for (const call of calls) {
+    if (isRunningCall(call)) {
+      const elapsed = runningElapsedMs(call, nowMs);
+      if (elapsed !== null && elapsed >= thresholdMs) {
+        out.push({ n: call.n ?? null, code: call.code, state: "running", elapsed_ms: elapsed });
+      }
+    } else if (isSlowCompletedCall(call, thresholdMs)) {
+      out.push({
+        n: call.n ?? null,
+        code: call.code,
+        state: "completed",
+        elapsed_ms: call.elapsed_ms ?? null,
+      });
+    }
+  }
+  return out;
+}
+
 export interface AskStreamTrace {
   calls?: AskTraceCall[];
   plan?: Partial<AskPlan> | null;

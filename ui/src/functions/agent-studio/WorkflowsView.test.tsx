@@ -214,6 +214,11 @@ describe("running against a portfolio", () => {
     expect(screen.getByTestId("workflow-run-summary")).toHaveTextContent(
       "local portfolio book (cost basis)",
     );
+    // Weights are labelled as cost-basis approximations, in the header and the summary.
+    expect(screen.getByTestId("workflow-run-summary")).toHaveTextContent(
+      "weights are on cost basis, approximate relative to market value",
+    );
+    expect(table).toHaveTextContent("Weight (cost)");
   });
 
   it("shows the server refusal instead of a result when a placeholder has no value", async () => {
