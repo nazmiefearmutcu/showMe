@@ -733,6 +733,10 @@ export function VSLPane({ code }: FunctionPaneProps) {
                 · last AIS {formatAge(selectedVessel.age_min)}
               </span>
               <span className="u-text-mute">
+                Reported destination {selectedVessel.destination?.trim() || "—"}. AIS type 5 carries no
+                departure port, so none is shown.
+              </span>
+              <span className="u-text-mute">
                 Static data cached {formatAge(selectedVessel.static_age_min)}
               </span>
             </div>

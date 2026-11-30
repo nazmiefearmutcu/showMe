@@ -391,4 +391,28 @@ describe("VSL selected vessel static data", () => {
     fireEvent.click(screen.getByText("EXAMPLE TANKER"));
     expect(screen.getByLabelText("Selected vessel").textContent).toContain("Static data cached —");
   });
+
+  it("shows the reported AIS destination of the selected vessel, and a dash when none is reported", () => {
+    setPayload({
+      status: "ok",
+      vessels: [{ ...vessel, destination: "ROTTERDAM" }],
+      kpis: { loaded: 1, in_region: null, moving: 1, moving_known: 1, avg_speed_kn: 10 },
+      sources: [{ id: "local_store", status: "ok" }],
+    } as unknown as VslPayload);
+    render(<VSLPane code="VSL" />);
+    fireEvent.click(screen.getByText("EXAMPLE TANKER"));
+    expect(screen.getByLabelText("Selected vessel").textContent).toContain("Reported destination ROTTERDAM.");
+  });
+
+  it("does not invent a destination when AIS reports none", () => {
+    setPayload({
+      status: "ok",
+      vessels: [{ ...vessel, destination: null }],
+      kpis: { loaded: 1, in_region: null, moving: 1, moving_known: 1, avg_speed_kn: 10 },
+      sources: [{ id: "local_store", status: "ok" }],
+    } as unknown as VslPayload);
+    render(<VSLPane code="VSL" />);
+    fireEvent.click(screen.getByText("EXAMPLE TANKER"));
+    expect(screen.getByLabelText("Selected vessel").textContent).toContain("Reported destination —.");
+  });
 });

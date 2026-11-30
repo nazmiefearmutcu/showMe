@@ -170,6 +170,25 @@ HDX_COUNTRY_LIMIT = 60
 HDX_PUBLISHER_LIMIT = 12
 HDX_MAX_START = 10000  # CKAN/Solr refuses deeper offsets; the pane pages within this window.
 _HDX_LOCATION = re.compile(r"^[a-z]{3}$")
+# Curated location sets: showMe's selection, not an HDX classification. Each count is HDX's own
+# package_search answer for fq=groups:(<iso3> OR ...), so the membership is ours and the datasets are HDX's.
+HDX_CURATED_GROUPS: tuple[tuple[str, str, tuple[str, ...], str], ...] = (
+    (
+        "crisis_watchlist",
+        "Crisis watchlist",
+        ("afg", "cod", "eth", "hti", "mmr", "ssd", "sdn", "som", "syr", "ukr", "yem"),
+        "showMe's watchlist of protracted humanitarian crises. The selection is ours; the counts are HDX's.",
+    ),
+    ("sahel", "Sahel", ("bfa", "mli", "ner", "tcd"), "Sahel countries, selected by showMe."),
+    ("horn_of_africa", "Horn of Africa", ("dji", "eth", "ken", "som", "ssd"), "Horn of Africa, selected by showMe."),
+    ("middle_east", "Middle East", ("irq", "jor", "lbn", "pse", "syr", "yem"), "Middle East crisis locations, selected by showMe."),
+    ("latin_america", "Latin America and Caribbean", ("col", "gtm", "hnd", "hti", "slv", "ven"), "Latin America and Caribbean locations, selected by showMe."),
+)
+HDX_CURATED_GROUP_KEYS: tuple[str, ...] = tuple(key for key, _label, _members, _note in HDX_CURATED_GROUPS)
+
+
+def _curated_fq(members: tuple[str, ...]) -> str:
+    return "groups:(" + " OR ".join(members) + ")"
 
 
 def _count(result: Any) -> int | None:
@@ -186,12 +205,22 @@ async def _humanitarian(params: dict[str, Any]) -> tuple[dict[str, Any], list[st
     api = gd.resolve_portal("hdx", None)[0]["api"]
     country = str(params.get("country") or "").strip().lower()
     theme = str(params.get("theme") or "").strip()[:120]
+    group_key = str(params.get("group") or "").strip().lower()[:40]
     limit = parse_int(params.get("rows"), default=20, floor=1, ceiling=100)
     start = parse_int(params.get("start"), default=0, floor=0, ceiling=HDX_MAX_START)
     if country and not _HDX_LOCATION.match(country):
         msg = f"Location must be an HDX code such as syr or ukr, got '{country}'."
         return _envelope(status="input_error", reason=msg, source=HDX_LABEL, as_of=None,
                          source_key="hdx_humanitarian", view="humanitarian"), [msg], False
+    if group_key and group_key not in HDX_CURATED_GROUP_KEYS:
+        msg = f"Curated group must be one of {', '.join(HDX_CURATED_GROUP_KEYS)}, got '{group_key}'."
+        return _envelope(status="input_error", reason=msg, source=HDX_LABEL, as_of=None,
+                         source_key="hdx_humanitarian", view="humanitarian"), [msg], False
+    if group_key and country:
+        msg = "Choose a location or a curated group, not both."
+        return _envelope(status="input_error", reason=msg, source=HDX_LABEL, as_of=None,
+                         source_key="hdx_humanitarian", view="humanitarian"), [msg], False
+    group_members = next((m for k, _l, m, _n in HDX_CURATED_GROUPS if k == group_key), ())
 
     facet_params = {"q": "*:*", "rows": 0, "facet.field": json.dumps(["groups"]), "facet.limit": HDX_COUNTRY_LIMIT}
     calls: list[Any] = [
@@ -199,10 +228,14 @@ async def _humanitarian(params: dict[str, Any]) -> tuple[dict[str, Any], list[st
         gd.ckan_organizations(api, HDX_PUBLISHER_LIMIT),
     ]
     calls.extend(gd.ckan_action(api, "package_search", {"q": term, "rows": 0}) for term, _ in HDX_THEMES)
-    if country:
+    calls.extend(
+        gd.ckan_action(api, "package_search", {"q": "*:*", "rows": 0, "fq": _curated_fq(members)})
+        for _key, _label, members, _note in HDX_CURATED_GROUPS
+    )
+    if country or group_key:
         dataset_params = {
             "q": theme or "*:*",
-            "fq": f"groups:{country}",
+            "fq": f"groups:{country}" if country else _curated_fq(group_members),
             "rows": limit,
             "start": start,
             "sort": "metadata_modified desc",
@@ -213,7 +246,9 @@ async def _humanitarian(params: dict[str, Any]) -> tuple[dict[str, Any], list[st
     facets, facet_error, facet_cached = answers[0]
     orgs, org_error, org_cached = answers[1]
     theme_answers = answers[2 : 2 + len(HDX_THEMES)]
-    dataset_answer = answers[-1] if country else (None, None, False)
+    group_start = 2 + len(HDX_THEMES)
+    group_answers = answers[group_start : group_start + len(HDX_CURATED_GROUPS)]
+    dataset_answer = answers[-1] if (country or group_key) else (None, None, False)
 
     countries: list[dict[str, Any]] = []
     groups = (
@@ -239,6 +274,19 @@ async def _humanitarian(params: dict[str, Any]) -> tuple[dict[str, Any], list[st
             "gap_reason": None if _count(result) is not None else (error or "HDX did not return a count"),
         })
 
+    curated_groups: list[dict[str, Any]] = []
+    for (key, label, members, note), (result, error, _cached) in zip(
+        HDX_CURATED_GROUPS, group_answers, strict=True,
+    ):
+        curated_groups.append({
+            "key": key,
+            "label": label,
+            "members": list(members),
+            "note": note,
+            "dataset_count": _count(result),
+            "gap_reason": None if _count(result) is not None else (error or "HDX did not return a count"),
+        })
+
     publishers = [{
         "name": _text(o.get("name"), 120),
         "title": _text(o.get("title") or o.get("name"), 200),
@@ -248,7 +296,7 @@ async def _humanitarian(params: dict[str, Any]) -> tuple[dict[str, Any], list[st
     datasets: list[dict[str, Any]] = []
     dataset_count: int | None = None
     dataset_error: str | None = None
-    if country:
+    if country or group_key:
         result, dataset_error, _ = dataset_answer
         if isinstance(result, dict):
             hdx_portal = gd.resolve_portal("hdx", None)[0]
@@ -282,11 +330,13 @@ async def _humanitarian(params: dict[str, Any]) -> tuple[dict[str, Any], list[st
         source_key="hdx_humanitarian",
         view="humanitarian",
         country=country or None,
+        group=group_key or None,
         theme=theme or None,
         start=start,
         rows=limit,
         countries=countries,
         themes=themes,
+        curated_groups=curated_groups,
         organizations=publishers,
         datasets=datasets,
         dataset_count=dataset_count,
