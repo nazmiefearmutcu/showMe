@@ -61,13 +61,16 @@ describe("transcribeClip", () => {
       as_of: "x",
     });
     const blob = new Blob(["abc"], { type: "audio/webm;codecs=opus" });
-    const res = await transcribeClip(blob, "en-US");
+    const wav = new Blob(["RIFF"], { type: "audio/wav" });
+    const convert = vi.fn(async () => wav);
+    const res = await transcribeClip(blob, "en-US", convert);
     expect(res.text).toBe("hi");
+    expect(convert).toHaveBeenCalledWith(blob);
     const [path, init] = sidecarFetch.mock.calls[0] as [string, RequestInit];
     expect(path).toBe("/api/voice/transcribe?language=en-US");
     expect(init.method).toBe("POST");
-    expect((init.headers as Record<string, string>)["Content-Type"]).toBe("audio/webm");
-    expect(init.body).toBe(blob);
+    expect((init.headers as Record<string, string>)["Content-Type"]).toBe("audio/wav");
+    expect(init.body).toBe(wav);
   });
 
   it("omits the language when none is valid", async () => {
@@ -78,15 +81,26 @@ describe("transcribeClip", () => {
       error: null,
       as_of: "x",
     });
-    await transcribeClip(new Blob(["a"], { type: "audio/wav" }), "bad tag!");
+    await transcribeClip(new Blob(["a"], { type: "audio/wav" }), "bad tag!", async (b) => b);
     expect((sidecarFetch.mock.calls[0] as [string])[0]).toBe("/api/voice/transcribe");
   });
 
   it("turns a failed request into an error state, never text", async () => {
     sidecarFetch.mockRejectedValueOnce(new Error("413 too large"));
-    const res = await transcribeClip(new Blob(["a"], { type: "audio/webm" }), "");
+    const res = await transcribeClip(new Blob(["a"], { type: "audio/webm" }), "", async (b) => b);
     expect(res.state).toBe("error");
     expect(res.text).toBeNull();
     expect(res.error).toBe("413 too large");
+  });
+
+  it("never posts a clip that could not be converted to WAV", async () => {
+    const res = await transcribeClip(new Blob(["a"], { type: "audio/webm" }), "en", async () => {
+      throw new Error("this webview cannot decode audio");
+    });
+    expect(sidecarFetch).not.toHaveBeenCalled();
+    expect(res.state).toBe("error");
+    expect(res.text).toBeNull();
+    expect(res.error).toContain("could not be converted");
+    expect(res.error).toContain("this webview cannot decode audio");
   });
 });

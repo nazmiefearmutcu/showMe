@@ -37,6 +37,7 @@ import httpx
 from showme.app_paths import app_home
 from showme.engine.core.base_data_source import BaseDataSource
 from showme.engine.data_sources import connector_declared as dc
+from showme.engine.data_sources import connector_declared_adapters as declared_adapters
 from showme.engine.data_sources import connector_state
 from showme.providers.base import ProviderAdapter, redact_secrets
 
@@ -216,6 +217,39 @@ def _category_for(origin: str, module_name: str) -> str:
     return "core"
 
 
+# The ten categories the catalogue shows. Each source group (the adapter module folder,
+# or the declared spec group) maps to exactly one of them, so the filter stays short.
+# ``source_group`` on every row keeps the module folder for traceability.
+DISPLAY_CATEGORIES: tuple[str, ...] = (
+    "markets", "crypto", "macro", "news", "alternative", "reference",
+    "database", "cloud_storage", "streaming", "providers",
+)
+_GROUP_TO_DISPLAY: dict[str, str] = {
+    "equity": "markets",
+    "fx": "markets",
+    "commodity": "markets",
+    "bond": "markets",
+    "crypto": "crypto",
+    "macro": "macro",
+    "news": "news",
+    "feeds": "news",
+    "alt": "alternative",
+    "reference": "reference",
+    "database": "database",
+    "nosql": "database",
+    "cloud_storage": "cloud_storage",
+    "streaming": "streaming",
+    "providers": "providers",
+    "core": "providers",
+    "custom": "providers",
+}
+
+
+def display_category(source_group: str) -> str:
+    """The user-facing category of a source group; an unknown group reads as a provider."""
+    return _GROUP_TO_DISPLAY.get(source_group, "providers")
+
+
 def _key_state_for_provider(instance: ProviderAdapter | None) -> tuple[bool | None, str | None]:
     if instance is None:
         return None, None
@@ -268,12 +302,14 @@ def _connector_rows() -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
             name = getattr(obj, "name", None)
             if not isinstance(name, str) or not name or name == "base":
                 continue
-            category = _category_for(origin, module_name)
-            conn_id = f"{category}/{name}"
+            group = _category_for(origin, module_name)
+            conn_id = f"{group}/{name}"
             if conn_id in seen:
                 conn_id = f"{conn_id}#{obj.__name__}"
             seen.add(conn_id)
-            rows.append(_describe(obj, name, category, conn_id, module_name, is_source, REGISTRY))
+            row = _describe(obj, name, display_category(group), conn_id, module_name, is_source, REGISTRY)
+            row["source_group"] = group
+            rows.append(row)
     rows = _merge_provider_wrappers(rows)
     rows.extend(_declared_rows())
     state = _load_state()
@@ -358,7 +394,8 @@ def _declared_rows() -> list[dict[str, Any]]:
             "id": f"{category}/{name}",
             "name": name,
             "label": spec["label"],
-            "category": category,
+            "category": display_category(category),
+            "source_group": category,
             "class_name": "DeclaredConnector",
             "module": "connector_declared",
             "origin": "declared",
@@ -385,19 +422,32 @@ def _declared_rows() -> list[dict[str, Any]]:
     return rows
 
 
-def _test_declared(conn: dict[str, Any], base: dict[str, Any]) -> dict[str, Any]:
-    """Test of a declared connector: name what is missing, and call only when a real adapter exists."""
+async def _test_declared(conn: dict[str, Any], base: dict[str, Any],
+                         client: httpx.AsyncClient | None = None) -> dict[str, Any]:
+    """Test of a declared connector: name what is missing, and call only when a real adapter exists.
+
+    Built-in probes (connector_declared_adapters) need no driver package, so they run as soon
+    as their variables are set. The SQLite probe and driver-backed connectors follow.
+    """
     spec = dc.spec_for(conn["name"]) or {}
     for env in spec.get("env") or []:
         if not _env_value(env):
             return {**base, "status": "key_missing", "key_env": env,
                     "reason": f"Set {env} (environment variable or Preferences vault) to test this connector."}
+    adapter = spec.get("adapter")
+    if adapter in declared_adapters.ADAPTERS:
+        result = await declared_adapters.run(adapter, _env_value, client)
+        if result["status"] == "ok":
+            connector_state.record_success(conn["name"])
+        else:
+            connector_state.record_failure(conn["name"], result.get("reason") or result["status"])
+        return {**base, **result}
     driver = spec.get("driver")
     if driver and not _driver_installed(driver):
         return {**base, "status": "driver_missing", "driver": driver,
                 "reason": f"The {driver} driver is not installed in this build. showMe does not add packages; "
                           f"install it to use {conn['name']}."}
-    if spec.get("adapter") == "sqlite":
+    if adapter == "sqlite":
         return _sqlite_probe(conn["name"], base)
     return {**base, "status": "adapter_pending",
             "reason": "The driver is installed, but this build has no adapter for this connector yet."}
@@ -498,7 +548,8 @@ def _clone_row(clone_id: str, clone: dict[str, Any], enabled: bool) -> dict[str,
     return {
         "id": clone_id,
         "name": name,
-        "category": "custom",
+        "category": display_category("custom"),
+        "source_group": "custom",
         "class_name": "ClonedConnector",
         "module": _STATE_FILE,
         "origin": "clones",
@@ -624,7 +675,7 @@ def _clone_slug(text: str) -> str:
 def clone_connector(connector_id: str, label: str | None = None) -> dict[str, Any]:
     """Copy a probed connector's free probe (its ping and endpoints) under a new id.
 
-    The copy is a catalogue row of its own (category ``custom``) that can be switched,
+    The copy is a catalogue row of its own (source group ``custom``) that can be switched,
     tested and run. Its probe is the same free URLs, so a clone never adds a key.
     """
     conn = connector_by_id(connector_id)
@@ -711,7 +762,7 @@ async def test_connector(connector_id: str, *, client: httpx.AsyncClient | None 
     if not conn.get("enabled", True):
         return {**base, "status": "disabled", "reason": "This connector is switched off. Switch it on to test it."}
     if conn.get("origin") == "declared":
-        return _test_declared(conn, base)
+        return await _test_declared(conn, base, client)
     if probe is None:
         return {**base, "status": "no_probe", "reason": "No free probe is defined for this connector yet."}
     endpoint = (probe.get("endpoints") or [None])[0]

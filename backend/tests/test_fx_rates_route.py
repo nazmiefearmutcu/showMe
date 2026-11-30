@@ -162,3 +162,19 @@ def test_nan_and_non_positive_rates_are_missing(monkeypatch):
 
     monkeypatch.setattr(fx, "_adapter", FakeAdapter())
     assert asyncio.run(fx._fetch_euro_rate("USD")) is None
+
+
+def test_eur_base_does_not_claim_today_as_the_fixing_date(client, monkeypatch):
+    # EUR is 1 by definition. Its as-of date must be the ECB fixing of the other rates,
+    # never the day the request was made, or an outdated table would look fresh.
+    monkeypatch.setattr(fx, "_fetch_euro_rate", _fake({"USD": 1.0842}))
+    body = client.get("/api/fx/rates?currencies=EUR,USD").json()
+    assert body["as_of"] == "2026-11-27"
+    assert body["rates"]["EUR"] == {"rate": 1.0, "as_of": "2026-11-27"}
+
+
+def test_eur_only_table_has_no_fixing_date(client, monkeypatch):
+    monkeypatch.setattr(fx, "_fetch_euro_rate", _fake({}))
+    body = client.get("/api/fx/rates?currencies=EUR").json()
+    assert body["as_of"] is None
+    assert body["rates"]["EUR"]["as_of"] is None

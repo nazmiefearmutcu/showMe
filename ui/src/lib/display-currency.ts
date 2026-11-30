@@ -88,6 +88,16 @@ export function useDisplayCurrencyRevision(): number {
   );
 }
 
+/**
+ * The display currency as a value, for memo dependencies. A memo that builds
+ * money strings must list this in its deps, or it keeps the old currency until
+ * its data changes. Re-renders the caller when the currency changes.
+ */
+export function useDisplayCurrency(): string {
+  useDisplayCurrencyRevision();
+  return readDisplayCurrency();
+}
+
 export function getFxStatus(): FxStatus {
   return status;
 }

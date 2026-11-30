@@ -46,6 +46,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { copyTextToClipboard, scalarToText } from "./clipboard";
 import { SendToSheetButton } from "@/sheet/SendToSheetButton";
 import { gridSheetTable, type DataGridSheetSource } from "./grid-sheet";
+import { useDisplayCurrencyRevision } from "@/lib/display-currency";
 
 export type DataGridSortDir = "ascending" | "descending" | "none";
 
@@ -1165,6 +1166,9 @@ function DataGridRowImpl<T>({
   onCellFocus,
   onCellKeyDown,
 }: DataGridRowProps<T>) {
+  // Rows are memoised, so a display-currency change would not reach cells whose
+  // formatter reads the store. Subscribing here re-renders each row on that change.
+  useDisplayCurrencyRevision();
   // Row click / Enter affordance. When roving cell navigation is enabled the
   // cells own the tab stops (and Enter is handled at cell level), but pointer
   // clicks still activate the row.

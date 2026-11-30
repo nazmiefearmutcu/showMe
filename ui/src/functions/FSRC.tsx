@@ -12,6 +12,7 @@
  * guidance and a one-click filter reset.
  */
 import { useMemo, type CSSProperties } from "react";
+import { useDisplayCurrency } from "@/lib/display-currency";
 import {
   DataGrid,
   type DataGridColumn,
@@ -238,8 +239,14 @@ export function FSRCPane({ code }: FunctionPaneProps) {
     downloadGridCsv(gridCsvFilename("fsrc-funds"), csv);
   };
 
+  // Amounts in these columns follow the display currency; the memo lists it so a
+  // currency change rebuilds the column formatters too.
+  const displayCurrency = useDisplayCurrency();
   const COLS: DataGridColumn<FSRCRow>[] = useMemo(
-    () => [
+    () => {
+      // formatCurrency below reads the display currency; the dependency keeps the columns in step.
+      void displayCurrency;
+      return [
       {
         key: "symbol",
         header: "Symbol",
@@ -394,8 +401,9 @@ export function FSRCPane({ code }: FunctionPaneProps) {
             <span className="u-text-mute">—</span>
           ),
       },
-    ],
-    [],
+      ];
+    },
+    [displayCurrency],
   );
 
   const chips =

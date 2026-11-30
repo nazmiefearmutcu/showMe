@@ -137,6 +137,14 @@ class WhisperAnalyzer:
             # let it bubble up so the handler surfaces the real error rather
             # than silently mis-transcribing.
             kwargs["generate_kwargs"] = {"language": language}
+        # A WAV file is read here with the standard library and handed to the
+        # pipeline as samples. A path would make transformers call ffmpeg, which
+        # is not part of every install; the browser records WebM and converts to
+        # WAV before upload, so the clip never needs ffmpeg.
+        if isinstance(audio, Path) and audio.suffix.lower() == ".wav":
+            audio = read_pcm_wav(audio)
+        elif isinstance(audio, str) and audio.lower().endswith(".wav"):
+            audio = read_pcm_wav(Path(audio))
         # Normalise Path → str for the pipeline (it accepts str / bytes /
         # ndarray; Path is rejected on older transformers).
         if isinstance(audio, Path):
@@ -168,6 +176,47 @@ class WhisperAnalyzer:
             chunked output) and ``model`` is the pinned ``"whisper-large-v3"``.
         """
         return await asyncio.to_thread(self._transcribe_sync, audio, language)
+
+
+WHISPER_SAMPLE_RATE = 16_000
+
+
+def read_pcm_wav(path: Path, target_rate: int = WHISPER_SAMPLE_RATE) -> dict[str, Any]:
+    """Read a PCM WAV file into the pipeline's ``{"raw", "sampling_rate"}`` input.
+
+    Mono float32 samples in [-1, 1], resampled to ``target_rate`` by linear
+    interpolation. Stereo is averaged to mono. Formats the ``wave`` module cannot
+    read (for example float WAV) raise ``ValueError`` so the caller reports an
+    error instead of guessing.
+    """
+    import wave  # noqa: PLC0415 - stdlib, only needed for WAV input
+
+    import numpy as np  # noqa: PLC0415 - shipped with the transformers stack
+
+    with wave.open(str(path), "rb") as wav:
+        channels = wav.getnchannels()
+        width = wav.getsampwidth()
+        rate = wav.getframerate()
+        frames = wav.readframes(wav.getnframes())
+    if width == 2:
+        data = np.frombuffer(frames, dtype="<i2").astype(np.float32) / 32768.0
+    elif width == 1:
+        data = (np.frombuffer(frames, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
+    elif width == 4:
+        data = np.frombuffer(frames, dtype="<i4").astype(np.float32) / 2147483648.0
+    else:
+        raise ValueError(f"unsupported WAV sample width: {width} bytes")
+    if channels > 1:
+        usable = (data.size // channels) * channels
+        data = data[:usable].reshape(-1, channels).mean(axis=1, dtype=np.float32)
+    if rate <= 0:
+        raise ValueError("WAV file has no sample rate")
+    if data.size and rate != target_rate:
+        out_len = max(1, int(round(data.size * target_rate / rate)))
+        x_old = np.linspace(0.0, 1.0, num=data.size)
+        x_new = np.linspace(0.0, 1.0, num=out_len)
+        data = np.interp(x_new, x_old, data).astype(np.float32)
+    return {"raw": data, "sampling_rate": target_rate}
 
 
 def _shape_payload(raw: Any, *, language: str | None) -> dict[str, Any]:
@@ -204,4 +253,4 @@ def _shape_payload(raw: Any, *, language: str | None) -> dict[str, Any]:
     }
 
 
-__all__ = ["WhisperAnalyzer", "WHISPER_MODEL"]
+__all__ = ["WhisperAnalyzer", "WHISPER_MODEL", "read_pcm_wav"]

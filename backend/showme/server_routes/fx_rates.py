@@ -106,7 +106,12 @@ async def build_rates(currencies: list[str]) -> dict[str, Any]:
             continue
         rates[code] = {"rate": got[0], "as_of": got[1]}
 
-    as_of_values = [r["as_of"] for r in rates.values()]
+    # EUR is the base, not a fixing: its "as of" is the fixing of the other rates, never
+    # today's date. Otherwise an outdated table would look fresh to the client.
+    as_of_values = [r["as_of"] for code, r in rates.items() if code != "EUR"]
+    fixing_date = max(as_of_values) if as_of_values else None
+    if "EUR" in rates:
+        rates["EUR"]["as_of"] = fixing_date
     if rates:
         state = "ok" if not missing else "partial"
         error = None
@@ -118,7 +123,7 @@ async def build_rates(currencies: list[str]) -> dict[str, Any]:
         "base": "EUR",
         "state": state,
         "error": error,
-        "as_of": max(as_of_values) if as_of_values else None,
+        "as_of": fixing_date,
         "fetched_at": datetime.now(UTC).isoformat(),
         "rates": rates,
         "missing": missing,
