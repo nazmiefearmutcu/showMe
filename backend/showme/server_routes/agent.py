@@ -40,6 +40,21 @@ def _as_float(value: Any, default: float, *, low: float, high: float) -> float:
     return max(low, min(high, out))
 
 
+_FALSE_STRINGS = frozenset({"false", "0", "no", "off", ""})
+
+
+def _live_requested(body: dict[str, Any]) -> bool:
+    """Live is the default. Only an explicit false (``execute_functions`` or ``live_functions``) asks for the dry run."""
+    for key in ("execute_functions", "live_functions"):
+        flag = body.get(key)
+        if flag is None:
+            continue
+        if isinstance(flag, str):
+            return flag.strip().lower() not in _FALSE_STRINGS
+        return bool(flag)
+    return True
+
+
 def register(app: FastAPI, deps: AppDeps) -> None:
     from showme.server import _run_best_symbol_agent_blocking
 
@@ -59,10 +74,11 @@ def register(app: FastAPI, deps: AppDeps) -> None:
         # computed from the function rows, so the runtime always returns them here;
         # the rows themselves go back to the caller only when it asked for them.
         wants_functions = bool(body.get("include_functions"))
-        run_body = {**body, "include_functions": True}
-        # Live runs (the Symbol Agent's default) call the real functions and label each evidence row with
-        # its data mode and time; the dry run keeps the transparent synthetic probe.
-        live = bool(body.get("execute_functions") or body.get("live_functions"))
+        # Live runs (the default) call the real functions and label each evidence row with its data mode and
+        # time; an explicit ``execute_functions: false`` keeps the transparent synthetic dry run. The flag is
+        # normalised here and passed on, so the runtime never reads a different reading of it.
+        live = _live_requested(body)
+        run_body = {**body, "include_functions": True, "execute_functions": live, "live_functions": live}
         runner = run_live_best_symbol_blocking if live else _run_best_symbol_agent_blocking
         try:
             report = await asyncio.wait_for(

@@ -344,7 +344,7 @@ def _ranked_report(req):
 
 def test_route_adds_mode_counts_to_each_ranked_row_and_drops_functions_by_default(monkeypatch):
     client, seen = _agent_client(monkeypatch, _ranked_report)
-    resp = client.post("/api/agent/best-symbol", json={"candidates": ["AAPL"]})
+    resp = client.post("/api/agent/best-symbol", json={"candidates": ["AAPL"], "execute_functions": False})
     assert resp.status_code == 200, resp.text
     # The runtime is always asked for the function rows so the counts can be computed.
     assert seen[0]["include_functions"] is True
@@ -361,7 +361,7 @@ def test_route_adds_mode_counts_to_each_ranked_row_and_drops_functions_by_defaul
 
 def test_route_keeps_function_rows_when_the_caller_asks_for_them(monkeypatch):
     client, _ = _agent_client(monkeypatch, _ranked_report)
-    resp = client.post("/api/agent/best-symbol", json={"candidates": ["AAPL"], "include_functions": True})
+    resp = client.post("/api/agent/best-symbol", json={"candidates": ["AAPL"], "include_functions": True, "execute_functions": False})
     row = resp.json()["ranked"][0]
     assert len(row["functions"]) == 3
     assert row["modes"]["failed"] == 1
@@ -369,6 +369,6 @@ def test_route_keeps_function_rows_when_the_caller_asks_for_them(monkeypatch):
 
 def test_route_passes_an_empty_report_through(monkeypatch):
     client, _ = _agent_client(monkeypatch, lambda req: {"best": None, "ranked": []})
-    resp = client.post("/api/agent/best-symbol", json={})
+    resp = client.post("/api/agent/best-symbol", json={"execute_functions": False})
     assert resp.status_code == 200
     assert resp.json() == {"best": None, "ranked": []}
