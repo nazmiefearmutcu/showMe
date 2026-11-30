@@ -93,10 +93,22 @@ interface TechSummary {
   samples?: number;
 }
 
+/** One reading from the backend indicator_rows: latest value, window, formula, source. */
+interface TechIndicatorRow {
+  indicator?: string;
+  value?: number | null;
+  period?: number | string;
+  formula?: string;
+  provenance?: string;
+  signal?: string | null;
+  reason?: string | null;
+}
+
 interface TechData {
   status?: string;
   reason?: string;
   model?: string;
+  indicator_rows?: TechIndicatorRow[];
   ohlcv?: TechBar[];
   bars?: TechBar[];
   rows?: TechBar[];
@@ -363,6 +375,12 @@ export function TECHPane({ code, symbol }: FunctionPaneProps) {
         </Pill>
       ) : null}
       {payload?.technical_rating ? <TechRatingPanel rating={payload.technical_rating} /> : null}
+      {payload?.indicator_rows && payload.indicator_rows.length > 0 ? (
+        <TechReadingsPanel
+          rows={payload.indicator_rows}
+          asOf={payload.bars?.[payload.bars.length - 1]?.date ?? null}
+        />
+      ) : null}
       {visibleCards.length === 0 ? (
         <Empty
           title="All indicator families hidden"
@@ -523,6 +541,71 @@ function TechRatingPanel({ rating }: { rating: TechRating }) {
         keyboardNavigable
       />
     </section>
+  );
+}
+
+/**
+ * Full readings table: the latest value of every family with its window, formula
+ * and source. Collapsed by default so the pane stays calm; a gap shows the reason
+ * the engine gave rather than a zero.
+ */
+function TechReadingsPanel({ rows, asOf }: { rows: TechIndicatorRow[]; asOf: string | null }) {
+  const cols: DataGridColumn<TechIndicatorRow>[] = useMemo(
+    () => [
+      {
+        key: "indicator",
+        header: "Indicator",
+        width: 150,
+        render: (r) => <span style={ratingStrongStyle}>{r.indicator ?? "—"}</span>,
+      },
+      {
+        key: "value",
+        header: "Latest",
+        width: 110,
+        align: "right",
+        render: (r) =>
+          r.value == null ? (
+            <span className="u-text-mute" title={r.reason ?? "no value"}>
+              gap
+            </span>
+          ) : (
+            <span style={readingsNumStyle}>{fmtNum(r.value)}</span>
+          ),
+      },
+      {
+        key: "period",
+        header: "Window",
+        width: 90,
+        align: "right",
+        render: (r) => <span style={readingsNumStyle}>{r.period ?? "—"}</span>,
+      },
+      {
+        key: "formula",
+        header: "Formula",
+        render: (r) => <span className="u-text-mute">{r.formula ?? "—"}</span>,
+      },
+      {
+        key: "provenance",
+        header: "Source",
+        render: (r) => <span className="u-text-mute">{r.provenance ?? "TECH built-in"}</span>,
+      },
+    ],
+    [],
+  );
+  return (
+    <details style={readingsWrapStyle} aria-label="Indicator readings">
+      <summary style={readingsSummaryStyle}>
+        Indicator readings · {rows.length} · as of {asOf ?? "—"}
+      </summary>
+      <DataGrid
+        columns={cols}
+        rows={rows}
+        rowKey={(r, i) => `${r.indicator ?? "i"}-${i}`}
+        density="compact"
+        ariaLabel="Indicator readings with window and formula"
+        keyboardNavigable
+      />
+    </details>
   );
 }
 
@@ -1024,6 +1107,21 @@ const studyTitleStyle: CSSProperties = {
 const ratingWrapStyle: CSSProperties = {
   display: "grid",
   gap: 8,
+};
+
+const readingsWrapStyle: CSSProperties = {
+  display: "grid",
+  gap: 8,
+};
+
+const readingsSummaryStyle: CSSProperties = {
+  cursor: "pointer",
+  color: "var(--text-mute)",
+  fontSize: 12,
+};
+
+const readingsNumStyle: CSSProperties = {
+  fontVariantNumeric: "tabular-nums",
 };
 
 const ratingMeterStyle: CSSProperties = {

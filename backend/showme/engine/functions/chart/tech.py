@@ -489,14 +489,22 @@ class TECHFunction(BaseFunction):
             "donchian_lower": "Donchian channel lower band (lowest low).",
             "donchian_mid": "Donchian channel midline.",
             "cmf": "Chaikin Money Flow, -1 to 1 (volume-weighted close location).",
+            "supertrend": "Supertrend line (ATR band that follows the trend; gap before ATR warms up).",
+            "supertrend_trend": "Supertrend direction per bar: 1 = UP, -1 = DOWN.",
+            "keltner_mid": "Keltner channel midline (EMA of close).",
+            "keltner_upper": "Keltner channel upper band (midline + multiplier x ATR).",
+            "keltner_lower": "Keltner channel lower band (midline - multiplier x ATR).",
+            "mfi": "Money Flow Index, 0-100 (volume-weighted RSI variant).",
+            "roc": "Rate of change in percent over the window.",
         })
         results["methodology"] += (
             " Breadth families: WMA is linearly weighted; DEMA and TEMA are built from"
             " EMAs; Aroon measures bars since the window's extreme; Donchian is the"
             " rolling high/low channel; CMF weights the close location by volume."
-            " Supertrend, Keltner, MFI, CCI, Williams %R and ROC report the latest bar"
-            " from the engine indicator modules, with their formula and window in"
-            " indicator_rows; they are not drawn as a series."
+            " Supertrend, Keltner, MFI and ROC are per bar from the engine indicator"
+            " modules (the same functions their signal verdicts use). CCI and Williams %R"
+            " report the latest bar from the engine modules, with their formula and"
+            " window in indicator_rows; they are not drawn as a series."
         )
         return FunctionResult(
             code=self.code, instrument=instrument,

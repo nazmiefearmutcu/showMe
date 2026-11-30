@@ -1,5 +1,6 @@
 """TECH breadth families: WMA, DEMA, TEMA, Aroon, Donchian, CMF and the six
-engine-backed families (Supertrend, Keltner, MFI, CCI, Williams %R, ROC).
+per-bar families (Supertrend, Keltner, MFI, ROC) and the latest-bar engine readings
+(CCI, Williams %R).
 
 Network-free: the yfinance adapter is a fake that returns a fixed frame.
 """
@@ -109,17 +110,58 @@ def test_series_families_are_drawn_per_bar_and_listed_with_provenance():
     assert data["indicator_params"]["wma_period"] == 20
 
 
-def test_engine_family_reports_the_latest_bar_with_formula_and_window():
+def test_roc_is_a_per_bar_series_with_formula_window_and_provenance():
     df = _ohlcv(220)
     data = _tech(df, studies=["ROC"])
     row = _row(data, "ROC")
     expected = 100.0 * (df["close"].iloc[-1] - df["close"].iloc[-1 - 12]) / df["close"].iloc[-1 - 12]
     assert row["period"] == 12
     assert math.isclose(row["value"], expected, rel_tol=1e-3, abs_tol=1e-3)
-    assert row["provenance"] == "showme.engine.indicators.roc (latest bar)"
-    assert row["signal"] in {"STRONG_BUY", "BUY", "NEUTRAL", "SELL", "STRONG_SELL"}
-    # Engine families are readings, not drawn series.
-    assert "roc" not in data["indicators"]
+    assert row["provenance"] == "showme.engine.indicators.roc (per bar)"
+    assert "100 * (close - close[n])" in row["formula"] or "close[n]" in row["formula"]
+    # The series is drawn: one point per bar with a finite ROC value.
+    assert len(data["indicators"]["roc"]) > 0
+    assert "roc" in data["rows"][-1]
+
+
+def test_supertrend_keltner_mfi_series_match_the_engine_verdict_on_the_last_bar():
+    from showme.engine.indicators.keltner import KeltnerIndicator
+    from showme.engine.indicators.mfi import MFIIndicator
+    from showme.engine.indicators.supertrend import SupertrendIndicator
+
+    df = _ohlcv(220)
+    data = _tech(df, studies=["Supertrend", "Keltner", "MFI"])
+    st_raw = SupertrendIndicator({}).calculate(df).raw_values
+    # TECH uses one window for the EMA, the ATR and the Bollinger reference.
+    kc_cfg = {"ema_period": 20, "atr_period": 20, "bb_period": 20}
+    kc_raw = KeltnerIndicator({"indicator_thresholds": {"keltner": kc_cfg}}).calculate(df).raw_values
+    mfi_raw = MFIIndicator({}).calculate(df).raw_values
+    assert math.isclose(data["summary"]["supertrend"], st_raw["supertrend"], rel_tol=1e-6)
+    assert math.isclose(data["summary"]["keltner_mid"], kc_raw["mid"], rel_tol=1e-6)
+    assert math.isclose(data["summary"]["keltner_upper"], kc_raw["upper"], rel_tol=1e-6)
+    assert math.isclose(data["summary"]["keltner_lower"], kc_raw["lower"], rel_tol=1e-6)
+    # The engine rounds its raw MFI to two decimals.
+    assert math.isclose(data["summary"]["mfi"], mfi_raw["mfi"], abs_tol=0.01)
+    assert data["summary"]["supertrend_trend"] in (1.0, -1.0)
+    assert _row(data, "Supertrend")["provenance"] == "showme.engine.indicators.supertrend (per bar)"
+    assert _row(data, "Keltner")["provenance"] == "showme.engine.indicators.keltner (per bar)"
+    assert _row(data, "MFI")["provenance"] == "showme.engine.indicators.mfi (per bar)"
+    assert "supertrend" in data["indicators"] and len(data["indicators"]["supertrend"]) > 0
+    assert "keltner_upper" in data["indicators"]
+
+
+def test_supertrend_before_atr_warm_up_is_a_gap_not_the_placeholder_close():
+    df = _ohlcv(60)
+    data = _tech(df, studies=["Supertrend"], supertrend_period=10)
+    first_rows = data["rows"][:5]
+    assert all(r.get("supertrend") is None for r in first_rows)
+
+
+def test_mfi_without_volume_is_not_drawn():
+    df = _ohlcv(220).drop(columns=["volume"])
+    data = _tech(df, studies=["MFI"])
+    assert "mfi" not in data["summary"] or data["summary"]["mfi"] is None
+    assert "mfi" not in data["indicators"]
 
 
 def test_each_engine_family_is_callable_through_tech():

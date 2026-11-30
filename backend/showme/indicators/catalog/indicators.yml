@@ -470,3 +470,128 @@
       - "Exit: J crosses below 100 from above"
   references:
     - "Chinese technical analysis literature."
+
+- id: supertrend
+  display_name: Supertrend
+  family: trend
+  short_description: "ATR bantlarına dayalı trend takipçisi; trend yönü değişince sinyal verir."
+  long_description: |
+    Wilder ATR ile hl2 etrafında üst ve alt bantlar kurar. Kapanış bandın dışına
+    geçtikçe trend yönü değişir ve Supertrend çizgisi karşı banda atlar. Yatay
+    piyasada gürültüyü azaltır, güçlü trendde geç giriş yapar.
+  formula: "basic = hl2 ± m*ATR(n); bantlar yalnız sıkılaşır; trend kapanış bandı kırınca döner"
+  parameters:
+    - name: period
+      type: int
+      default: 10
+      min: 2
+      max: 100
+      effect: "Düşürmek ATR'yi hızlandırır, daha çok flip üretir."
+    - name: multiplier
+      type: float
+      default: 3.0
+      min: 0.5
+      max: 10
+      effect: "Yükseltmek bantları genişletir, daha az ama geç sinyal verir."
+  confidence: 6
+  confidence_rationale: "Trend piyasasında iyi çalışır; yatay piyasada sık flip üretir."
+  suggested_strategy:
+    name: "Supertrend flip"
+    summary: "Trend yukarı döndüğünde long, aşağı döndüğünde kapat."
+    rules:
+      - "Entry: trend flips UP"
+      - "Exit: trend flips DOWN"
+  references:
+    - "Seban, O. Supertrend indicator (TradingView, public description)."
+
+- id: keltner
+  display_name: Keltner Channel
+  family: volatility
+  short_description: "EMA orta çizgi etrafında ATR kanalı; Bollinger sıkışması için referans."
+  long_description: |
+    Orta çizgi kapanışın EMA'sı, kanal genişliği ATR'nin katıdır. Bollinger bantları
+    Keltner'in içine girdiğinde (TTM squeeze) çıkış yönlü hareket beklenir.
+  formula: "mid = EMA(close, n); upper/lower = mid ± m*ATR(k)"
+  parameters:
+    - name: period
+      type: int
+      default: 20
+      min: 2
+      max: 200
+      effect: "EMA penceresi; büyütmek orta çizgiyi yavaşlatır."
+    - name: atr_period
+      type: int
+      default: 10
+      min: 2
+      max: 100
+      effect: "ATR penceresi; kanal genişliğini belirler."
+    - name: multiplier
+      type: float
+      default: 2.0
+      min: 0.5
+      max: 5
+      effect: "Kanal genişliği çarpanı."
+  confidence: 6
+  confidence_rationale: "Volatilite kırılımlarında faydalı; yön teyidi gerektirir."
+  suggested_strategy:
+    name: "Keltner breakout"
+    summary: "Kapanış üst kanalın üstüne çıkıp EMA eğimi pozitifse long."
+    rules:
+      - "Entry: close > upper AND mid slope > 0"
+      - "Exit: close < mid"
+  references:
+    - "Keltner, C. W. (1960). How to Make Money in Commodities."
+
+- id: mfi
+  display_name: MFI (Money Flow Index)
+  family: volume
+  short_description: "Hacim ağırlıklı RSI benzeri aşırı alım/satım göstergesi."
+  long_description: |
+    Tipik fiyat ile hacmin çarpımından pozitif ve negatif para akışını ayırır.
+    Pozitif/negatif akış oranı 0-100 ölçeğine dönüştürülür. 80 üstü aşırı alım,
+    20 altı aşırı satım bölgesi olarak yorumlanır.
+  formula: "MFI = 100 - 100 / (1 + ΣPMF(n) / ΣNMF(n))"
+  parameters:
+    - name: period
+      type: int
+      default: 14
+      min: 2
+      max: 100
+      effect: "Düşürmek sinyali hızlandırır; yükseltmek yumuşatır."
+  confidence: 6
+  confidence_rationale: "Hacim verisine bağlı; hacimsiz veya düşük hacimli piyasada güvenilirliği düşer."
+  suggested_strategy:
+    name: "MFI extreme revert"
+    summary: "MFI 20 altına inince long, 80 üstüne çıkınca kapat."
+    rules:
+      - "Entry: MFI < 20"
+      - "Exit: MFI > 80"
+  references:
+    - "Quong, G. & Soudack, A. (1989). Money Flow Index."
+
+- id: roc
+  display_name: ROC (Rate of Change)
+  family: momentum
+  short_description: "n bar önceki kapanışa göre yüzde değişim; momentum ölçer."
+  long_description: |
+    Kapanışın n bar önceki kapanışa göre yüzde değişimi. Pozitif değerler yukarı
+    momentumu, negatif değerler aşağı momentumu gösterir. Sıfır önceki kapanışta
+    değer üretilmez (boşluk).
+  formula: "ROC = 100 * (close - close[n]) / close[n]"
+  parameters:
+    - name: period
+      type: int
+      default: 12
+      min: 1
+      max: 200
+      effect: "Kısa pencere hızlı ama gürültülü; uzun pencere yavaş."
+  confidence: 5
+  confidence_rationale: "Basit ve şeffaf; tek başına giriş sinyali için zayıf."
+  suggested_strategy:
+    name: "ROC zero cross"
+    summary: "ROC sıfırın üstüne çıkınca long, altına inince kapat."
+    rules:
+      - "Entry: ROC crosses above 0"
+      - "Exit: ROC crosses below 0"
+  references:
+    - "Murphy, J. J. (1999). Technical Analysis of the Financial Markets."

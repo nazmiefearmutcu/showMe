@@ -15,11 +15,17 @@ import logging
 import os
 from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
-from .base import BaseBroker
+from .angel_one import AngelOneBroker
+from .base import BaseBroker, BrokerBlocked
 from .catalog.loader import Catalog, load_catalog
+from .dhan import DhanBroker
+from .fyers import FyersBroker
+from .ibkr import IBKRBroker
 from .paper import PaperBroker
+from .shoonya import ShoonyaBroker
+from .upstox import UpstoxBroker
 
 if TYPE_CHECKING:  # pragma: no cover
     from .credential_store import CredentialRecord, CredentialStore
@@ -55,6 +61,28 @@ def unregister_invalidation_hook(hook: Callable[[str], None]) -> None:
 
 _CATALOG: Catalog = Catalog()  # patched at startup; tests override
 _ccxt_module = None  # injectable for tests
+
+# Native (httpx) adapters keyed by the catalog ``adapter:`` value. Each one is
+# registered only when a credential record exists for its exchange.
+NATIVE_ADAPTERS: dict[str, type[BaseBroker]] = {
+    "ibkr": IBKRBroker,
+    "upstox": UpstoxBroker,
+    "angel_one": AngelOneBroker,
+    "dhan": DhanBroker,
+    "fyers": FyersBroker,
+    "shoonya": ShoonyaBroker,
+}
+
+# Catalog adapters that exist in the product but cannot be built here, with the
+# reason shown to the user. They are never registered as brokers.
+BLOCKED_ADAPTERS: dict[str, str] = {
+    "kite": (
+        "Kite Connect (Zerodha) needs a paid developer subscription. "
+        "The adapter is blocked until that access is available."
+    ),
+}
+
+_native_transport: Any = None  # httpx transport override; tests inject httpx.MockTransport
 
 
 def _default_catalog_path() -> Path:
@@ -180,6 +208,17 @@ def register_credential(record: "CredentialRecord", secrets: dict[str, str]) -> 
                 secret=_secrets.get("api_secret") or None,
                 permissions=_perms,
             )
+    elif entry.adapter in NATIVE_ADAPTERS:
+        native_cls = NATIVE_ADAPTERS[entry.adapter]
+
+        def _factory(
+            _cls: type[BaseBroker] = native_cls,
+            _secrets: dict[str, str] = dict(secrets),
+            _perms: tuple[str, ...] = perms,
+        ) -> BaseBroker:
+            return _cls(secrets=_secrets, permissions=_perms, transport=_native_transport)
+    elif entry.adapter in BLOCKED_ADAPTERS:
+        raise BrokerBlocked(f"{entry.id}: {BLOCKED_ADAPTERS[entry.adapter]}")
     else:
         raise KeyError(f"unsupported adapter '{entry.adapter}' in catalog entry {record.exchange_id}")
 
@@ -215,6 +254,67 @@ def replay_stored_credentials(store: "CredentialStore") -> int:
         except Exception as exc:  # noqa: BLE001
             LOG.warning("skip credential %s on replay: %s", rec.id, exc)
     return count
+
+
+def adapter_states() -> list[dict[str, Any]]:
+    """Status of every hand-curated traditional adapter in the catalog.
+
+    ``state`` is ``configured`` (a credential record exists; not probed yet),
+    ``not_configured`` (no credential saved) or ``blocked`` (the adapter exists
+    but cannot be built with the access available). Reads no network.
+    """
+    _ensure_catalog()
+    configured = {name.split(":", 1)[0] for name in _DYNAMIC.values()}
+    out: list[dict[str, Any]] = []
+    for entry in _CATALOG.entries:
+        if entry.adapter in BLOCKED_ADAPTERS:
+            state, detail = "blocked", BLOCKED_ADAPTERS[entry.adapter]
+        elif entry.adapter in NATIVE_ADAPTERS:
+            if entry.id in configured:
+                state, detail = "configured", "credential saved; live status not probed yet"
+            else:
+                state, detail = "not_configured", "no credential saved for this exchange"
+        else:
+            continue
+        out.append({
+            "exchange_id": entry.id,
+            "display_name": entry.display_name,
+            "adapter": entry.adapter,
+            "state": state,
+            "detail": detail,
+        })
+    return out
+
+
+async def probe_native_adapters() -> list[dict[str, Any]]:
+    """Live status for every registered native adapter.
+
+    Each row is ``{"name", "exchange_id", "state", "detail"}`` with ``state`` one of
+    ``connected``, ``not_configured`` or ``error``. A probe never raises, so one
+    broken credential cannot break the AIM poll for the others.
+    """
+    _ensure_catalog()
+    rows: list[dict[str, Any]] = []
+    for name in sorted(set(_DYNAMIC.values())):
+        exchange_id = name.split(":", 1)[0]
+        try:
+            adapter = _CATALOG.by_id(exchange_id).adapter
+        except KeyError:
+            continue
+        if adapter not in NATIVE_ADAPTERS:
+            continue
+        try:
+            broker = get_broker(name)
+            status = await broker.connection_status()  # type: ignore[attr-defined]
+        except Exception as exc:  # noqa: BLE001 - reported as a row state
+            status = {"state": "error", "detail": str(exc) or type(exc).__name__}
+        rows.append({
+            "name": name,
+            "exchange_id": exchange_id,
+            "state": status.get("state", "error"),
+            "detail": status.get("detail", ""),
+        })
+    return rows
 
 
 async def close_all_brokers() -> None:

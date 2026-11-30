@@ -436,6 +436,61 @@ class AIMFunction(BaseFunction):
                     for ident in self._broker_identities(name, broker):
                         live_keys.add((ident, str(live_row["order_id"])))
 
+        # Native credential-backed adapters (httpx: Upstox, Angel One, Dhan, Fyers,
+        # Shoonya, IBKR Client Portal). Each registered one is probed. A missing
+        # credential, a closed gateway or an unanswered session is a state row,
+        # never an empty book that could read as a flat, funded account.
+        adapter_states: list[dict[str, Any]] = []
+        if not skip_live:
+            try:
+                from showme.brokers.factory import adapter_states as catalog_states
+                from showme.brokers.factory import get_broker as native_broker
+                from showme.brokers.factory import probe_native_adapters
+
+                probed = await probe_native_adapters()
+                probed_exchanges = {row["exchange_id"] for row in probed}
+                adapter_states.extend(
+                    row for row in catalog_states() if row["exchange_id"] not in probed_exchanges
+                )
+                for live in probed:
+                    adapter_states.append(dict(live))
+                    polled.append(live["name"])
+                    if live["state"] == "error":
+                        provider_errors.append(f"{live['name']}.connection: {live['detail']}")
+                        warnings.append(f"{live['name']} unavailable: {live['detail']}")
+                        continue
+                    if live["state"] != "connected":
+                        continue
+                    brokers_online.append(live["name"])
+                    try:
+                        native_orders = await native_broker(live["name"]).list_orders(status="open")
+                    except Exception as exc:  # noqa: BLE001
+                        provider_errors.append(f"{live['name']}.list_orders: {str(exc) or type(exc).__name__}")
+                        warnings.append(f"{live['name']} unavailable: {str(exc) or type(exc).__name__}")
+                        continue
+                    for order in native_orders:
+                        native_raw = {
+                            "order_id": order.id,
+                            "symbol": order.symbol,
+                            "side": order.side.value,
+                            "quantity": order.quantity,
+                            "price": order.limit_price,
+                            "type": order.order_type.value,
+                            "tif": order.time_in_force.value,
+                            "status": order.status.value,
+                            "filled_qty": order.filled_quantity,
+                            "avg_fill_px": order.avg_fill_price,
+                        }
+                        native_row = self._normalise_order(live["name"], native_raw, from_history=False)
+                        native_row["confirmed_open"] = (
+                            str(native_row.get("status") or "").lower() in self._OPEN_STATUSES
+                        )
+                        rows.append(native_row)
+                        if native_row.get("order_id") is not None:
+                            live_keys.add((live["name"], str(native_row["order_id"])))
+            except Exception as exc:  # noqa: BLE001 - AIM must keep answering
+                provider_errors.append(f"native_adapters: {str(exc) or type(exc).__name__}")
+
         # Persisted order history (cross-broker tail)
         raw_limit = params.get("limit", 200)
         try:
@@ -634,6 +689,7 @@ class AIMFunction(BaseFunction):
                 "cards": cards,
                 "brokers_checked": list(polled),
                 "brokers_online": brokers_online,
+                "adapter_states": adapter_states,
                 "provider_mode": provider_mode or None,
                 "data_mode": data_mode,
                 "as_of": cards["as_of"],

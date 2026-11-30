@@ -8,6 +8,27 @@ import numpy as np
 from showme.engine.indicators.base import BaseIndicator, IndicatorResult, Signal
 
 
+def mfi_series(df: pd.DataFrame, period: int = 14) -> pd.Series:
+    """Money Flow Index per bar over a rolling ``period`` window.
+
+    A window with no negative money flow yields NaN (a gap). Shared by
+    :class:`MFIIndicator` and the TECH per-bar series.
+    """
+    typical_price = (df["high"] + df["low"] + df["close"]) / 3.0
+    money_flow = typical_price * df["volume"]
+
+    tp_diff = typical_price.diff()
+    positive_flow = money_flow.where(tp_diff > 0, 0.0)
+    negative_flow = money_flow.where(tp_diff < 0, 0.0)
+
+    positive_sum = positive_flow.rolling(window=period).sum()
+    negative_sum = negative_flow.rolling(window=period).sum()
+    negative_sum = negative_sum.replace(0, np.nan)
+
+    money_ratio = positive_sum / negative_sum
+    return 100.0 - (100.0 / (1.0 + money_ratio))
+
+
 class MFIIndicator(BaseIndicator):
     """Money Flow Index - volume-weighted RSI variant."""
 
@@ -22,19 +43,7 @@ class MFIIndicator(BaseIndicator):
         sell_level = self.thresholds.get("sell", 70)
         strong_sell_level = self.thresholds.get("strong_sell", 80)
 
-        typical_price = (df["high"] + df["low"] + df["close"]) / 3.0
-        money_flow = typical_price * df["volume"]
-
-        tp_diff = typical_price.diff()
-        positive_flow = money_flow.where(tp_diff > 0, 0.0)
-        negative_flow = money_flow.where(tp_diff < 0, 0.0)
-
-        positive_sum = positive_flow.rolling(window=period).sum()
-        negative_sum = negative_flow.rolling(window=period).sum()
-        negative_sum = negative_sum.replace(0, np.nan)
-
-        money_ratio = positive_sum / negative_sum
-        mfi = 100.0 - (100.0 / (1.0 + money_ratio))
+        mfi = mfi_series(df, period)
 
         current_mfi = mfi.iloc[-1]
 

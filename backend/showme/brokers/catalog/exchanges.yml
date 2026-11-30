@@ -2199,3 +2199,115 @@
     fetch_open_orders: true
     create_order: true
     cancel_order: true
+
+- id: ibkr
+  display_name: Interactive Brokers (Client Portal)
+  aliases: [interactive brokers, ibkr]
+  asset_classes: [equity, etf, bond, fx, commodity, derivatives]
+  regions: [global]
+  adapter: ibkr
+  requires: [account_id]
+  optional: []
+  capabilities:
+    fetch_balance: true
+    fetch_positions: true
+    fetch_open_orders: true
+    create_order: true
+    cancel_order: true
+  notes: "Needs the Client Portal Gateway running on this machine and logged in. Until then the adapter reports not_configured."
+
+- id: upstox
+  display_name: Upstox
+  aliases: [upstox]
+  asset_classes: [equity, futures, options]
+  regions: [in]
+  adapter: upstox
+  requires: [access_token]
+  optional: []
+  capabilities:
+    fetch_balance: true
+    fetch_positions: true
+    fetch_open_orders: true
+    create_order: true
+    cancel_order: true
+  notes: "Paste the access token from your own Upstox developer app. Upstox tokens expire daily."
+
+- id: angel-one
+  display_name: Angel One (SmartAPI)
+  aliases: [angel, angelone, angel one, smartapi]
+  asset_classes: [equity, futures, options]
+  regions: [in]
+  adapter: angel_one
+  requires: [api_key, access_token]
+  optional: [client_ip, public_ip, mac]
+  capabilities:
+    fetch_balance: true
+    fetch_positions: true
+    fetch_open_orders: true
+    create_order: true
+    cancel_order: true
+  notes: "Use the JWT from your own SmartAPI login. Symbols are EXCHANGE|SYMBOLTOKEN|TRADINGSYMBOL."
+
+- id: dhan
+  display_name: Dhan
+  aliases: [dhan]
+  asset_classes: [equity, futures, options]
+  regions: [in]
+  adapter: dhan
+  requires: [client_id, access_token]
+  optional: []
+  capabilities:
+    fetch_balance: true
+    fetch_positions: true
+    fetch_open_orders: true
+    create_order: true
+    cancel_order: true
+  notes: "Symbols are EXCHANGE_SEGMENT:SECURITY_ID, for example NSE_EQ:1333."
+
+- id: fyers
+  display_name: Fyers
+  aliases: [fyers]
+  asset_classes: [equity, futures, options]
+  regions: [in]
+  adapter: fyers
+  requires: [app_id, access_token]
+  optional: []
+  capabilities:
+    fetch_balance: true
+    fetch_positions: true
+    fetch_open_orders: true
+    create_order: true
+    cancel_order: true
+  notes: "App id looks like XXXXXXX-100. Symbols are EXCHANGE:SYMBOL, for example NSE:SBIN-EQ."
+
+- id: shoonya
+  display_name: Shoonya (Finvasia)
+  aliases: [shoonya, finvasia]
+  asset_classes: [equity, futures, options]
+  regions: [in]
+  adapter: shoonya
+  requires: [user_id, susertoken]
+  optional: []
+  capabilities:
+    fetch_balance: true
+    fetch_positions: true
+    fetch_open_orders: true
+    create_order: true
+    cancel_order: true
+  notes: "Use the session token from your own Shoonya login. Symbols are EXCHANGE:TRADINGSYMBOL."
+
+- id: kite
+  display_name: Zerodha Kite Connect
+  aliases: [zerodha, kite, kiteconnect]
+  asset_classes: [equity, futures, options]
+  regions: [in]
+  adapter: kite
+  requires: [api_key, access_token]
+  optional: []
+  capabilities:
+    fetch_balance: false
+    fetch_positions: false
+    fetch_open_orders: false
+    create_order: false
+    cancel_order: false
+  notes: "Blocked: Kite Connect requires a paid developer subscription. Not connectable until that access is available."

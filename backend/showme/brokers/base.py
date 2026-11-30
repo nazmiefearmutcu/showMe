@@ -90,6 +90,23 @@ class NotSupported(BrokerError):
     """Raised when the adapter does not implement a feature."""
 
 
+class NotConfigured(BrokerError):
+    """No usable credential, session or gateway for this adapter yet.
+
+    Adapters raise this instead of returning empty positions or zero balances,
+    so an unconfigured broker can never look like a funded, flat account.
+    """
+
+    state = "not_configured"
+
+
+class BrokerBlocked(BrokerError):
+    """The adapter exists but cannot be used without access the project lacks
+    (for example a paid developer subscription)."""
+
+    state = "blocked"
+
+
 class BaseBroker(abc.ABC):
     """Cross-vendor broker contract.
 

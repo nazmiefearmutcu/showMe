@@ -95,3 +95,67 @@ def test_unknown_id_still_yields_a_nan_series():
     out = compute(_frame(), [IndicatorRef(alias="x", id="not_a_real_indicator")])
     assert out["x"].isna().all()
     assert "not_a_real_indicator" not in computable_indicator_ids()
+
+
+# ── Engine-backed families: Supertrend, Keltner, MFI, ROC ────────────────
+
+from showme.engine.indicators.keltner import keltner_series  # noqa: E402
+from showme.engine.indicators.mfi import mfi_series  # noqa: E402
+from showme.engine.indicators.roc import roc_series  # noqa: E402
+from showme.engine.indicators.supertrend import supertrend_series  # noqa: E402
+
+
+def test_engine_families_are_computable_and_listed():
+    ids = computable_indicator_ids()
+    for name in ("supertrend", "keltner", "mfi", "roc"):
+        assert name in ids
+
+
+def test_supertrend_primary_and_trend_outputs_come_from_the_engine_module():
+    df = _frame()
+    out = compute(df, [IndicatorRef(alias="st", id="supertrend", params={"period": 10, "multiplier": 3.0})])
+    atr, st, trend = supertrend_series(df, 10, 3.0)
+    warm = atr.notna()
+    expected = pd.Series(st, index=df.index).where(warm)
+    pd.testing.assert_series_equal(out["st"], expected, check_names=False)
+    # Direction is exposed under the suffixed alias, +1 / -1 once warmed up.
+    trend_series = out["st_trend"]
+    assert set(trend_series.dropna().unique()) <= {1.0, -1.0}
+    assert trend_series[warm].notna().all()
+
+
+def test_supertrend_is_a_gap_before_the_atr_warms_up():
+    df = _frame()
+    out = compute(df, [IndicatorRef(alias="st", id="supertrend", params={"period": 10})])
+    assert out["st"].iloc[:5].isna().all()
+    assert out["st"].iloc[-1] > 0
+
+
+def test_keltner_outputs_match_the_engine_and_expose_bands_under_suffixes():
+    df = _frame()
+    out = compute(df, [IndicatorRef(alias="kc", id="keltner", params={"period": 20, "atr_period": 10, "multiplier": 2.0})])
+    bands = keltner_series(df, 20, 10, 2.0)
+    pd.testing.assert_series_equal(out["kc"], bands["mid"], check_names=False)
+    pd.testing.assert_series_equal(out["kc_upper"], bands["upper"], check_names=False)
+    pd.testing.assert_series_equal(out["kc_lower"], bands["lower"], check_names=False)
+    assert (out["kc_upper"].dropna() >= out["kc_lower"].dropna()).all()
+
+
+def test_mfi_matches_the_engine_and_needs_volume():
+    df = _frame()
+    out = compute(df, [IndicatorRef(alias="m", id="mfi", params={"period": 14})])
+    pd.testing.assert_series_equal(out["m"], mfi_series(df, 14), check_names=False)
+    assert ((out["m"].dropna() >= 0) & (out["m"].dropna() <= 100)).all()
+    no_volume = compute(df.drop(columns=["volume"]), [IndicatorRef(alias="m", id="mfi", params={"period": 14})])
+    assert no_volume["m"].isna().all()
+
+
+def test_roc_matches_the_engine_and_a_zero_prior_close_is_a_gap():
+    df = _frame()
+    out = compute(df, [IndicatorRef(alias="r", id="roc", params={"period": 12})])
+    pd.testing.assert_series_equal(out["r"], roc_series(df["close"], 12), check_names=False)
+    zeroed = df.copy()
+    zeroed.iloc[0, zeroed.columns.get_loc("close")] = 0.0
+    gap = compute(zeroed, [IndicatorRef(alias="r", id="roc", params={"period": 12})])
+    assert pd.isna(gap["r"].iloc[12])  # NaN, never inf
+    assert not any(v in (float("inf"), float("-inf")) for v in gap["r"].to_list())
