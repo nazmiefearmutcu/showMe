@@ -175,6 +175,24 @@ describe("streamAsk", () => {
     });
   });
 
+  it("sends the compliance preset only when the caller sets it", async () => {
+    const make = () =>
+      vi.fn(async () => sseBody([`event: done
+data: ${JSON.stringify(DONE)}
+
+`]));
+    const off = make();
+    await streamAsk({ query: "q", fetchImpl: off as unknown as typeof fetch, compliance: false });
+    expect(JSON.parse(String((off.mock.calls[0] as unknown as [string, RequestInit])[1].body))).toMatchObject({
+      compliance: false,
+    });
+    const unset = make();
+    await streamAsk({ query: "q", fetchImpl: unset as unknown as typeof fetch });
+    expect(
+      JSON.parse(String((unset.mock.calls[0] as unknown as [string, RequestInit])[1].body)),
+    ).not.toHaveProperty("compliance");
+  });
+
   it("rejects with the error frame message", async () => {
     const fetchImpl = vi.fn(async () =>
       sseBody(['event: error\ndata: {"code":"ask_failed","message":"no planner"}\n\n']),

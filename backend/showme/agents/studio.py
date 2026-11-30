@@ -47,6 +47,7 @@ MODELS = ("none", "claude-haiku", "gpt-4o-mini")
 # parallel: every member runs at once and keeps its own trace.
 # leader: a leader model delegates to members and synthesises (deterministic fallback without a key).
 TEAM_MODES = ("parallel", "leader")
+TEAM_LLM_PROFILES = ("fast", "deep")
 MAX_TEAM_MEMBERS = 8
 MAX_TEAMS_IMPORT = 20
 # Categories whose functions can change state or move money. Agents may
@@ -180,12 +181,16 @@ def validate_team(payload: Any) -> dict[str, Any]:
         leader = members[0]
     if mode == "parallel":
         leader = None
+    profile = str(payload.get("llm_profile") or "fast").strip().lower()
+    if profile not in TEAM_LLM_PROFILES:
+        raise StudioError(f"llm_profile must be one of: {', '.join(TEAM_LLM_PROFILES)}")
     return {
         "name": name,
         "description": str(payload.get("description") or "").strip()[:300],
         "mode": mode,
         "members": members,
         "leader_id": leader,
+        "llm_profile": profile,
     }
 
 
@@ -505,6 +510,7 @@ class StudioStore:
             "name": row["name"],
             "description": row.get("description", ""),
             "mode": row["mode"],
+            "llm_profile": row.get("llm_profile", "fast"),
             "members": [names[m] for m in row["members"] if m in names],
             "leader": names.get(row["leader_id"]) if row.get("leader_id") else None,
         }
@@ -548,6 +554,7 @@ class StudioStore:
                     "name": str(item.get("name") or "").strip() or "Imported team",
                     "description": item.get("description", ""),
                     "mode": item.get("mode", "parallel"),
+                    "llm_profile": item.get("llm_profile", "fast"),
                     "members": ids,
                     "leader_id": leader_id,
                 }

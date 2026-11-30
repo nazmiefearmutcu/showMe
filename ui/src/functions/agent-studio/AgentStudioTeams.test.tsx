@@ -183,11 +183,30 @@ describe("Agent studio teams", () => {
           name: "Desk",
           description: "",
           mode: "leader",
+          llm_profile: "fast",
           members: ["a1", "a2"],
           leader_id: "a2",
         },
         "t1",
       ),
+    );
+  });
+
+  it("saves the leader model profile the user picked", async () => {
+    const save = vi.spyOn(studio, "saveStudioTeam").mockResolvedValue({
+      ...DESK,
+      mode: "leader",
+      leader_id: "a2",
+      llm_profile: "deep",
+    });
+    fireEvent.click(await openTeams());
+    fireEvent.change(screen.getByRole("combobox", { name: "Mode" }), {
+      target: { value: "leader" },
+    });
+    fireEvent.change(screen.getByLabelText("Model profile"), { target: { value: "deep" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save team" }));
+    await waitFor(() =>
+      expect(save).toHaveBeenCalledWith(expect.objectContaining({ llm_profile: "deep" }), "t1"),
     );
   });
 

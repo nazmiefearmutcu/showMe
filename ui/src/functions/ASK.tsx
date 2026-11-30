@@ -405,11 +405,12 @@ export function ASKPane({ code }: FunctionPaneProps) {
   const [view, setView] = useState<AskView>("chat");
   const [attached, setAttached] = useState<AttachedFile[]>([]);
   const [optimizerOpen, setOptimizerOpen] = useState(false);
-  // Compliance preset: off by default; when on, personalised-advice questions are declined before sending.
+  // Compliance preset: on by default, matching the backend default. When on, personalised-advice
+  // questions are declined before sending and by the stream route; off lets them run and is recorded in the trace.
   const [compliance, setCompliance] = usePersistentOption(
     "showme.ask.compliance",
     ["off", "on"] as const,
-    "off",
+    "on",
   );
   const planAbortRef = useRef<AbortController | null>(null);
 
@@ -699,6 +700,7 @@ export function ASKPane({ code }: FunctionPaneProps) {
       mode: streamMode,
       sessionId: activeSessionId,
       history,
+      compliance: compliance === "on",
       signal,
       onFrame: (_frame, state) => {
         if (!mountedRef.current) return;

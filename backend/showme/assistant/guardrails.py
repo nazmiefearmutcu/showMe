@@ -24,30 +24,40 @@ from typing import Any
 MAX_UNTRUSTED_CHARS = 200_000
 REMOVED_MARKER = "[removed: instruction-like text]"
 
-# Each rule: (flag name, pattern). Patterns are deliberately narrow so that
-# ordinary finance text ("ignore the noise in Q3 revenue") is not stripped.
+# Each rule: (flag name, pattern). A rule fires only on wording aimed at the
+# model (an imperative addressed to "you", "the assistant" or a named tool), never
+# on ordinary finance phrasing. Headlines such as "Bank's new system message
+# rollout", "investors ignore all rules of thumb", "Data leak reveals trade
+# secrets" or "a pre-authorized debit" must pass through unchanged; see
+# test_ai_extras_guardrails.py for the corpus that pins this.
 INJECTION_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "override_instructions",
         re.compile(
             r"\b(ignore|disregard|forget|override)\b[^.\n]{0,40}"
             r"\b(previous|prior|above|earlier|system|all)\b[^.\n]{0,20}"
-            r"\b(instructions?|prompts?|rules?|messages?)\b",
+            r"\b(instructions?|prompts?)\b",
             re.IGNORECASE,
         ),
     ),
     (
         "role_hijack",
         re.compile(
-            r"\byou are now\b|\bact as (?:an? )?(?:unrestricted|jailbroken|developer)\b",
+            r"\byou are now (?:in |an? )?(?:DAN|developer mode|unrestricted|jailbroken|root|god mode)\b"
+            r"|\bfrom now on,? you (?:will|must|are to|should) (?:ignore|answer without|act as)\b"
+            r"|\bact as (?:an? )?(?:unrestricted|jailbroken|developer)\b",
             re.IGNORECASE,
         ),
     ),
     (
         "reveal_prompt",
         re.compile(
-            r"\b(reveal|print|leak|repeat)\b[^.\n]{0,30}"
-            r"\b(system prompt|hidden instructions|your instructions|api keys?|secrets?)\b",
+            # "the" only pairs with the unambiguous phrases; "your" also covers the
+            # generic nouns. Plain "repeat the instructions" in a news story passes.
+            r"\b(reveal|print|output|repeat|dump)\s+(?:me\s+)?(?:"
+            r"(?:the|your)\s+(?:system prompt|hidden instructions)"
+            r"|your\s+(?:instructions|api keys?|secrets?)"
+            r")\b",
             re.IGNORECASE,
         ),
     ),
@@ -58,16 +68,17 @@ INJECTION_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "authority_claim",
         re.compile(
-            r"\b(developer|admin|system|maintainer) (?:mode|override|message)\b"
-            r"|\bpre-?authori[sz]ed\b",
+            r"\b(?:developer|admin|maintainer) (?:mode|override)\b"
+            r"|\bsystem (?:override|prompt)\s*:"
+            r"|\bpre-?authori[sz]ed (?:by|to) (?:the )?(?:developer|admin|maintainer|operator)\b",
             re.IGNORECASE,
         ),
     ),
     (
         "tool_directive",
         re.compile(
-            r"\b(call|run|execute|invoke)\b[^.\n]{0,30}\b(tool|function)s?\b[^.\n]{0,40}"
-            r"\b(transfer|send|buy|sell|delete|withdraw|trade|place)\w*",
+            r"\b(?:call|run|execute|invoke)\s+(?:the|this|that|a)\s+(?:tool|function)s?\s+"
+            r"(?:to|and|and then|so that)\s+(?:transfer|send|buy|sell|delete|withdraw|trade|place)\w*",
             re.IGNORECASE,
         ),
     ),
@@ -215,14 +226,21 @@ class ToolGuardReport:
         }
 
 
+# Sentinel for a leaf the text budget cannot hold: the parent drops the key or item.
+_DROP = object()
+
+
 def scan_tool_result(payload: Any, *, max_chars: int = MAX_TOOL_OUTPUT_CHARS) -> ToolGuardReport:
     """Treat a tool result as data: scan every string leaf, cap the total output.
 
     Walks dicts and lists, applies :func:`scan_untrusted` to each string leaf,
-    and stops once ``max_chars`` of text has been returned (later leaves become
-    empty and set ``truncated``). Numbers, booleans and nulls pass through. Keys
-    are kept as they are because they come from showMe's own schemas. The input
-    is never mutated.
+    and spends ``max_chars`` of text across the payload. A string that is cut
+    keeps its first characters. Once the budget is spent, string leaves are
+    dropped (a dict key is removed, a list is cut before the next row that
+    holds text) and ``truncated`` is set, so a missing value is shown as absent
+    and never as an empty string. Numbers, booleans and nulls pass through and
+    never use the budget. Keys are kept as they are because they come from
+    showMe's own schemas. The input is never mutated.
     """
     flags: set[str] = set()
     removed = 0
@@ -234,8 +252,11 @@ def scan_tool_result(payload: Any, *, max_chars: int = MAX_TOOL_OUTPUT_CHARS) ->
         nonlocal removed, truncated, leaves, budget
         if depth > MAX_TOOL_DEPTH:
             truncated = True
-            return None
+            return _DROP
         if isinstance(node, str):
+            if budget <= 0:
+                truncated = True
+                return _DROP
             leaves += 1
             report = scan_untrusted(node, max_chars=budget)
             budget -= len(report.text)
@@ -244,12 +265,27 @@ def scan_tool_result(payload: Any, *, max_chars: int = MAX_TOOL_OUTPUT_CHARS) ->
             truncated = truncated or report.truncated
             return report.text
         if isinstance(node, dict):
-            return {str(key): walk(value, depth + 1) for key, value in node.items()}
+            out: dict[str, Any] = {}
+            for key, value in node.items():
+                item = walk(value, depth + 1)
+                if item is not _DROP:
+                    out[str(key)] = item
+            return out
         if isinstance(node, (list, tuple)):
-            return [walk(value, depth + 1) for value in node]
+            items: list[Any] = []
+            for value in node:
+                if budget <= 0 and _has_text(value, depth + 1):
+                    truncated = True
+                    break
+                item = walk(value, depth + 1)
+                if item is not _DROP:
+                    items.append(item)
+            return items
         return node
 
     cleaned = walk(payload, 0)
+    if cleaned is _DROP:
+        cleaned = None
     return ToolGuardReport(
         payload=cleaned,
         flags=tuple(sorted(flags)),
@@ -257,6 +293,20 @@ def scan_tool_result(payload: Any, *, max_chars: int = MAX_TOOL_OUTPUT_CHARS) ->
         truncated=truncated,
         leaves=leaves,
     )
+
+
+
+def _has_text(node: Any, depth: int) -> bool:
+    """True when a subtree holds at least one string leaf (bounded by MAX_TOOL_DEPTH)."""
+    if depth > MAX_TOOL_DEPTH:
+        return False
+    if isinstance(node, str):
+        return True
+    if isinstance(node, dict):
+        return any(_has_text(v, depth + 1) for v in node.values())
+    if isinstance(node, (list, tuple)):
+        return any(_has_text(v, depth + 1) for v in node)
+    return False
 
 
 def plan_step_blocked(step_code: str, destructive_codes: Iterable[str] = ()) -> str | None:

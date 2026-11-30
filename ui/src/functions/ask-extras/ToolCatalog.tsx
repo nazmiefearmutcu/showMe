@@ -5,15 +5,14 @@
  * Sources, each named on screen:
  * - the function index already loaded into the app store (list, description, usage example);
  * - the function's manifest and read-only flag (/api/ask/tools/{code}), fetched when a row is selected;
- * - call counts from saved ASK conversations only (/api/ask/tools/usage). Calls made
- *   elsewhere are not counted, and an unloaded count is shown as unknown, never as zero.
+ * - call counts from saved ASK conversations only, carried on the selected tool's
+ *   detail (/api/ask/tools/{code}). Calls made elsewhere are not counted, and an
+ *   unloaded count is shown as unknown, never as zero.
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   fetchToolDetail,
-  fetchToolUsage,
   type AskToolDetail,
-  type AskToolUsage,
   type AskToolUsageRow,
 } from "@/lib/ask";
 import type { FunctionEntry } from "@/lib/sidecar";
@@ -121,7 +120,6 @@ export function ToolCatalog({ entries: entriesProp, onUseInAsk, onAddToAgent }: 
   const [copied, setCopied] = useState<string | null>(null);
   const [copyBlocked, setCopyBlocked] = useState(false);
   const [detail, setDetail] = useState<Loaded<AskToolDetail>>({ status: "idle" });
-  const [usage, setUsage] = useState<Loaded<AskToolUsage>>({ status: "idle" });
 
   const groups = useMemo(() => {
     const visible = entries.filter(
@@ -161,20 +159,6 @@ export function ToolCatalog({ entries: entriesProp, onUseInAsk, onAddToAgent }: 
     };
   }, [selected]);
 
-  // Saved-conversation usage is requested once, the first time a tool is opened.
-  // Not cancelled on re-render: the result is the same for every tool.
-  const usageRequested = useRef(false);
-  useEffect(() => {
-    if (!selected || usageRequested.current) return;
-    usageRequested.current = true;
-    setUsage({ status: "loading" });
-    fetchToolUsage().then(
-      (data) => setUsage({ status: "ready", data }),
-      (err: unknown) =>
-        setUsage({ status: "error", message: err instanceof Error ? err.message : String(err) }),
-    );
-  }, [selected]);
-
   const copyCode = async (code: string) => {
     const ok = await copyText(code);
     setCopied(ok ? code : null);
@@ -194,10 +178,16 @@ export function ToolCatalog({ entries: entriesProp, onUseInAsk, onAddToAgent }: 
   }
 
   const visibleCount = groups.reduce((n, g) => n + g.items.length, 0);
-  const usageRow =
-    usage.status === "ready"
-      ? usage.data.usage.find((row) => row.code === selected) ?? null
+  // Usage arrives with the selected tool's detail, so it is never read for a stale selection.
+  const usageRow: AskToolUsageRow | null =
+    currentDetail.status === "ready" && currentDetail.data.usage && currentDetail.data.usage.calls > 0
+      ? {
+          code: currentDetail.data.code,
+          calls: currentDetail.data.usage.calls,
+          last_used_at: currentDetail.data.usage.last_used_at,
+        }
       : null;
+  const usageLoaded = currentDetail.status === "ready" && Boolean(currentDetail.data.usage);
 
   return (
     <section
@@ -374,15 +364,19 @@ export function ToolCatalog({ entries: entriesProp, onUseInAsk, onAddToAgent }: 
             <section aria-label="Saved usage" style={{ display: "grid", gap: 2 }}>
               <b>Usage</b>
               <span style={{ color: "var(--text-mute)" }}>From saved conversations only.</span>
-              {usage.status === "error" ? (
+              {currentDetail.status === "error" ? (
                 <span role="status" style={{ color: "var(--warn)" }}>
-                  Usage unavailable: {usage.message}
+                  Usage unavailable: {currentDetail.message}
+                </span>
+              ) : currentDetail.status === "ready" && !usageLoaded ? (
+                <span role="status" style={{ color: "var(--warn)" }}>
+                  Usage unavailable: the saved conversations could not be read.
                 </span>
               ) : (
                 <span data-testid="ask-tool-usage" style={{ fontVariantNumeric: "tabular-nums" }}>
-                  {usage.status === "ready"
+                  {currentDetail.status === "ready"
                     ? describeUsage(usageRow, true)
-                    : usage.status === "loading"
+                    : currentDetail.status === "loading"
                       ? "Loading saved usage…"
                       : "Usage not loaded yet."}
                 </span>
@@ -483,7 +477,7 @@ function ManifestSection({ detail }: { detail: Loaded<AskToolDetail> }) {
       )}
       {tool.provider ? (
         <span style={{ color: "var(--text-mute)" }}>
-          Provider: {tool.provider.primary}
+          Data source: {tool.provider.primary}
           {tool.provider.fallbacks.length > 0 ? `, then ${tool.provider.fallbacks.join(", ")}` : ""}
           {tool.provider.acceptable_modes.length > 0
             ? ` · data modes: ${tool.provider.acceptable_modes.join(", ")}`

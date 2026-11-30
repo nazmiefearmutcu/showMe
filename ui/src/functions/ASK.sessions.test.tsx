@@ -102,6 +102,19 @@ beforeEach(() => {
   sidecarMock.mockImplementation(async (path: string, init?: RequestInit) => {
     const method = init?.method ?? "GET";
     if (path.startsWith("/api/llm/cost")) throw new Error("no ledger in tests");
+    // The compliance preset checks each question first; no advice wording in these tests.
+    if (path === "/api/ai/guard")
+      return {
+        kind: "query",
+        text: "",
+        flags: [],
+        removed: 0,
+        truncated: false,
+        original_chars: 0,
+        returned_chars: 0,
+        advice_request: false,
+        compliance_message: null,
+      };
     if (path.startsWith("/api/ask/sessions?") || path === "/api/ask/sessions") {
       if (method === "POST")
         return { ...SESSION, id: "s-new", title: "New conversation", message_count: 0 };

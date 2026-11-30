@@ -20,12 +20,18 @@ import {
   type StudioTeam,
   type StudioTeamInput,
   type TeamMemberRun,
+  type TeamLlmProfile,
   type TeamMode,
   type TeamModelStatus,
   type TeamRunResult,
 } from "@/lib/agent-studio";
 
 export const MAX_TEAM_MEMBERS = 8;
+
+const PROFILE_LABELS: Record<TeamLlmProfile, string> = {
+  fast: "Fast: the cheapest model the router has",
+  deep: "Deep: the stronger model for the plan and synthesis (needs a key)",
+};
 
 const MODE_LABELS: Record<TeamMode, string> = {
   parallel: "Parallel: every member runs at once; results stay side by side",
@@ -37,6 +43,7 @@ interface TeamForm {
   name: string;
   description: string;
   mode: TeamMode;
+  llmProfile: TeamLlmProfile;
   members: string[];
   leaderId: string | null;
 }
@@ -46,6 +53,7 @@ const EMPTY_TEAM_FORM: TeamForm = {
   name: "",
   description: "",
   mode: "parallel",
+  llmProfile: "fast",
   members: [],
   leaderId: null,
 };
@@ -69,6 +77,7 @@ function formFromTeam(team: StudioTeam): TeamForm {
     name: team.name,
     description: team.description,
     mode: team.mode,
+    llmProfile: team.llm_profile ?? "fast",
     members: [...team.members],
     leaderId: team.leader_id,
   };
@@ -211,6 +220,7 @@ export function TeamsView({
         name: form.name,
         description: form.description,
         mode: form.mode,
+        llm_profile: form.llmProfile,
         members: form.members,
         leader_id: form.mode === "leader" ? form.leaderId : null,
       };
@@ -364,6 +374,22 @@ export function TeamsView({
               ))}
             </select>
           </label>
+          {form.mode === "leader" && (
+            <label style={fieldStyle}>
+              <span>Model profile</span>
+              <select
+                aria-label="Model profile"
+                value={form.llmProfile}
+                onChange={(e) => setForm({ ...form, llmProfile: e.target.value as TeamLlmProfile })}
+              >
+                {(Object.keys(PROFILE_LABELS) as TeamLlmProfile[]).map((profile) => (
+                  <option key={profile} value={profile}>
+                    {PROFILE_LABELS[profile]}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           {form.mode === "leader" && (
             <label style={fieldStyle}>
               <span>Leader</span>

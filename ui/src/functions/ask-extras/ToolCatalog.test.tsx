@@ -3,10 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FunctionEntry } from "@/lib/sidecar";
 
 const detailMock = vi.hoisted(() => vi.fn());
-const usageMock = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/ask", () => ({
   fetchToolDetail: detailMock,
-  fetchToolUsage: usageMock,
 }));
 
 vi.mock("@/lib/ask-markdown", async (importOriginal) => {
@@ -65,20 +63,17 @@ const DETAIL_READ_ONLY = {
     },
   ],
   provider: { primary: "sec_edgar", fallbacks: ["yahoo"], acceptable_modes: ["live", "cached"] },
-};
-
-const USAGE = {
-  usage: [{ code: "DES", calls: 3, last_used_at: "2026-11-28T09:00:00+00:00" }],
-  count: 1,
-  source: "saved ASK conversations only",
-  as_of: "2026-11-29T10:00:00+00:00",
+  usage: {
+    calls: 3,
+    last_used_at: "2026-11-28T09:00:00+00:00",
+    source: "saved ASK conversations only",
+    as_of: "2026-11-29T10:00:00+00:00",
+  },
 };
 
 beforeEach(() => {
   detailMock.mockReset();
-  usageMock.mockReset();
   detailMock.mockResolvedValue(DETAIL_READ_ONLY);
-  usageMock.mockResolvedValue(USAGE);
 });
 
 afterEach(() => cleanup());
@@ -144,7 +139,7 @@ describe("ToolCatalog", () => {
     expect(screen.getByText(/"symbol": "<ticker>"/)).toBeInTheDocument();
     expect(await screen.findByText("Parameters (manifest)")).toBeInTheDocument();
     expect(screen.getByText(/Ticker to look up/)).toBeInTheDocument();
-    expect(screen.getByText(/Provider: sec_edgar, then yahoo/)).toBeInTheDocument();
+    expect(screen.getByText(/Data source: sec_edgar, then yahoo/)).toBeInTheDocument();
     expect(screen.getByText("From saved conversations only.")).toBeInTheDocument();
     await waitFor(() =>
       expect(screen.getByTestId("ask-tool-usage")).toHaveTextContent(
@@ -154,15 +149,28 @@ describe("ToolCatalog", () => {
     expect(detailMock).toHaveBeenCalledWith("DES");
   });
 
-  it("says the usage is unavailable instead of showing zero when the usage call fails", async () => {
-    usageMock.mockRejectedValueOnce(new Error("sidecar down"));
+  it("says the usage is unavailable instead of showing zero when the detail call fails", async () => {
+    detailMock.mockRejectedValueOnce(new Error("sidecar down"));
     render(<ToolCatalog entries={ENTRIES} />);
     fireEvent.click(screen.getByRole("button", { name: /DES/ }));
     expect(await screen.findByText(/Usage unavailable: sidecar down/)).toBeInTheDocument();
     expect(screen.queryByText(/Called 0 times/)).toBeNull();
   });
 
+  it("says usage is unavailable, not zero, when the store could not be read", async () => {
+    detailMock.mockResolvedValueOnce({ ...DETAIL_READ_ONLY, usage: null });
+    render(<ToolCatalog entries={ENTRIES} />);
+    fireEvent.click(screen.getByRole("button", { name: /DES/ }));
+    expect(await screen.findByText(/saved conversations could not be read/)).toBeInTheDocument();
+    expect(screen.queryByText(/Not called in saved conversations/)).toBeNull();
+  });
+
   it("says a tool no saved answer called is not called in saved conversations", async () => {
+    detailMock.mockResolvedValueOnce({
+      ...DETAIL_READ_ONLY,
+      code: "FA",
+      usage: { calls: 0, last_used_at: null, source: "saved ASK conversations only", as_of: "2026-11-29T10:00:00+00:00" },
+    });
     render(<ToolCatalog entries={ENTRIES} />);
     fireEvent.click(screen.getByRole("button", { name: /FA/ }));
     await waitFor(() =>

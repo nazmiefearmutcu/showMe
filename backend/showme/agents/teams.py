@@ -31,6 +31,19 @@ from typing import Any
 from . import studio_run
 from .studio import is_read_only_code, now_iso
 
+# Per-team LLM profile: "fast" lets the router pick its cheapest model (the default,
+# and what every team got before profiles existed); "deep" asks for the router's
+# stronger model for the plan and the synthesis, when a key for it is set.
+DEFAULT_LLM_PROFILE = "fast"
+LLM_PROFILES = ("fast", "deep")
+PROFILE_COMPLEXITY = {"fast": "low", "deep": "high"}
+
+
+def _profile_of(team: dict[str, Any]) -> str:
+    value = str(team.get("llm_profile") or DEFAULT_LLM_PROFILE)
+    return value if value in LLM_PROFILES else DEFAULT_LLM_PROFILE
+
+
 DELEGATE_TOOL_NAME = "delegate_to_member"
 DELEGATION_SYSTEM = (
     "You are the leader of a small team of analysts. Each member can run only its "
@@ -282,10 +295,15 @@ def plan_from_tool_calls(calls: list[Any], member_ids: list[str]) -> tuple[list[
 
 
 async def _request_plan(
-    llm: Any, present: list[dict[str, Any]], query: str, memory: list[dict[str, Any]]
+    llm: Any,
+    present: list[dict[str, Any]],
+    query: str,
+    memory: list[dict[str, Any]],
+    profile: str = DEFAULT_LLM_PROFILE,
 ) -> tuple[Any, list[Any]]:
     """One leader turn. Routers with tool calling get the delegate tool; others get a JSON prompt."""
-    request = _llm_request("team_plan", DELEGATION_SYSTEM, _plan_prompt(query, present, memory), PLAN_MAX_TOKENS)
+    request = _llm_request("team_plan", DELEGATION_SYSTEM, _plan_prompt(query, present, memory),
+                           PLAN_MAX_TOKENS, profile)
     if hasattr(llm, "complete_tools"):
         res = await llm.complete_tools(request, [_delegate_tool(present)])
         return res, list(res.tool_calls or [])
@@ -324,12 +342,13 @@ async def run_leader(
             narrative += f" {len(missing)} member agent(s) no longer exist and were skipped."
         return _result(team, mode="leader", query=query, symbol=symbol, members=_mark(rows, None),
                        llm={"available": False, "called": False, "model": None, "cost_usd": 0.0,
-                            "error": "no LLM provider configured"},
+                            "error": "no LLM provider configured", "profile": _profile_of(team)},
                        delegation={"source": "fallback", "reason": "no LLM provider configured", "plan": None},
                        synthesis=None, leader=leader_name, answered=answered, failed=failed,
                        narrative=narrative, started=started)
 
-    plan_res, calls = await _request_plan(llm, present, query, memory)
+    profile = _profile_of(team)
+    plan_res, calls = await _request_plan(llm, present, query, memory, profile)
     cost = float(plan_res.cost_usd or 0.0)
     called = plan_res.error is None
     plan: list[dict[str, str]] | None = None
@@ -379,7 +398,8 @@ async def run_leader(
     answered_rows = [r for r in rows if r["status"] == "ok"]
     if answered_rows:
         synth_res = await llm.complete(_llm_request("team_synthesis", SYNTHESIS_SYSTEM,
-                                                    _synthesis_prompt(query, rows), SYNTHESIS_MAX_TOKENS))
+                                                    _synthesis_prompt(query, rows), SYNTHESIS_MAX_TOKENS,
+                                                    profile))
         cost += float(synth_res.cost_usd or 0.0)
         if synth_res.error is None:
             called = True
@@ -397,16 +417,18 @@ async def run_leader(
         narrative += f" {len(missing)} member agent(s) no longer exist and were skipped."
     return _result(team, mode="leader", query=query, symbol=symbol, members=rows,
                    llm={"available": True, "called": called, "model": plan_res.model,
-                        "cost_usd": round(cost, 6), "error": plan_res.error},
+                        "cost_usd": round(cost, 6), "error": plan_res.error, "profile": profile},
                    delegation={"source": source, "reason": reason, "plan": plan},
                    synthesis=synthesis, leader=leader_name, answered=answered, failed=failed,
                    narrative=narrative, started=started)
 
 
-def _llm_request(role: str, system: str, user: str, max_tokens: int) -> Any:
+def _llm_request(role: str, system: str, user: str, max_tokens: int, profile: str = DEFAULT_LLM_PROFILE) -> Any:
+    """A router request shaped by the team's LLM profile. ``deep`` asks the router for its stronger model."""
     from showme.engine.agents.llm_router import LLMRequest
 
-    return LLMRequest(role=role, system=system, user=user, max_tokens=max_tokens, temperature=0.1)
+    return LLMRequest(role=role, system=system, user=user, max_tokens=max_tokens, temperature=0.1,
+                      expected_complexity=PROFILE_COMPLEXITY.get(profile, "low"))
 
 
 def _mark(rows: list[dict[str, Any]], assignments: dict[str, str | None] | None) -> list[dict[str, Any]]:

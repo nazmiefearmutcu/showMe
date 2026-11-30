@@ -66,8 +66,7 @@ describe("ASK AI extras", () => {
       throw new Error("no network in tests");
     });
     render(<ASKPane code="ASK" />);
-    fireEvent.click(screen.getByRole("button", { name: "Compliance: off" }));
-    expect(localStorage.getItem("showme.ask.compliance")).toBe("on");
+    expect(screen.getByRole("button", { name: "Compliance: on" })).toHaveAttribute("aria-pressed", "true");
 
     const input = screen.getByLabelText("Type your query") as HTMLTextAreaElement;
     fireEvent.change(input, { target: { value: ADVICE } });
@@ -123,7 +122,6 @@ describe("ASK AI extras", () => {
       throw new Error("no network in tests");
     });
     render(<ASKPane code="ASK" />);
-    fireEvent.click(screen.getByRole("button", { name: "Compliance: off" }));
     fireEvent.click(await screen.findByRole("button", { name: /Advice/ }));
     await waitFor(() => expect(screen.getByText(ADVICE)).toBeInTheDocument());
 

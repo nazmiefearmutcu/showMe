@@ -135,7 +135,8 @@ def test_team_export_uses_names_and_import_resolves_them(store):
                             "leader_id": b["id"]})
     exported = store.export_team(team["id"])
     assert exported == {"format": "showme-team", "version": 1, "name": "Desk", "description": "",
-                        "mode": "leader", "members": ["Alpha", "Beta"], "leader": "Beta"}
+                        "mode": "leader", "llm_profile": "fast", "members": ["Alpha", "Beta"],
+                        "leader": "Beta"}
 
     imported = store.import_teams(exported)
     assert len(imported) == 1
@@ -278,7 +279,8 @@ def test_leader_delegates_only_planned_members_and_synthesises(store):
     result = asyncio.run(teams.run_team(store.get_team(team["id"]), agents, query="quote?", symbol=None,
                                         memory=[], executor=_ok_executor(), llm=router))
     assert result["llm"] == {"available": True, "called": True, "model": "claude-haiku",
-                             "cost_usd": 0.003, "error": None}
+                             "cost_usd": 0.003, "error": None,
+                                "profile": "fast"}
     assert result["delegation"]["source"] == "model"
     assert result["delegation"]["plan"] == [{"member_id": b["id"], "assignment": "check the quote"}]
     by_name = {m["agent_name"]: m for m in result["members"]}

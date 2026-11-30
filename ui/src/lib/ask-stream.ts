@@ -35,6 +35,8 @@ export interface AskTraceCall {
   params?: Record<string, unknown>;
   /** Data mode the function reported for this call; null or absent means not reported. */
   data_mode?: string | null;
+  /** Warnings the function or the guard attached to this call (for example a timeout or a removed span). */
+  warnings?: string[];
   /** "running" while a call has started and not completed; absent or any other status once it has. */
   started_at?: string | null;
 }
@@ -284,6 +286,11 @@ export interface StreamAskOptions {
   history?: AskHistoryTurn[];
   signal?: AbortSignal;
   onFrame?: (frame: AskStreamFrame, state: AskStreamState) => void;
+  /**
+   * The compliance preset. Omitted means the backend default (on). When false the
+   * backend runs advice questions normally and records the preset as off in the trace.
+   */
+  compliance?: boolean;
   /** Injectable for tests; defaults to the global fetch. */
   fetchImpl?: typeof fetch;
 }
@@ -310,6 +317,7 @@ export async function streamAsk(options: StreamAskOptions): Promise<AskStreamEnv
   };
   if (options.sessionId) body.session_id = options.sessionId;
   if (options.history && options.history.length > 0) body.history = options.history;
+  if (options.compliance !== undefined) body.compliance = options.compliance;
 
   const res = await fetchFn(`${base}/api/ask/stream`, {
     method: "POST",

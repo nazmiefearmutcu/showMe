@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/ask", () => ({
@@ -17,8 +17,8 @@ import {
   type AskSessionDetail,
   type AskSessionSummary,
 } from "@/lib/ask";
-import { downloadText } from "@/lib/ask-markdown";
-import { RunHistory, filterSessions, isAnswered, runStatus } from "./RunHistory";
+import { copyText, downloadText } from "@/lib/ask-markdown";
+import { RunHistory, callsOfMessage, filterSessions, isAnswered, runStatus } from "./RunHistory";
 
 const listMock = listAskSessions as unknown as ReturnType<typeof vi.fn>;
 const getMock = getAskSession as unknown as ReturnType<typeof vi.fn>;
@@ -195,5 +195,108 @@ describe("run status from the recorded outcome", () => {
     render(<RunHistory onOpenSession={vi.fn()} />);
     await screen.findByText("Rates");
     expect(screen.getByLabelText("Status: Unanswered")).toBeInTheDocument();
+  });
+});
+
+describe("function-call event rows in a transcript", () => {
+  const CALLS_DETAIL: AskSessionDetail = {
+    ...DETAIL,
+    messages: [
+      DETAIL.messages[0],
+      {
+        ...DETAIL.messages[1],
+        trace: {
+          calls: [
+            {
+              code: "DES",
+              status: "ok",
+              rows: 4,
+              elapsed_ms: null,
+              as_of: "2026-11-28T09:00:00Z",
+              data_mode: "live",
+              sources: ["sec_edgar"],
+              params: { symbol: "AAPL" },
+              warnings: ["stale quote removed"],
+            },
+            { code: "GP", status: "timeout", rows: null, elapsed_ms: 5000 },
+          ],
+        },
+      },
+    ],
+  };
+
+  it("lists one row per recorded call and shows missing values as dashes, not zero", async () => {
+    getMock.mockResolvedValueOnce(CALLS_DETAIL);
+    render(<RunHistory onOpenSession={() => {}} />);
+    await waitFor(() => screen.getByText("Apple week"));
+    fireEvent.click(screen.getByRole("button", { name: /Apple week/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Expand answer" }));
+    const events = screen.getByRole("list", { name: "Function calls" });
+    expect(within(events).getAllByRole("button")).toHaveLength(2);
+    const gp = screen.getByRole("button", { name: "GP call 2" });
+    expect(gp).toHaveTextContent("— rows");
+    expect(gp).toHaveTextContent("5000 ms");
+  });
+
+  it("opens a call to its parameters, data mode, sources and warnings", async () => {
+    getMock.mockResolvedValueOnce(CALLS_DETAIL);
+    render(<RunHistory onOpenSession={() => {}} />);
+    await waitFor(() => screen.getByText("Apple week"));
+    fireEvent.click(screen.getByRole("button", { name: /Apple week/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Expand answer" }));
+    const des = screen.getByRole("button", { name: "DES call 1" });
+    expect(des).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(des);
+    expect(des).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("Data mode: live")).toBeInTheDocument();
+    expect(screen.getByText("Sources: sec_edgar")).toBeInTheDocument();
+    expect(screen.getByText("Warnings: stale quote removed")).toBeInTheDocument();
+    expect(screen.getByText(/"symbol": "AAPL"/)).toBeInTheDocument();
+  });
+
+  it("copies one call as JSON", async () => {
+    getMock.mockResolvedValueOnce(CALLS_DETAIL);
+    render(<RunHistory onOpenSession={() => {}} />);
+    await waitFor(() => screen.getByText("Apple week"));
+    fireEvent.click(screen.getByRole("button", { name: /Apple week/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "Expand answer" }));
+    fireEvent.click(screen.getByRole("button", { name: "DES call 1" }));
+    fireEvent.click(screen.getByRole("button", { name: "Copy call as JSON" }));
+    await waitFor(() => expect(copyText).toHaveBeenCalledWith(expect.stringContaining('"code": "DES"')));
+  });
+
+  it("reads calls only from a trace that has them", () => {
+    expect(callsOfMessage({ trace: null })).toEqual([]);
+    expect(callsOfMessage({ trace: { calls: "nope" } })).toEqual([]);
+    expect(callsOfMessage({ trace: { calls: [{ status: "ok" }, { code: "DES" }] } })).toEqual([
+      { code: "DES" },
+    ]);
+  });
+});
+
+
+describe("RunHistory table", () => {
+  it("shows runs as a table with status, conversation and updated columns", async () => {
+    render(<RunHistory onOpenSession={() => {}} />);
+    const table = await screen.findByRole("table", { name: "Saved runs" });
+    const headers = within(table)
+      .getAllByRole("columnheader")
+      .map((th) => th.textContent);
+    expect(headers).toEqual(["Status", "Conversation", "Updated"]);
+    expect(within(table).getAllByRole("row")).toHaveLength(3);
+  });
+
+  it("opens the transcript in a row spanning the table, under its own run", async () => {
+    render(<RunHistory onOpenSession={() => {}} />);
+    const table = await screen.findByRole("table", { name: "Saved runs" });
+    fireEvent.click(within(table).getByRole("button", { name: /Apple week/ }));
+    const transcriptCell = await screen.findByRole("button", { name: "Export Markdown" });
+    const row = transcriptCell.closest("tr");
+    expect(row).not.toBeNull();
+    expect(row?.querySelector("td")?.getAttribute("colspan")).toBe("3");
+    expect(within(table).getByRole("button", { name: /Apple week/ })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
   });
 });
