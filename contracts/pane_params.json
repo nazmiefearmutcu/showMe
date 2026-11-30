@@ -1469,8 +1469,17 @@
       "keys": [
         "action",
         "legs",
+        "lot_size",
+        "option_type",
         "order_status",
-        "portfolio"
+        "portfolio",
+        "premium",
+        "quantity",
+        "side",
+        "spot",
+        "strike",
+        "symbol",
+        "underlier"
       ],
       "conditional": [],
       "dynamic": true,
