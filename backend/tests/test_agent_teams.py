@@ -488,3 +488,59 @@ def test_team_routes_crud_export_import_and_run(client, monkeypatch):
     assert client.delete(f"/api/agents/studio/teams/{team_id}").status_code == 200
     assert client.delete(f"/api/agents/studio/teams/{team_id}").status_code == 404
     assert client.post(f"/api/agents/studio/teams/{team_id}/run", json={}).status_code == 404
+
+
+# -- parallel merged result --------------------------------------------------
+
+def test_parallel_run_merges_every_member_row_into_one_result(store):
+    a = _agent(store, "Alpha", ["TMOK"])
+    b = _agent(store, "Beta", ["TMFAIL"])
+    team = _team(store, a, b)
+    agents = {x["id"]: x for x in store.list_agents()}
+    result = asyncio.run(teams.run_team(store.get_team(team["id"]), agents, query="q", symbol="AAPL",
+                                        memory=[], executor=_ok_executor(), llm=None))
+    merged = result["merged"]
+    assert [(r["agent_name"], r["code"], r["status"]) for r in merged] == [
+        ("Alpha", "TMOK", "ok"),
+        ("Beta", "TMFAIL", "error"),
+    ]
+    assert merged[0]["data_mode"] == "live" and merged[0]["rows"] == 1
+    assert "upstream exploded" in merged[1]["reason"]
+
+
+def test_parallel_narrative_restates_each_member_and_adds_no_figure(store):
+    a = _agent(store, "Alpha", ["TMOK"])
+    b = _agent(store, "Beta", ["TMFAIL"])
+    team = _team(store, a, b)
+    agents = {x["id"]: x for x in store.list_agents()}
+    result = asyncio.run(teams.run_team(store.get_team(team["id"]), agents, query="q", symbol=None,
+                                        memory=[], executor=_ok_executor(), llm=None))
+    text = result["narrative"]
+    assert "2 members ran at the same time." in text
+    assert "Alpha answered 1 of 1: TMOK (1 row, live)." in text
+    assert "Beta answered none of its 1 function(s)." in text
+    assert "Across the team 1 function(s) answered and 1 did not; 1 answer(s) are live data." in text
+    assert text.endswith("This merge only restates the member rows above. No language model was called.")
+
+
+def test_parallel_narrative_labels_non_live_and_empty_members(store):
+    cached = {"data": [{"x": 1}], "metadata": {"data_mode": "cached"}}
+    a = _agent(store, "Alpha", ["TMOK"])
+    empty = store.save_agent({"name": "Empty", "functions": []})
+    team = _team(store, a, empty)
+    agents = {x["id"]: x for x in store.list_agents()}
+    result = asyncio.run(teams.run_team(store.get_team(team["id"]), agents, query="q", symbol=None,
+                                        memory=[], executor=_ok_executor(cached), llm=None))
+    text = result["narrative"]
+    assert "TMOK (1 row, cached)" in text
+    assert "Empty has no allowed functions, so it answered nothing." in text
+    assert "0 answer(s) are live data" in text
+
+
+def test_parallel_merged_rows_are_empty_when_nothing_ran(store):
+    result = asyncio.run(teams.run_team(
+        {"id": "t", "name": "T", "mode": "parallel", "members": ["gone"], "leader_id": None},
+        {}, query="q", symbol=None, memory=[], executor=_ok_executor(), llm=None))
+    assert result["merged"] == []
+    assert "no longer exist" in result["narrative"]
+    assert "No language model was called" in result["narrative"]

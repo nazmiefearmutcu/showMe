@@ -232,3 +232,25 @@ describe("ToolCatalog", () => {
     expect(screen.getByText(/function index is not loaded yet/)).toBeInTheDocument();
   });
 });
+
+describe("ToolCatalog row provenance", () => {
+  it("gives every row its own source label that names the function index and opens on click", () => {
+    render(<ToolCatalog entries={ENTRIES} />);
+    const rows = screen.getAllByTestId("tool-catalog-row");
+    expect(rows).toHaveLength(ENTRIES.length);
+    const labels = screen.getAllByRole("button", { name: /^Sources for / });
+    expect(labels).toHaveLength(ENTRIES.length);
+    fireEvent.click(screen.getByRole("button", { name: "Sources for Fundamentals: 1" }));
+    expect(screen.getByRole("region", { name: "Sources for Fundamentals" })).toHaveTextContent(
+      "Function index (/api/function-index)",
+    );
+    expect(screen.getByText("equity · manifest entry FA")).toBeInTheDocument();
+  });
+
+  it("keeps the row label and the row selection as separate controls", () => {
+    render(<ToolCatalog entries={ENTRIES} />);
+    fireEvent.click(screen.getByRole("button", { name: "Sources for Crypto scan: 1" }));
+    expect(screen.queryByRole("button", { name: /CRYPTO/ })).not.toBeNull();
+    expect(screen.getByRole("region", { name: "Sources for Crypto scan" })).toBeInTheDocument();
+  });
+});

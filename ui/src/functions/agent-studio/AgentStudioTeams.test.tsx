@@ -210,6 +210,25 @@ describe("Agent studio teams", () => {
     );
   });
 
+  it("shows the merged parallel result as one table with the member on every row", async () => {
+    const merged: studio.TeamRunResult = {
+      ...RUN_RESULT,
+      merged: [
+        { agent_id: "a1", agent_name: "Alpha", code: "DES", status: "ok", data_mode: "live", rows: 1, reason: "" },
+        { agent_id: "a2", agent_name: "Beta", code: "TSTX", status: "error", data_mode: "exception", rows: null, reason: "upstream down" },
+      ],
+    };
+    vi.spyOn(studio, "runStudioTeam").mockResolvedValue(merged);
+    fireEvent.click(await openTeams());
+    fireEvent.change(screen.getByRole("textbox", { name: "Query" }), { target: { value: "quote" } });
+    fireEvent.click(screen.getByRole("button", { name: "Run team" }));
+    const grid = await screen.findByRole("table", { name: "Merged parallel result" });
+    expect(within(grid).getByText("Alpha")).toBeInTheDocument();
+    expect(within(grid).getByText("TSTX")).toBeInTheDocument();
+    expect(within(grid).getByText("live")).toBeInTheDocument();
+    expect(within(grid).getByText("n/a")).toBeInTheDocument();
+  });
+
   it("does not offer a run before the team is saved", async () => {
     await openTeams();
     fireEvent.click(screen.getByRole("button", { name: "New team" }));

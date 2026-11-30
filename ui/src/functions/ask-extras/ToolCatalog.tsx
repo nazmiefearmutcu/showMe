@@ -19,6 +19,17 @@ import type { FunctionEntry } from "@/lib/sidecar";
 import { useAppStore } from "@/lib/store";
 import { copyText } from "@/lib/ask-markdown";
 import { fuzzyScore } from "@/lib/fuzzy";
+import { ProvenanceButton, type ProvenanceSource } from "../awareness/ProvenanceButton";
+
+/** Provenance of one catalogue row: the function index entry it was listed from. */
+export function rowProvenance(entry: Pick<FunctionEntry, "code" | "category">): ProvenanceSource {
+  return {
+    provider: "Function index (/api/function-index)",
+    basis: `${entry.category} · manifest entry ${entry.code}`,
+    fetched_at: null,
+    url: null,
+  };
+}
 
 export const CATALOG_ALL = "all";
 /** An agent may hold at most this many functions (backend studio limit). */
@@ -257,42 +268,52 @@ export function ToolCatalog({ entries: entriesProp, onUseInAsk, onAddToAgent }: 
                 {group.category}
               </div>
               {group.items.map((item) => (
-                <button
+                <div
                   key={item.code}
-                  type="button"
-                  aria-pressed={selected === item.code}
-                  onClick={() => {
-                    setSelected(item.code);
-                    setCopied(null);
-                    setCopyBlocked(false);
-                  }}
-                  style={{
-                    display: "flex",
-                    width: "100%",
-                    justifyContent: "space-between",
-                    gap: 8,
-                    padding: "4px 6px",
-                    fontSize: 12,
-                    background: selected === item.code ? "var(--surface-2)" : "transparent",
-                    color: "var(--text-primary)",
-                    border: "none",
-                    borderRadius: 4,
-                    textAlign: "left",
-                    cursor: "pointer",
-                  }}
+                  data-testid="tool-catalog-row"
+                  style={{ display: "flex", alignItems: "center", gap: 4, minWidth: 0 }}
                 >
-                  <span style={{ fontVariantNumeric: "tabular-nums" }}>{item.code}</span>
-                  <span
+                  <button
+                    type="button"
+                    aria-pressed={selected === item.code}
+                    onClick={() => {
+                      setSelected(item.code);
+                      setCopied(null);
+                      setCopyBlocked(false);
+                    }}
                     style={{
-                      color: "var(--text-mute)",
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                      whiteSpace: "nowrap",
+                      display: "flex",
+                      flex: 1,
+                      minWidth: 0,
+                      justifyContent: "space-between",
+                      gap: 8,
+                      padding: "4px 6px",
+                      fontSize: 12,
+                      background: selected === item.code ? "var(--surface-2)" : "transparent",
+                      color: "var(--text-primary)",
+                      border: "none",
+                      borderRadius: 4,
+                      textAlign: "left",
+                      cursor: "pointer",
                     }}
                   >
-                    {item.name}
-                  </span>
-                </button>
+                    <span style={{ fontVariantNumeric: "tabular-nums" }}>{item.code}</span>
+                    <span
+                      style={{
+                        color: "var(--text-mute)",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {item.name}
+                    </span>
+                  </button>
+                  <ProvenanceButton
+                    subject={item.name}
+                    sources={[rowProvenance(item)]}
+                  />
+                </div>
               ))}
             </div>
           ))}
