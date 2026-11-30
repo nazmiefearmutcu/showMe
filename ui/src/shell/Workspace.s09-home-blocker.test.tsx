@@ -28,26 +28,21 @@ import { resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { Workspace, choosePaneRenderer } from "./Workspace";
-import {
-  leaf,
-  useWorkspace,
-  type LeafNode,
-  type WorkspaceNode,
-} from "@/lib/workspace";
+import { leaf, useWorkspace, type LeafNode, type WorkspaceNode, childrenOf } from "@/lib/workspace";
 import { BUILTIN_PRESETS, loadBuiltinPreset } from "@/lib/builtinPresets";
 
 function collectLeafCodes(node: WorkspaceNode, out: string[] = []): string[] {
   if (node.kind === "leaf") {
     out.push(node.code);
   } else {
-    for (const child of node.children) collectLeafCodes(child, out);
+    for (const child of childrenOf(node)) collectLeafCodes(child, out);
   }
   return out;
 }
 
 function findLeafByCode(node: WorkspaceNode, code: string): LeafNode | null {
   if (node.kind === "leaf") return node.code === code ? node : null;
-  for (const child of node.children) {
+  for (const child of childrenOf(node)) {
     const hit = findLeafByCode(child, code);
     if (hit) return hit;
   }

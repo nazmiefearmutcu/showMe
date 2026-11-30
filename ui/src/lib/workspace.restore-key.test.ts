@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   leaf,
   loadWorkspace,
+  childrenOf,
   paneStateKey,
   sanitizeRestoreKey,
   serializeWorkspace,
@@ -13,7 +14,7 @@ import { buildWorkspaceFile, parseWorkspaceFile } from "./workspace-file";
 
 function leavesOf(node: ReturnType<typeof serializeWorkspace>["tree"]): LeafNode[] {
   if (node.kind === "leaf") return [node];
-  return node.children.flatMap(leavesOf);
+  return childrenOf(node).flatMap(leavesOf);
 }
 
 describe("per-pane restore key", () => {

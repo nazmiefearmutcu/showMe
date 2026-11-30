@@ -46,6 +46,7 @@ import { Skeleton } from "@/design-system";
 import "@/styles/workspace-ux.css";
 import { PaneChrome } from "./PaneChrome";
 import { PaneErrorBoundary } from "./PaneErrorBoundary";
+import { WorkspaceGrid } from "./WorkspaceGrid";
 import { PaneVisibilityContext, usePaneIntersection } from "@/lib/pane-visibility";
 
 const Welcome = lazy(() => import("@/panes/Welcome").then((m) => ({ default: m.Welcome })));
@@ -118,6 +119,9 @@ export function Workspace() {
 
 function Node({ node }: { node: WorkspaceNode }) {
   if (node.kind === "leaf") return <Leaf node={node} />;
+  if (node.kind === "grid") {
+    return <WorkspaceGrid node={node} renderTile={(tile) => <Leaf node={tile} />} />;
+  }
   return <Split node={node} />;
 }
 

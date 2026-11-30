@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { BUILTIN_PRESETS, loadBuiltinPreset } from "./builtinPresets";
-import { useWorkspace } from "./workspace";
+import { useWorkspace, childrenOf } from "./workspace";
 
 function leafCodes(node: ReturnType<typeof useWorkspace.getState>["tree"]): string[] {
   if (node.kind === "leaf") return [node.code];
-  return node.children.flatMap(leafCodes);
+  return childrenOf(node).flatMap(leafCodes);
 }
 
 describe("builtin presets", () => {

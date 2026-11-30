@@ -82,7 +82,7 @@ function CryptoTickerRow({
       <span className="wgt__num">
         <ChangeText value={tick?.changePct24h ?? null} suffix="%" />
       </span>
-      {share != null ? (
+      {share != null && !stale ? (
         <span className="wgt__num wgt__muted" title="Aggressor buy share over the last 60 s">
           {share}
         </span>
@@ -139,7 +139,7 @@ export function CryptoTickerStripTile() {
 type AskState =
   | { kind: "idle" }
   | { kind: "loading" }
-  | { kind: "ok"; envelope: AskStreamEnvelope; at: number }
+  | { kind: "ok"; envelope: AskStreamEnvelope; at: number | null }
   | { kind: "error"; message: string };
 
 export function AiQuickAskTile() {
@@ -169,11 +169,12 @@ export function AiQuickAskTile() {
         if (c.signal.aborted) return;
         setStreamed("");
         // As-of is when the answer was generated (backend stamp), not when this tab received it.
+        // Without the stamp the time stays unknown: the receive time is never shown as as-of.
         const generated = envelope.generated_at ? Date.parse(envelope.generated_at) : Number.NaN;
         setState({
           kind: "ok",
           envelope,
-          at: Number.isFinite(generated) ? generated : Date.now(),
+          at: Number.isFinite(generated) ? generated : null,
         });
       })
       .catch((err: unknown) => {
@@ -235,7 +236,13 @@ export function AiQuickAskTile() {
       ) : null}
       <TileFooter
         source="ASK assistant"
-        asOf={state.kind === "ok" ? asOfLabel(state.at) : "no answer yet"}
+        asOf={
+          state.kind === "ok"
+            ? state.at != null
+              ? asOfLabel(state.at)
+              : "time not reported"
+            : "no answer yet"
+        }
         note={
           state.kind === "ok" ? (
             <span data-testid="quick-ask-model">

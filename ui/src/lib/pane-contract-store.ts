@@ -16,7 +16,7 @@ import { useMemo } from "react";
 import { create } from "zustand";
 
 import type { DataMode } from "@/manifest/types";
-import { onWorkspaceReset, useWorkspace, type WorkspaceNode } from "./workspace";
+import { onWorkspaceReset, useWorkspace, type WorkspaceNode, childrenOf } from "./workspace";
 
 export interface PaneContractSnapshot {
   /** Honest data mode label. */
@@ -265,7 +265,7 @@ export function leafContractKeys(tree: WorkspaceNode): string[] {
       out.push(makeKey(node.code, node.symbol));
       return;
     }
-    for (const child of node.children) walk(child);
+    for (const child of childrenOf(node)) walk(child);
   };
   walk(tree);
   return out;
