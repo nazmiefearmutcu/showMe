@@ -4,7 +4,7 @@
  * default in the IVOL seed. Without a manifest the local presets stand in.
  */
 import { cleanup, render, screen, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FunctionManifest } from "@/manifest/types";
 
 const mockManifest: { value: FunctionManifest | null } = { value: null };
@@ -91,5 +91,50 @@ describe("IVOL strip from the seed manifest", () => {
     render(<IVOLPane code="IVOL" symbol="SPY" />);
     const select = screen.getByLabelText("IV method") as HTMLSelectElement;
     expect(within(select).getAllByRole("option")).toHaveLength(4);
+  });
+});
+
+describe("IVOL expiry presets and strike windows from the seed", () => {
+  const DTE_STORAGE = "showme.ivol.dte-range";
+
+  function withExpiryPresets(): FunctionManifest {
+    const base = seedWith(["provider"], 30);
+    const dteMax = {
+      name: "dte_max",
+      label: "DTE max",
+      control: "number",
+      required: false,
+      description: "DTE max",
+      options: [30, 90, 365],
+      depends_on: [],
+    } as unknown as FunctionManifest["inputs"][number];
+    return { ...base, inputs: [...base.inputs, dteMax] };
+  }
+
+  beforeEach(() => {
+    localStorage.removeItem(DTE_STORAGE);
+  });
+
+  it("offers All plus the presets the seed's dte_max options imply", () => {
+    mockManifest.value = withExpiryPresets();
+    render(<IVOLPane code="IVOL" symbol="SPY" />);
+    const group = screen.getByLabelText("Expiry range");
+    const options = within(group)
+      .getAllByRole("radio", { hidden: true })
+      .map((o) => o.textContent);
+    expect(options).toEqual(["All expiries", "1-30 days", "31-90 days", "91-365 days"]);
+  });
+
+  it("keeps a stored preset when the manifest arrives after mount, then selects it", () => {
+    localStorage.setItem(DTE_STORAGE, "30");
+    mockManifest.value = null;
+    const { rerender } = render(<IVOLPane code="IVOL" symbol="SPY" />);
+    // Before the seed loads the stored preset is not offered, but it is not overwritten either.
+    expect(localStorage.getItem(DTE_STORAGE)).toBe("30");
+    mockManifest.value = withExpiryPresets();
+    rerender(<IVOLPane code="IVOL" symbol="SPY" />);
+    const chosen = within(screen.getByLabelText("Expiry range")).getByText("1-30 days");
+    expect(chosen.getAttribute("aria-checked")).toBe("true");
+    expect(localStorage.getItem(DTE_STORAGE)).toBe("30");
   });
 });

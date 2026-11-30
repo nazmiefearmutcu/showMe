@@ -133,3 +133,116 @@ export function dteCaption(text: string, bound: "min" | "max"): string {
     return bound === "min" ? "no lower bound (seed)" : "no upper bound (seed)";
   return `${value} days (you)`;
 }
+
+/** The OVDV period controls: the realized-vol history window (lookback, or a start/end range). */
+export const OVDV_PERIOD_NAMES = ["lookback", "start_date", "end_date"] as const;
+export type OvdvPeriodName = (typeof OVDV_PERIOD_NAMES)[number];
+
+/** What the Period row holds: the lookback preset id, and the two ISO date strings ("" when blank). */
+export interface OvdvPeriodValues {
+  lookback: string;
+  start: string;
+  end: string;
+}
+
+/** Display text for a lookback preset id; unknown ids show as-is. */
+const LOOKBACK_LABELS: Record<string, string> = {
+  "1D": "1 day",
+  "5D": "5 days",
+  "1M": "1 month",
+  "3M": "3 months",
+  "1Y": "1 year",
+};
+export function ovdvLookbackLabel(id: string): string {
+  return LOOKBACK_LABELS[id] ?? id;
+}
+
+/** The lookback choices and seed default as the OVDV seed declares them. */
+export function ovdvLookbackFromSeed(
+  manifest: Pick<FunctionManifest, "inputs" | "defaults"> | null | undefined,
+): { options: string[]; seedDefault: string | null } {
+  if (!manifest) return { options: [], seedDefault: null };
+  const spec = manifest.inputs.find((input) => input.name === "lookback");
+  const options = Array.isArray(spec?.options) ? spec.options.map((o) => String(o)) : [];
+  const raw: unknown = manifest.defaults?.lookback;
+  const seedDefault = typeof raw === "string" && options.includes(raw) ? raw : null;
+  return { options, seedDefault };
+}
+
+/** True for a complete YYYY-MM-DD calendar date (what a date input yields). */
+export function isIsoDay(text: string): boolean {
+  const trimmed = text.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return false;
+  const parsed = new Date(`${trimmed}T00:00:00Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === trimmed;
+}
+
+/**
+ * Query parameters for the Period row. A date range overrides the lookback, so when a
+ * start date is set the lookback is not sent. Blank or incomplete dates are not sent.
+ * The seed's default lookback sends nothing.
+ */
+export function ovdvPeriodRequestParams(
+  values: OvdvPeriodValues,
+  seedLookback: string | null,
+): { lookback?: string; start_date?: string; end_date?: string } {
+  const out: { lookback?: string; start_date?: string; end_date?: string } = {};
+  const start = values.start.trim();
+  const end = values.end.trim();
+  if (!isIsoDay(start) && values.lookback && values.lookback !== seedLookback) {
+    out.lookback = values.lookback;
+  }
+  if (isIsoDay(start)) out.start_date = start;
+  if (isIsoDay(end)) out.end_date = end;
+  return out;
+}
+
+/**
+ * Caption for the Period row: the applied history in words. Dates say they override the
+ * lookback; an end date alone counts the lookback back from it; otherwise the lookback
+ * is shown next to the seed default it replaced.
+ */
+export function ovdvPeriodCaption(values: OvdvPeriodValues, seedLookback: string | null): string {
+  const start = values.start.trim();
+  const end = values.end.trim();
+  const startSet = isIsoDay(start);
+  const endSet = isIsoDay(end);
+  if (startSet) {
+    const to = endSet ? end : "the latest close";
+    return `From ${start} to ${to} (dates override the lookback)`;
+  }
+  const lookbackText = ovdvLookbackLabel(values.lookback);
+  if (endSet) return `${lookbackText} of history back from ${end}`;
+  return sourceCaption({
+    current: lookbackText,
+    defaultLabel: seedLookback ? ovdvLookbackLabel(seedLookback) : lookbackText,
+    isDefault: values.lookback === seedLookback,
+  });
+}
+
+/** The history window the backend applied, from the OVDV payload's `history` block. */
+export interface OvdvAppliedHistory {
+  source?: string | null;
+  lookback?: string | null;
+  lookback_source?: string | null;
+  start_date?: string | null;
+  end_date?: string | null;
+}
+
+/**
+ * Caption for the Period row from what the backend actually applied. The row shows this
+ * once a response arrives, so an inverted or malformed range (ignored by the backend) is
+ * never described as applied; its warning is listed beside the controls.
+ */
+export function ovdvAppliedPeriodCaption(history: OvdvAppliedHistory): string {
+  const start = history.start_date ?? null;
+  const end = history.end_date ?? null;
+  if (history.source === "date_range" && start) {
+    return `From ${start} to ${end ?? "the latest close"} (dates override the lookback)`;
+  }
+  if (!history.lookback) return "History window not reported";
+  const lookbackText = ovdvLookbackLabel(history.lookback);
+  const seedNote = history.lookback_source === "seed_default" ? " (seed default)" : "";
+  if (end) return `${lookbackText} of history back from ${end}${seedNote}`;
+  return `${lookbackText} of history${seedNote}`;
+}

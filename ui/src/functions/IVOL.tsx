@@ -54,7 +54,7 @@ import {
 import { useFunction } from "@/lib/useFunction";
 import { SymbolBar } from "@/shell/SymbolBar";
 import { useVisibilityTick } from "@/lib/useVisibilityTick";
-import { usePersistentOption } from "@/functions/function-control-state";
+import { usePersistentOption, usePersistentString } from "@/functions/function-control-state";
 import { useManifest } from "@/manifest/registry";
 import { Segmented } from "@/viz";
 import { FunctionControlGroup, LoadStatePill } from "./function-controls";
@@ -84,14 +84,18 @@ import {
 import { SparseGridBadge } from "./surface/SparseGridBadge";
 import {
   buildSurface,
-  DTE_RANGE_IDS,
-  DTE_RANGES,
+  DTE_ALL,
+  DTE_ALL_LABEL,
+  dteBandsFromBounds,
+  dteRangeIds,
+  dteRangeLabel,
   LIQUIDITY_LABELS,
   LIQUIDITY_METRICS,
+  numericDefault,
   parseSurfaceAnalytics,
   SURFACE_KIND_LABELS,
   SURFACE_KINDS,
-  WINDOW_OPTIONS,
+  windowOptionsFromSeed,
   X_AXIS_LABELS,
   type ChainCell,
   type DteRange,
@@ -107,6 +111,8 @@ const LIQUIDITY_STORAGE_KEY = "showme.ivol.liquidity-metric";
 const AXIS_STORAGE_KEY = "showme.ivol.x-axis";
 const DTE_STORAGE_KEY = "showme.ivol.dte-range";
 const WINDOW_STORAGE_KEY = "showme.ivol.strike-window";
+// Only used before the IVOL seed manifest is registered; the seed default is the live value.
+const IVOL_WINDOW_FALLBACK_PCT = 30;
 const VIEW_STORAGE_KEY = "showme.ivol.surface-view";
 const IV_METHOD_STORAGE_KEY = "showme.ivol.iv-method";
 const REFRESH_MS = 60_000;
@@ -293,7 +299,6 @@ interface SmileRow {
 }
 
 const SURFACE_OPTIONS = SURFACE_KINDS.map((id) => ({ id, label: SURFACE_KIND_LABELS[id] }));
-const DTE_OPTIONS = DTE_RANGE_IDS.map((id) => ({ id, label: DTE_RANGES[id].label }));
 const LIQUIDITY_OPTIONS = LIQUIDITY_METRICS.map((id) => ({ id, label: LIQUIDITY_LABELS[id] }));
 const AXIS_OPTIONS = X_AXES.map((id) => ({ id, label: X_AXIS_LABELS[id] }));
 
@@ -301,15 +306,36 @@ export function IVOLPane({ code, symbol }: FunctionPaneProps) {
   // Visibility-aware 60s poll (refetch trigger only — never a fetch param).
   const tick = useVisibilityTick(REFRESH_MS);
 
-  const [dteRange, setDteRange] = usePersistentOption<DteRange>(DTE_STORAGE_KEY, DTE_RANGE_IDS, "all");
+  // The strip is generated from the IVOL seed manifest: the expiry presets (dte_max
+  // options), the strike windows (strike_window_pct options) and the seed default window.
+  const manifest = useManifest(code);
+  const dteSpec = manifest?.inputs.find((i) => i.name === "dte_max");
+  const dteBands = useMemo(() => dteBandsFromBounds(dteSpec?.options), [dteSpec]);
+  const dteIds = useMemo(() => dteRangeIds(dteBands), [dteBands]);
+  const dteOptions = useMemo(
+    () => dteIds.map((id) => ({ id, label: dteRangeLabel(id, dteBands) })),
+    [dteIds, dteBands],
+  );
+  // The stored preset is kept as written and checked against the seed's presets at render:
+  // the manifest loads after mount, so a stored preset must not be reset before it arrives.
+  const [storedDte, setStoredDte] = usePersistentString(DTE_STORAGE_KEY, DTE_ALL);
+  const dteRange: DteRange = dteIds.includes(storedDte) ? storedDte : DTE_ALL;
+  const setDteRange = setStoredDte;
+  const windowSpec = manifest?.inputs.find((i) => i.name === "strike_window_pct");
+  const seedWindow = numericDefault(manifest?.defaults?.strike_window_pct, IVOL_WINDOW_FALLBACK_PCT);
+  const windowOptions = useMemo(() => windowOptionsFromSeed(windowSpec?.options), [windowSpec]);
+  const windowChoices = windowOptions.length > 0 ? windowOptions : [seedWindow];
   // The IV method choices in the strip come from the IVOL seed manifest's
   // iv_method options. Until it loads, the local list stands in (same values).
-  const manifest = useManifest(code);
   const seedIvMethods = useMemo(
     () => ivMethodsFromSeed(manifest?.inputs.find((i) => i.name === "iv_method")?.options?.map(String)),
     [manifest],
   );
-  const [windowPct, setWindowPct] = usePersistentOption<WindowPct>(WINDOW_STORAGE_KEY, WINDOW_OPTIONS, 30);
+  const [storedWindow, setStoredWindow] = usePersistentString(WINDOW_STORAGE_KEY, String(seedWindow));
+  const storedWindowNum = Number(storedWindow);
+  const windowPct: WindowPct =
+    storedWindow.trim() !== "" && windowChoices.includes(storedWindowNum) ? storedWindowNum : seedWindow;
+  const setWindowPct = (next: WindowPct) => setStoredWindow(String(next));
   const [ivMethod, setIvMethod] = usePersistentOption<IvMethod>(
     IV_METHOD_STORAGE_KEY,
     IV_METHOD_IDS,
@@ -324,9 +350,9 @@ export function IVOLPane({ code, symbol }: FunctionPaneProps) {
       underlying: symbol,
       strike_window_pct: windowPct,
       ...ivMethodRequestParams(ivMethod),
-      ...dteRequestParams(dteRange),
+      ...dteRequestParams(dteRange, dteBands),
     }),
-    [symbol, ivMethod, dteRange, windowPct],
+    [symbol, ivMethod, dteRange, dteBands, windowPct],
   );
   const { state, data, error, refetch } = useFunction<unknown>({
     code,
@@ -450,12 +476,13 @@ export function IVOLPane({ code, symbol }: FunctionPaneProps) {
         liquidity,
         xAxis,
         dte: dteRange,
+        bands: dteBands,
         windowPct,
         nowMs,
       }),
     // nowMs is read once per payload change: the DTE buckets do not need sub-day updates.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [kind, analytics, surfaceCells, spot, liquidity, xAxis, dteRange, windowPct, payload],
+    [kind, analytics, surfaceCells, spot, liquidity, xAxis, dteRange, dteBands, windowPct, payload],
   );
   // The provider IV grid under a local-vol surface, built with the same filters.
   const ivSource = useMemo(
@@ -469,12 +496,13 @@ export function IVOLPane({ code, symbol }: FunctionPaneProps) {
             liquidity,
             xAxis,
             dte: dteRange,
+            bands: dteBands,
             windowPct,
             nowMs,
           })
         : null,
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [kind, analytics, surfaceCells, spot, liquidity, xAxis, dteRange, windowPct, payload],
+    [kind, analytics, surfaceCells, spot, liquidity, xAxis, dteRange, dteBands, windowPct, payload],
   );
 
   const frontLabel = String(series[0]?.t ?? expiries[0] ?? "front");
@@ -706,13 +734,13 @@ export function IVOLPane({ code, symbol }: FunctionPaneProps) {
                     <span style={sectionLabel}>Expiries</span>
                     <span style={sourceStyle}>
                       {sourceCaption({
-                        current: DTE_RANGES[dteRange].label,
-                        defaultLabel: DTE_RANGES.all.label,
-                        isDefault: dteRange === "all",
+                        current: dteRangeLabel(dteRange, dteBands),
+                        defaultLabel: DTE_ALL_LABEL,
+                        isDefault: dteRange === DTE_ALL,
                       })}
                     </span>
                     <Segmented<DteRange>
-                      options={DTE_OPTIONS}
+                      options={dteOptions}
                       value={dteRange}
                       onChange={setDteRange}
                       ariaLabel="Expiry range"
@@ -725,8 +753,8 @@ export function IVOLPane({ code, symbol }: FunctionPaneProps) {
                         <span style={sourceStyle}>
                           {sourceCaption({
                             current: windowPct === 0 ? "All strikes" : `± ${windowPct}% of spot`,
-                            defaultLabel: "± 30% of spot",
-                            isDefault: windowPct === 30,
+                            defaultLabel: `± ${seedWindow}% of spot`,
+                            isDefault: windowPct === seedWindow,
                           })}
                         </span>
                         <select
@@ -735,7 +763,7 @@ export function IVOLPane({ code, symbol }: FunctionPaneProps) {
                           onChange={(e) => setWindowPct(Number(e.target.value) as WindowPct)}
                           style={selectStyle}
                         >
-                          {WINDOW_OPTIONS.map((w) => (
+                          {windowChoices.map((w) => (
                             <option key={w} value={w}>
                               {w === 0 ? "All strikes" : `± ${w}% of spot`}
                             </option>

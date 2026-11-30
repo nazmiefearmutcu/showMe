@@ -4,7 +4,7 @@
  * say seed default or user choice, and a DTE window with no tenor shows the reason.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { FunctionManifest, InputSpec } from "@/manifest/types";
 
 interface MockFnState {
@@ -99,8 +99,16 @@ function seedManifest(): FunctionManifest {
         unit: "vol",
         description: "Optional 25-delta butterfly.",
       }),
+      spec("lookback", {
+        label: "Lookback",
+        control: "select",
+        options: ["1D", "5D", "1M", "3M", "1Y"],
+        description: "Realized-vol history window.",
+      }),
+      spec("start_date", { label: "Start date", control: "text", description: "First day." }),
+      spec("end_date", { label: "End date", control: "text", description: "Last day." }),
     ],
-    defaults: { strike_window_pct: 0, iv_method: "realized_stdev" },
+    defaults: { strike_window_pct: 0, iv_method: "realized_stdev", lookback: "1Y" },
   } as unknown as FunctionManifest;
 }
 
@@ -334,5 +342,78 @@ describe("OVDV control strip", () => {
     render(<OVDVPane code="OVDV" />);
     expect(screen.getByText("Check the OVDV controls")).toBeTruthy();
     expect(screen.getByText(/iv_method 'newton' is not supported/)).toBeTruthy();
+  });
+});
+
+describe("OVDV Period row: lookback presets and a start/end date range", () => {
+  it("offers the seed's lookback presets and sends nothing at the seed default", () => {
+    render(<OVDVPane code="OVDV" />);
+    const row = screen.getByTestId("ovdv-period-row");
+    expect(row.textContent).toContain("default 1 year (seed)");
+    const lookback = within(screen.getByLabelText("Lookback"));
+    expect(lookback.getByRole("button", { name: "3 months" })).toBeTruthy();
+    expect(lastParams()).toEqual({ pair: "EURUSD" });
+  });
+
+  it("sends the lookback the user picks and persists it", () => {
+    render(<OVDVPane code="OVDV" />);
+    fireEvent.click(within(screen.getByLabelText("Lookback")).getByRole("button", { name: "3 months" }));
+    expect(lastParams()).toEqual({ pair: "EURUSD", lookback: "3M" });
+    expect(localStorage.getItem("showme.ovdv.lookback")).toBe("3M");
+  });
+
+  it("sends a start date and says it overrides the lookback", () => {
+    render(<OVDVPane code="OVDV" />);
+    fireEvent.change(screen.getByLabelText("Start date"), { target: { value: "2026-06-01" } });
+    expect(lastParams()).toEqual({ pair: "EURUSD", start_date: "2026-06-01" });
+    expect(screen.getByTestId("ovdv-period-row").textContent).toContain(
+      "From 2026-06-01 to the latest close (dates override the lookback)",
+    );
+  });
+
+  it("sends the end date with the lookback that counts back from it", () => {
+    render(<OVDVPane code="OVDV" />);
+    fireEvent.click(within(screen.getByLabelText("Lookback")).getByRole("button", { name: "1 month" }));
+    fireEvent.change(screen.getByLabelText("End date"), { target: { value: "2026-09-30" } });
+    expect(lastParams()).toEqual({ pair: "EURUSD", lookback: "1M", end_date: "2026-09-30" });
+  });
+
+  it("clears both dates and returns to the lookback", () => {
+    render(<OVDVPane code="OVDV" />);
+    fireEvent.change(screen.getByLabelText("Start date"), { target: { value: "2026-06-01" } });
+    fireEvent.click(screen.getByRole("button", { name: "Clear dates" }));
+    expect(lastParams()).toEqual({ pair: "EURUSD" });
+    expect((screen.getByLabelText("Start date") as HTMLInputElement).value).toBe("");
+  });
+
+  it("states the window the backend applied, not the typed dates it ignored", () => {
+    const base = okPayload();
+    mockFn.data = {
+      ...base,
+      data: {
+        ...base.data,
+        history: {
+          source: "lookback",
+          lookback: "1Y",
+          lookback_source: "seed_default",
+          start_date: null,
+          end_date: null,
+          warnings: ["start_date is after end_date, so the date range is ignored."],
+        },
+      },
+    } as typeof mockFn.data;
+    render(<OVDVPane code="OVDV" />);
+    fireEvent.change(screen.getByLabelText("Start date"), { target: { value: "2026-09-01" } });
+    fireEvent.change(screen.getByLabelText("End date"), { target: { value: "2026-06-01" } });
+    const caption = screen.getByTestId("ovdv-period-caption").textContent ?? "";
+    expect(caption).toBe("1 year of history (seed default)");
+    expect(caption).not.toContain("dates override");
+  });
+
+  it("keeps the stored lookback in place when the seed does not offer it", () => {
+    localStorage.setItem("showme.ovdv.lookback", "10Y");
+    render(<OVDVPane code="OVDV" />);
+    expect(lastParams()).toEqual({ pair: "EURUSD" });
+    expect(screen.getByTestId("ovdv-period-row").textContent).toContain("default 1 year (seed)");
   });
 });

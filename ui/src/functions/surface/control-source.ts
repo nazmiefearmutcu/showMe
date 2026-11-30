@@ -6,7 +6,7 @@
  * current value came from the seed default or from the user. Nothing here invents
  * a value; an unset control sends nothing and the backend default applies.
  */
-import { DTE_RANGES, type DteRange } from "./surface-grid";
+import { DTE_ALL, type DteBand, type DteRange } from "./surface-grid";
 
 /** IV solver choices. "provider" keeps the vol the option chain reports (the seed default). */
 export const IV_METHOD_IDS = ["provider", "newton", "bisection", "brent"] as const;
@@ -30,11 +30,18 @@ export const IV_METHOD_NOTES: Record<IvMethod, string> = {
   brent: "Each chain mid is re-solved with Brent's root finder over the same bracket.",
 };
 
-/** Query parameters for the DTE range. "All expiries" sends nothing. */
-export function dteRequestParams(range: DteRange): { dte_min?: number; dte_max?: number } {
-  if (range === "all") return {};
-  const { min, max } = DTE_RANGES[range];
-  return { dte_min: min, dte_max: max };
+/**
+ * Query parameters for the DTE range. "All expiries" sends nothing; a preset sends the
+ * band the seed-derived table holds for it (an unknown id sends nothing either).
+ */
+export function dteRequestParams(
+  range: DteRange,
+  bands: Record<string, DteBand> = {},
+): { dte_min?: number; dte_max?: number } {
+  if (range === DTE_ALL) return {};
+  const band = bands[range];
+  if (!band) return {};
+  return { dte_min: band.min, dte_max: band.max };
 }
 
 /** Query parameter for the IV method. The seed default ("provider") sends nothing. */
