@@ -165,6 +165,30 @@ describe("VSLPane", () => {
     expect(lastParams).toEqual({ view: "lookup", imo: "", mmsi: "" });
   });
 
+  it("refuses a lookup over the per-kind limit before any request, and names the count", () => {
+    setPayload(undefined);
+    render(<VSLPane code="VSL" />);
+    fireEvent.click(screen.getByRole("button", { name: "IMO / MMSI" }));
+    const many = Array.from({ length: 51 }, (_, i) => String(9000000 + i)).join(", ");
+    fireEvent.change(screen.getByLabelText("IMO numbers"), { target: { value: many } });
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    expect(screen.getByRole("alert").textContent).toContain("Up to 50 IMO numbers per lookup; you entered 51.");
+    expect(lastParams).toEqual({ view: "lookup", imo: "", mmsi: "" });
+  });
+
+  it("names the IMO numbers the server did not look up", () => {
+    setPayload({
+      status: "ok",
+      not_found: [],
+      not_looked_up: ["9000050"],
+      vessels: [],
+      sources: [],
+    } as unknown as VslPayload);
+    render(<VSLPane code="VSL" />);
+    fireEvent.click(screen.getByRole("button", { name: "IMO / MMSI" }));
+    expect(screen.getByText(/Not looked up \(over the 50-per-kind limit\): 9000050/)).toBeTruthy();
+  });
+
   it("applies a port query after a pause while typing, and not for text under three characters", () => {
     vi.useFakeTimers();
     try {

@@ -93,6 +93,12 @@ def parse_id_list(raw: str | None, *, kind: str, limit: int = MAX_IMO_LOOKUP) ->
     return valid, rejected
 
 
+def overflow_ids(raw: str | None, *, kind: str) -> list[str]:
+    """Well-formed identifiers beyond the per-request lookup limit: they are named, never silently dropped."""
+    valid, _ = parse_id_list(raw, kind=kind, limit=10**9)
+    return valid[MAX_IMO_LOOKUP:]
+
+
 def parse_ais_time(raw: Any) -> str | None:
     """Normalise an AIS ``time_utc`` string to ``YYYY-MM-DDTHH:MM:SSZ``; None when unreadable."""
     if not isinstance(raw, str):

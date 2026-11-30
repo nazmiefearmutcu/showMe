@@ -103,6 +103,7 @@ export interface VslPayload {
   cache?: { newest_stored_utc: string | null; age_min: number | null } | null;
   vessels?: VslVessel[];
   not_found?: string[];
+  not_looked_up?: string[];
   rejected?: string[];
   total?: number;
   kpis?: {
@@ -212,6 +213,9 @@ export function vesselMarkers(vessels: readonly VslVessel[]): VslMapMarker[] {
     ],
   }));
 }
+
+/** Per-kind lookup limit; mirrors the server's maritime_model.MAX_IMO_LOOKUP. */
+export const MAX_LOOKUP_IDS = 50;
 
 /** Parses the id tokens typed in the lookup box, mirroring the server rule (7 or 9 digits). */
 export function splitIds(

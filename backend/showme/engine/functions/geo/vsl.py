@@ -292,6 +292,7 @@ class VSLFunction(BaseFunction):
         found_imos = {str(v["imo"]) for v in found_static if v.get("imo")}
         found_mmsis = {str(v["mmsi"]) for v in found_static}
         not_found = [i for i in imos if i not in found_imos] + [m for m in mmsis if m not in found_mmsis]
+        not_looked_up = mm.overflow_ids(params.get("imo"), kind="imo") + mm.overflow_ids(params.get("mmsi"), kind="mmsi")
         key_info = aisstream.key_status()
         if rows:
             status = "ok"
@@ -304,10 +305,17 @@ class VSLFunction(BaseFunction):
             "reason": key_info["reason"] if status == "key_missing" else None,
             "vessels": [_vessel_public(r, now) for r in rows],
             "not_found": not_found,
+            "not_looked_up": not_looked_up,
             "rejected": bad_imo + bad_mmsi,
             "as_of": max((r["ts"] for r in rows if r.get("ts")), default=None),
             "sources": [{"id": "local_store", "status": "ok" if rows else "empty", "count": len(rows)}],
-            "notes": ["Static data (name, IMO, destination) comes from AIS message type 5 and is cached locally."],
+            "notes": [
+                "Static data (name, IMO, destination) comes from AIS message type 5 and is cached locally.",
+                *(
+                    [f"{len(not_looked_up)} numbers beyond the {mm.MAX_IMO_LOOKUP}-per-kind limit were not looked up."]
+                    if not_looked_up else []
+                ),
+            ],
             "next_actions": [],
         }
 

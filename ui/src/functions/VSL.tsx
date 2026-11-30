@@ -35,6 +35,7 @@ import {
   formatAsOf,
   formatCount,
   formatKn,
+  MAX_LOOKUP_IDS,
   hasPosition,
   splitIds,
   type VslPayload,
@@ -786,6 +787,11 @@ export function VSLPane({ code }: FunctionPaneProps) {
               Not found in the local store: {payload?.not_found?.join(", ")}
             </div>
           )}
+          {view === "lookup" && (payload?.not_looked_up?.length ?? 0) > 0 && (
+            <div className="vsl-notice vsl-notice--muted" role="status">
+              Not looked up (over the {MAX_LOOKUP_IDS}-per-kind limit): {payload?.not_looked_up?.join(", ")}
+            </div>
+          )}
           {view === "routes" &&
             (routes.length > 0 ? (
               <DataGrid
@@ -866,6 +872,10 @@ function lookupProblem(s: Submitted): string | null {
   const mmsi = splitIds(s.mmsi, 9);
   if (!imo.valid.length && !mmsi.valid.length)
     return "Enter at least one 7-digit IMO or 9-digit MMSI.";
+  if (imo.valid.length > MAX_LOOKUP_IDS)
+    return `Up to ${MAX_LOOKUP_IDS} IMO numbers per lookup; you entered ${imo.valid.length}.`;
+  if (mmsi.valid.length > MAX_LOOKUP_IDS)
+    return `Up to ${MAX_LOOKUP_IDS} MMSI numbers per lookup; you entered ${mmsi.valid.length}.`;
   const bad = [...imo.rejected, ...mmsi.rejected];
   return bad.length ? `Not a valid IMO or MMSI: ${bad.join(", ")}` : null;
 }
