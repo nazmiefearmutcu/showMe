@@ -317,3 +317,97 @@ def test_order_history_loader_carries_only_a_positive_touch(db) -> None:
     fills = {f["order_id"]: f for f in TCAFunction()._load_fills(symbol="BTCUSDT", broker=None, limit=50)}
     assert fills["tc-zero"]["touch_px"] is None
     assert fills["tc-good"]["touch_px"] == pytest.approx(100.0)
+
+
+# ── algo child fills: broker fill ingestion matches the child by order_id ───
+
+
+class FillingBroker(FakeBroker):
+    """A broker whose open and closed order reads report the children it placed."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.open_rows: list[dict] = []
+        self.closed_rows: list[dict] = []
+
+    async def get_open_orders(self):
+        return list(self.open_rows)
+
+    async def get_closed_orders(self, limit: int = 200):
+        return list(self.closed_rows)
+
+
+def test_algo_child_fill_from_open_orders_reaches_touch_tca(db, monkeypatch) -> None:
+    """An algo child's broker fill lands on its own row and TCA measures it on the touch basis."""
+    from showme.engine.functions.trade import _funcs
+
+    monkeypatch.setattr(order_touch, "touch_at_submit", _touch_fetcher(100.2))
+    _capture_audit(monkeypatch)
+    broker = FillingBroker()
+    engine = ae.AlgoEngine(broker)
+    parent = ae.ParentOrder(instrument=_instrument(), side=OrderSide.BUY, quantity=2.0, algo="TWAP")
+    asyncio.run(engine._run_schedule(parent, [{"offset_s": 0, "qty": 1.0}, {"offset_s": 0, "qty": 1.0}]))
+    assert {r["order_id"] for r in order_history.list_orders(limit=50)} == {"child-1", "child-2"}
+
+    # The orders view polls the adapter; child-1 is listed with its broker execution average.
+    broker.open_rows = [
+        {"order_id": "child-1", "status": "filled", "filled_qty": 1.0, "avg_fill_px": 100.5},
+    ]
+    asyncio.run(_funcs.AIMFunction()._ingest_fills("fake_broker", broker, list(broker.open_rows)))
+
+    data = _tca(monkeypatch)
+    rows = {r["order_id"]: r for r in data["rows"]}
+    # child-1 is a fill with a touch: (100.5 - 100.2) / 100.2 * 10000 bp, positive = worse.
+    assert rows["child-1"]["touch_slippage_bps"] == pytest.approx((100.5 - 100.2) / 100.2 * 1e4, abs=0.01)
+    assert rows["child-1"]["touch_price"] == pytest.approx(100.2)
+    # child-2 has no execution yet, so it is not a fill and is not counted on the touch basis.
+    assert "child-2" not in rows
+    assert data["summary"]["touch_n"] == 1
+
+
+def test_algo_child_fill_from_closed_orders_reaches_touch_tca(db, monkeypatch) -> None:
+    """A child that left the open list is matched by order_id in the closed-order read."""
+    from showme.engine.functions.trade import _funcs
+
+    monkeypatch.setattr(order_touch, "touch_at_submit", _touch_fetcher(100.2))
+    _capture_audit(monkeypatch)
+    monkeypatch.setattr(_funcs, "_CLOSED_LOOKUP_LAST", {})
+    broker = FillingBroker()
+    engine = ae.AlgoEngine(broker)
+    parent = ae.ParentOrder(instrument=_instrument(), side=OrderSide.SELL, quantity=1.0, algo="TWAP")
+    asyncio.run(engine._run_schedule(parent, [{"offset_s": 0, "qty": 1.0}]))
+
+    broker.open_rows = []
+    broker.closed_rows = [
+        {"order_id": "child-1", "status": "filled", "filled_qty": 1.0, "avg_fill_px": 100.0},
+    ]
+    asyncio.run(_funcs.AIMFunction()._ingest_fills("fake_broker", broker, []))
+
+    data = _tca(monkeypatch)
+    row = next(r for r in data["rows"] if r["order_id"] == "child-1")
+    # SELL: a fill below the touch is worse, so the sign flips: (100.2 - 100.0) / 100.2 * 1e4.
+    assert row["touch_slippage_bps"] == pytest.approx((100.2 - 100.0) / 100.2 * 1e4, abs=0.01)
+    assert row["touch_slippage_bps"] > 0
+
+
+def test_algo_child_with_no_matching_broker_identity_stays_unfilled(db, monkeypatch) -> None:
+    """A fill reported by an adapter with another identity never lands on the child row."""
+    from showme.engine.functions.trade import _funcs
+
+    monkeypatch.setattr(order_touch, "touch_at_submit", _touch_fetcher(100.2))
+    _capture_audit(monkeypatch)
+    monkeypatch.setattr(_funcs, "_CLOSED_LOOKUP_LAST", {})
+    broker = FillingBroker()
+    engine = ae.AlgoEngine(broker)
+    parent = ae.ParentOrder(instrument=_instrument(), side=OrderSide.BUY, quantity=1.0, algo="TWAP")
+    asyncio.run(engine._run_schedule(parent, [{"offset_s": 0, "qty": 1.0}]))
+
+    # The adapter that reports the fill answers to a different name, so its identities
+    # (config key and .name) do not include the name the child was stored under.
+    other = FakeBroker()
+    other.name = "other_adapter"
+    broker.open_rows = [{"order_id": "child-1", "status": "filled", "filled_qty": 1.0, "avg_fill_px": 100.5}]
+    asyncio.run(_funcs.AIMFunction()._ingest_fills("other_adapter", other, list(broker.open_rows)))
+
+    data = _tca(monkeypatch)
+    assert all(r["order_id"] != "child-1" for r in data["rows"])

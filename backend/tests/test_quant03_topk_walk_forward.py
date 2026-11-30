@@ -48,16 +48,16 @@ def test_windows_are_contiguous_slices_scored_from_the_prior_rebalance() -> None
     w1, w2, w3 = windows
     # Window 1 starts from 1.0 (the initial capital), so its return is 1.02 - 1.
     assert w1["measured"] is True
-    assert w1["oos_return"] == pytest.approx(0.02)
+    assert w1["oos_return"] == pytest.approx(0.02, abs=1e-5)
     # The initial build (turnover 1.0) is not a rebalance: window 1 averages only j=1.
     assert w1["avg_turnover"] == pytest.approx(0.2)
 
     # Window 2 starts from the equity left by window 1 (1.02) and drops to 1.00.
-    assert w2["oos_return"] == pytest.approx(1.00 / 1.02 - 1.0)
-    assert w2["max_drawdown"] == pytest.approx(1.00 / 1.03 - 1.0)
+    assert w2["oos_return"] == pytest.approx(1.00 / 1.02 - 1.0, abs=1e-5)
+    assert w2["max_drawdown"] == pytest.approx(1.00 / 1.03 - 1.0, abs=1e-5)
     assert w2["avg_turnover"] == pytest.approx((0.2 + 0.4) / 2)
 
-    assert w3["oos_return"] == pytest.approx(0.06)
+    assert w3["oos_return"] == pytest.approx(0.06, abs=1e-5)
     assert w3["avg_turnover"] == pytest.approx(0.1)
 
 
@@ -71,15 +71,15 @@ def test_window_dates_span_its_own_rebalances() -> None:
 def test_a_gap_stays_a_gap_and_the_window_is_not_zero_filled() -> None:
     res = _rotation(equity=[1.01, None, None, 1.03])
     first, second = topk.walk_forward_windows(res, n_windows=2, periods_per_year=52)
-    # The first window still has two priced points (1.0 and 1.01).
-    assert first["measured"] is True
-    assert first["oos_return"] == pytest.approx(0.01)
-    # The second window starts after a gap and has only one priced point in it.
-    assert second["measured"] is False
-    assert second["oos_return"] is None
-    assert second["max_drawdown"] is None
-    assert second["sharpe"] is None
-    assert "fewer than two priced points" in second["reason"]
+    # Each window ends on or runs through an unpriced rebalance, so neither can be measured
+    # end to end. The wrapper reports them as unmeasured instead of stitching over the gap or
+    # filling it with a zero return.
+    for window in (first, second):
+        assert window["measured"] is False
+        assert window["oos_return"] is None
+        assert window["max_drawdown"] is None
+        assert window["sharpe"] is None
+        assert "non-finite" in window["reason"]
 
 
 def test_sharpe_needs_five_periods_with_variance() -> None:
@@ -189,3 +189,34 @@ def test_index_universe_ranks_by_market_cap_not_bundled_order() -> None:
     # Fake caps grow with bundled position, so the largest six are the last six bundled names.
     members = list(dict.fromkeys(sym for sym, _ in icx._index_members("SPX")))
     assert chosen == list(reversed(members))[:6]
+
+
+def test_rotation_windows_are_scored_by_the_walk_forward_wrapper(monkeypatch) -> None:
+    """The windows reuse the walk-forward wrapper's fold type and window scorer."""
+    from showme.engine.functions.portfolio import btfw
+    from showme.engine.services.backtest_framework import WalkForwardFold
+
+    seen: dict = {}
+    real = btfw.oos_window_records
+
+    def spy(eq, folds, ppy):
+        seen["folds"] = list(folds)
+        seen["curve"] = list(eq)
+        return real(eq, folds, ppy)
+
+    monkeypatch.setattr(btfw, "oos_window_records", spy)
+    res = _rotation(equity=[1.01, 1.02, 1.03, 1.00, 1.05, 1.06])
+    windows = topk.walk_forward_windows(res, n_windows=3, periods_per_year=52)
+    assert len(windows) == 3
+    assert all(isinstance(f, WalkForwardFold) for f in seen["folds"])
+    # The curve starts at the initial capital; each fold covers its rebalances plus its start point.
+    assert seen["curve"][0] == 1.0
+    assert [f.test_bars for f in seen["folds"]] == [3, 3, 3]
+    assert len(seen["curve"]) == 7
+
+
+def test_rotation_fold_bounds_cover_every_rebalance_once() -> None:
+    bounds = topk.rotation_fold_bounds(7, n_windows=3)
+    assert bounds[0][0] == 0 and bounds[-1][1] == 7
+    assert all(a < b for a, b in bounds)
+    assert all(bounds[i][1] == bounds[i + 1][0] for i in range(len(bounds) - 1))

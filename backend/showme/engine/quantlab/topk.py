@@ -174,10 +174,24 @@ WALK_FORWARD_METHOD = "sequential_oos_windows"
 WALK_FORWARD_NOTE = (
     "The rotation fits nothing: the score expression, K, n_drop and the rebalance cadence are "
     "fixed inputs. Every window is therefore out of sample by construction. Windows are "
-    "contiguous slices of the rotation's own equity path, scored with the same metrics as the "
-    "walk-forward runs. WalkForwardBacktest is not used because it fits one bar series per "
-    "strategy and cannot take a cross-section of names."
+    "contiguous slices of the rotation's own equity path. Each slice is a walk-forward fold "
+    "(WalkForwardFold) scored by the walk-forward wrapper's window metrics (btfw.oos_window_records), "
+    "because WalkForwardBacktest itself fits one bar series per strategy and cannot take a "
+    "cross-section of names."
 )
+
+
+def rotation_fold_bounds(n_entries: int, n_windows: int = 4) -> list[tuple[int, int]]:
+    """Contiguous rebalance index ranges [a, b) for the walk-forward windows.
+
+    The split matches the walk-forward wrapper's equal-length fold layout. The count is capped
+    by the number of rebalances, so every window holds at least one rebalance.
+    """
+    if n_entries < 2 or n_windows < 1:
+        return []
+    n = min(int(n_windows), n_entries)
+    cuts = [round(i * n_entries / n) for i in range(n + 1)]
+    return [(cuts[w], cuts[w + 1]) for w in range(n)]
 
 
 def walk_forward_windows(
@@ -187,54 +201,63 @@ def walk_forward_windows(
 ) -> list[dict]:
     """Split the rotation into sequential out-of-sample windows and score each one.
 
-    Window w covers rebalances [a, b). Its path starts at the equity left by the previous
-    rebalance (1.0 for the first window) and runs through the window's own rebalances.
-    A window with fewer than two priced points reports measured=false with the reason,
-    never a zero return. Turnover averages the window's rebalances and leaves out the
-    initial build, which is not a rebalance.
+    Window w covers rebalances [a, b). Its curve starts at the equity left by the previous
+    rebalance (1.0 for the first window) and runs through the window's own rebalances. The
+    curve is handed to the walk-forward wrapper as WalkForwardFold objects, and the window
+    metrics come from btfw.oos_window_records, so a gap stays a gap (measured=false with the
+    reason) and is never zero-filled. Turnover averages the window's rebalances and leaves out
+    the initial build, which is not a rebalance.
     """
-    n_entries = len(result.equity)
-    if n_entries < 2 or n_windows < 1:
+    # Imported here: the wrapper lives in the functions layer and pulls in the backtest stack.
+    from showme.engine.functions.portfolio.btfw import oos_window_records
+    from showme.engine.services.backtest_framework import WalkForwardFold
+
+    bounds = rotation_fold_bounds(len(result.equity), n_windows)
+    if not bounds:
         return []
-    n = min(int(n_windows), n_entries)
-    bounds = [round(i * n_entries / n) for i in range(n + 1)]
+    # Curve point 0 is the initial capital; point j+1 is the equity after rebalance j.
+    curve = np.array(
+        [1.0] + [math.nan if v is None else float(v) for v in result.equity], dtype=float
+    )
+    folds = []
+    for w, (a, b) in enumerate(bounds):
+        folds.append(
+            WalkForwardFold(
+                fold=w,
+                train_start="",
+                train_end="",
+                test_start=str(result.dates[a]) if a < len(result.dates) else "",
+                test_end=str(result.dates[b - 1]) if b - 1 < len(result.dates) else "",
+                train_bars=0,
+                test_bars=b - a + 1,
+                params={},
+                metrics={"trades": None},
+                oos_return=0.0,
+            )
+        )
+    ppy = float(periods_per_year) if periods_per_year else 1.0
+    records = oos_window_records(curve, folds, ppy)
     windows: list[dict] = []
-    for w in range(n):
-        a, b = bounds[w], bounds[w + 1]
-        base = 1.0 if a == 0 else result.equity[a - 1]
-        path = [v for v in ([base] + list(result.equity[a:b])) if v is not None]
+    for rec, (a, b) in zip(records, bounds):
         turns = [t for j, t in enumerate(result.turnover) if a <= j < b and j > 0]
-        rec: dict = {
-            "window": w + 1,
-            "start": result.dates[a] if a < len(result.dates) else None,
-            "end": result.dates[b - 1] if b - 1 < len(result.dates) else None,
-            "rebalances": b - a,
-            "avg_turnover": float(sum(turns) / len(turns)) if turns else None,
-        }
-        if len(path) < 2 or base is None or base <= 0 or not all(math.isfinite(v) for v in path):
-            rec.update({
-                "measured": False,
-                "oos_return": None,
-                "max_drawdown": None,
-                "sharpe": None,
-                "reason": "fewer than two priced points in this window",
-            })
-            windows.append(rec)
-            continue
-        values = np.asarray(path, dtype=float)
-        rets = values[1:] / values[:-1] - 1.0
-        sharpe = None
-        if rets.size >= 5 and periods_per_year:
-            sd = float(np.std(rets, ddof=1))
-            if sd > 0 and math.isfinite(sd):
-                sharpe = float(np.mean(rets)) / sd * math.sqrt(periods_per_year)
-        drawdown = float(np.min(values / np.maximum.accumulate(values) - 1.0))
-        rec.update({
-            "measured": True,
-            "oos_return": float(values[-1] / values[0] - 1.0),
-            "max_drawdown": drawdown,
-            "sharpe": round(sharpe, 4) if sharpe is not None else None,
-            "reason": None if sharpe is not None else "Sharpe needs at least five periods with variance",
-        })
+        rec = dict(rec)
+        rec.pop("test_start", None)
+        rec.pop("test_end", None)
+        rec.pop("test_bars", None)
+        rec.pop("trades", None)
+        rec.update(
+            {
+                "start": result.dates[a] if a < len(result.dates) else None,
+                "end": result.dates[b - 1] if b - 1 < len(result.dates) else None,
+                "rebalances": b - a,
+                "avg_turnover": float(sum(turns) / len(turns)) if turns else None,
+            }
+        )
+        if rec.get("measured") and rec.get("sharpe") is None:
+            rec["reason"] = (
+                "Sharpe needs an annualisation factor (periods per year)"
+                if not periods_per_year
+                else "Sharpe needs at least five periods with variance"
+            )
         windows.append(rec)
     return windows
