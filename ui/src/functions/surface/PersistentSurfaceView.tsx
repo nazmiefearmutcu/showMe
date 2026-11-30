@@ -10,6 +10,8 @@
 import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from "react";
 import { SurfaceView, type SurfaceViewId, type SurfaceViewProps } from "@/viz";
 import { usePersistentOption } from "@/functions/function-control-state";
+import type { SurfaceInspectorProps } from "./SurfaceInspector";
+import { SurfaceInspectorToggle } from "./SurfaceInspectorToggle";
 
 export const SURFACE_VIEW_IDS: readonly SurfaceViewId[] = ["3d", "heat", "lines", "table"];
 
@@ -36,12 +38,18 @@ export interface PersistentSurfaceViewProps extends Omit<SurfaceViewProps, "defa
   storageKey: string;
   /** Used when nothing is stored yet. */
   initialView?: SurfaceViewId;
+  /**
+   * Optional data inspector (Summary, Raw JSON, Chart source, Log). When given, an
+   * Inspector toggle sits under the chart; the drawer stays closed until asked for.
+   */
+  inspector?: Omit<SurfaceInspectorProps, "testId"> & { testId?: string };
 }
 
 export function PersistentSurfaceView({
   storageKey,
   initialView = "heat",
   views,
+  inspector,
   ...rest
 }: PersistentSurfaceViewProps) {
   const offered = (views && views.length ? views : SURFACE_VIEW_IDS).filter(
@@ -84,6 +92,7 @@ export function PersistentSurfaceView({
         views={offered}
         defaultView={defaultView}
       />
+      {inspector ? <SurfaceInspectorToggle inspector={inspector} /> : null}
     </div>
   );
 }

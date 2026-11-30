@@ -14,6 +14,12 @@ vi.mock("@/viz", () => ({
 }));
 
 import { StressPnlPanel } from "./StressPnl";
+import {
+  buildStressShockPayload,
+  newShockRow,
+  strsCustomParams,
+  type StressShockDraft,
+} from "./portfolio/StressShockEditor";
 
 afterEach(() => {
   probe.bar = undefined;
@@ -49,5 +55,40 @@ describe("StressPnlPanel", () => {
     expect(probe.bar?.colorBySign).toBe(true);
     expect(probe.bar?.asOf).toBe("2026-11-27");
     expect(String(probe.bar?.subtitle)).toContain("1 position(s) had no price");
+  });
+
+  it("the shock editor builds the custom payload as fractions, skipping blank rows", () => {
+    const draft: StressShockDraft = {
+      name: " Desk shock ",
+      horizonDays: "7",
+      rows: [
+        newShockRow("asset_class", "equity", "-20"),
+        newShockRow("sector", "Energy", "-30.5"),
+        newShockRow("symbol", "aapl", "-10"),
+        newShockRow("symbol", "msft", ""),
+      ],
+    };
+    expect(strsCustomParams(draft)).toEqual({
+      asset_class_shocks: { EQUITY: -0.2 },
+      sector_shocks: { Energy: -0.305 },
+      symbol_shocks: { AAPL: -0.1 },
+      name: "Desk shock",
+      horizon_days: 7,
+    });
+  });
+
+  it("the shock editor names a malformed row and leaves it out of the payload", () => {
+    const draft: StressShockDraft = {
+      name: "",
+      horizonDays: "90",
+      rows: [newShockRow("asset_class", "EQUITY", "minus twenty"), newShockRow("symbol", "", "5")],
+    };
+    const build = buildStressShockPayload(draft);
+    expect(build.sentRows).toBe(0);
+    expect(build.payload.asset_class_shocks).toEqual({});
+    expect(build.issues.join(" ")).toContain("Row 1");
+    expect(build.issues.join(" ")).toContain("Row 2");
+    expect(build.issues.join(" ")).toContain("Horizon");
+    expect(build.payload.horizon_days).toBeUndefined();
   });
 });

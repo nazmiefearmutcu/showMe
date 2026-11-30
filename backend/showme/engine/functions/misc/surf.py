@@ -790,17 +790,21 @@ class SURFFunction(BaseFunction):
                                   data={"status": "input_error", "reason": "No CSV supplied. Columns: x, y, z (header names may vary).",
                                         "surface": "custom_csv", "next_actions": ["Choose a CSV file to import."]},
                                   warnings=["No CSV supplied."])
-        parsed = m.parse_surface_csv(str(text))
+        # Optional per-surface column schema (ivol, ovdv, matrix); absent = generic aliases.
+        schema_raw = params.get("schema")
+        schema = str(schema_raw).strip().lower() if schema_raw not in (None, "") else None
+        parsed = m.parse_surface_csv(str(text), schema=schema)
         if parsed["status"] != "ok" or parsed["surface"] is None:
             return FunctionResult(code=self.code, instrument=None,
                                   data={"status": "input_error", "reason": "The CSV did not validate.", "surface": "custom_csv",
-                                        "errors": parsed["errors"], "missing": [],
+                                        "schema": schema, "errors": parsed["errors"], "missing": [],
                                         "next_actions": ["Fix the listed lines and import again."]},
                                   warnings=[e["message"] for e in parsed["errors"][:5]])
         warnings = [f"Line {e['line']}: {e['message']}" for e in parsed["errors"][:10]]
         return self._ok("custom_csv", "Your CSV surface (USER CSV)", "", parsed["surface"],
                         sources=["user_csv"], as_of=None, missing=[], fetch_log=[{"source": "user_csv", "ok": True, "rows": parsed["rows"]}],
-                        warnings=warnings, extra={"errors": parsed["errors"], "preview": parsed["preview"], "data_label": "USER CSV"},
+                        warnings=warnings, extra={"errors": parsed["errors"], "preview": parsed["preview"], "data_label": "USER CSV",
+                                                  "schema": schema},
                         source_label="USER CSV (imported, not market data)")
 
 

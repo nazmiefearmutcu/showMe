@@ -41,6 +41,8 @@ import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 import { PersistentSurfaceView } from "./surface/PersistentSurfaceView";
 import { SurfaceMetricsStrip } from "./surface/SurfaceMetricsStrip";
+import { inspectorGridFromSurfaceData } from "./surface/SurfaceInspector";
+import { CsvImportedSurface } from "./surface/CsvImportedSurface";
 import { ovdvSurfaceData } from "./surface/ovdv-surface";
 
 interface SurfaceRow {
@@ -472,12 +474,32 @@ export function OVDVPane({ code }: FunctionPaneProps) {
                   note="A quote missing from the payload is a gap (—), never zero."
                   exportName={`ovdv-${payload.pair ?? pair}`}
                   testId="ovdv-surface"
+                  inspector={{
+                    payload,
+                    grid: inspectorGridFromSurfaceData(surfaceData),
+                    exportName: `ovdv-${payload.pair ?? pair}`,
+                    testId: "ovdv",
+                    summary: [
+                      { label: "Pair", value: payload.pair ?? pair },
+                      { label: "Source", value: sources },
+                      { label: "As of", value: payload.as_of ?? "—" },
+                      { label: "Tenors", value: tenors.length },
+                      { label: "Deltas", value: deltas.length },
+                    ],
+                  }}
                 />
               ) : (
                 <span style={emptyCellStyle}>—</span>
               )}
               {surfaceData ? <SurfaceMetricsStrip z={surfaceData.z} unit="%" /> : null}
             </section>
+
+            <CsvImportedSurface
+              schema="ovdv"
+              axes={{ xLabel: "Delta", yLabel: "Tenor (days)", zLabel: "Skew", unit: "vol pts" }}
+              title="Imported option vol delta surface"
+              testId="ovdv-csv"
+            />
 
             <section aria-label="ATM term structure" style={termSection}>
               <div style={sectionHead}>

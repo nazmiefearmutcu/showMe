@@ -59,6 +59,8 @@ import { Segmented } from "@/viz";
 import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
 import { PersistentSurfaceView } from "./surface/PersistentSurfaceView";
+import { inspectorGridFromSurfaceData } from "./surface/SurfaceInspector";
+import { CsvImportedSurface } from "./surface/CsvImportedSurface";
 import { SabrFitPanel } from "./surface/SabrFitPanel";
 import { SurfaceMetricsStrip } from "./surface/SurfaceMetricsStrip";
 import { localVolCoverageNote } from "./surface/surface-capabilities";
@@ -688,6 +690,18 @@ export function IVOLPane({ code, symbol }: FunctionPaneProps) {
                     }
                     exportName={`ivol-${kind}-${payload.symbol ?? symbol ?? "surface"}`}
                     testId="ivol-surface"
+                    inspector={{
+                      payload,
+                      grid: inspectorGridFromSurfaceData(built.data),
+                      exportName: `ivol-${kind}-${payload.symbol ?? symbol ?? "surface"}`,
+                      testId: "ivol",
+                      summary: [
+                        { label: "Surface", value: surfaceCaption },
+                        { label: "Source", value: sources },
+                        { label: "As of", value: payload.as_of ?? "—" },
+                        { label: "Method", value: built.method ?? "—" },
+                      ],
+                    }}
                   />
                 ) : (
                   <div data-testid="ivol-surface-gap" role="status" style={noticeStyle}>
@@ -703,6 +717,13 @@ export function IVOLPane({ code, symbol }: FunctionPaneProps) {
                   />
                 ) : null}
               </section>
+
+              <CsvImportedSurface
+                schema="ivol"
+                axes={{ xLabel: "Strike", yLabel: "DTE", zLabel: "IV", unit: "%" }}
+                title="Imported implied vol surface"
+                testId="ivol-csv"
+              />
 
               {kind === "sabr" ? (
                 <section aria-label="SABR calibration">

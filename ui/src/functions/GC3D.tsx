@@ -39,6 +39,8 @@ import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./functio
 import { usePersistentOption } from "./function-control-state";
 import { PersistentSurfaceView } from "./surface/PersistentSurfaceView";
 import { surfaceCapabilities, unsupportedViewsNote } from "./surface/surface-capabilities";
+import { SurfaceInspectorToggle } from "./surface/SurfaceInspectorToggle";
+import { inspectorGridFromSurfaceData } from "./surface/SurfaceInspector";
 import type { FunctionPaneProps } from "./registry-types";
 import {
   buildSurfaceData,
@@ -314,18 +316,33 @@ export function GC3DPane({ code, symbol }: FunctionPaneProps) {
           ]}
         />
         {tab === "surface" ? (
-          <PersistentSurfaceView
-            storageKey="showme.gc3d.surface-view"
-            initialView="3d"
-            data={grid}
-            views={surfaceCap.views}
-            height={320}
-            source={sourceLine || "FRED"}
-            asOf={asOf}
-            note={[methodNote, unsupportedViewsNote(surfaceCap)].filter(Boolean).join(" ")}
-            exportName={exportBase}
-            testId="gc3d-surface"
-          />
+          <>
+            <PersistentSurfaceView
+              storageKey="showme.gc3d.surface-view"
+              initialView="3d"
+              data={grid}
+              views={surfaceCap.views}
+              height={320}
+              source={sourceLine || "FRED"}
+              asOf={asOf}
+              note={[methodNote, unsupportedViewsNote(surfaceCap)].filter(Boolean).join(" ")}
+              exportName={exportBase}
+              testId="gc3d-surface"
+            />
+            <SurfaceInspectorToggle
+              inspector={{
+                payload,
+                grid: inspectorGridFromSurfaceData(grid),
+                exportName: exportBase,
+                testId: "gc3d",
+                summary: [
+                  { label: "Dataset", value: activeDataset },
+                  { label: "Source", value: sourceLine || "FRED" },
+                  { label: "As of", value: asOf ?? "—" },
+                ],
+              }}
+            />
+          </>
         ) : tracks.length ? (
           <TimeSeriesChart
             series={tracks}
