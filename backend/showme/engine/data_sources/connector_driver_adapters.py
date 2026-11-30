@@ -114,12 +114,48 @@ def _mysql_probe(env: str, source: str) -> SyncProbe:
     return probe
 
 
+def _braced(value: str) -> str:
+    """An ODBC attribute value in braces; a closing brace inside it is doubled, as ODBC requires."""
+    return "{" + value.replace("}", "}}") + "}"
+
+
+def _mssql_odbc_string(raw: str) -> str | None:
+    """The pyodbc connection string for SHOWME_MSSQL_URL.
+
+    pyodbc expects an ODBC string (``DRIVER=...;SERVER=...;UID=...;PWD=...``), not a URL. A
+    ``mssql://`` or ``sqlserver://`` URL is converted to one; text that already holds ``key=value``
+    pairs passes through unchanged. None when a URL has no host or an invalid port.
+    """
+    text = raw.strip()
+    if "://" not in text:
+        return text
+    try:
+        parts = urlsplit(text)
+        port = parts.port
+    except ValueError:
+        return None
+    if parts.scheme.lower() not in ("mssql", "sqlserver") or not parts.hostname:
+        return None
+    database = unquote(parts.path.lstrip("/"))
+    pairs = ["DRIVER={ODBC Driver 18 for SQL Server}", f"SERVER={parts.hostname},{port or 1433}"]
+    if database:
+        pairs.append(f"DATABASE={_braced(database)}")
+    if parts.username:
+        pairs.append(f"UID={_braced(unquote(parts.username))}")
+    if parts.password is not None:
+        pairs.append(f"PWD={_braced(unquote(parts.password))}")
+    return ";".join(pairs) + ";"
+
+
 def _mssql_probe(get: Getter, mod: ModuleType) -> dict[str, Any]:
     t0 = time.perf_counter()
     missing = _need(get, "SHOWME_MSSQL_URL")
     if missing:
         return missing
-    conn = mod.connect(get("SHOWME_MSSQL_URL"), timeout=10)
+    odbc = _mssql_odbc_string(get("SHOWME_MSSQL_URL"))
+    if odbc is None:
+        return _input("SHOWME_MSSQL_URL must be a mssql:// or sqlserver:// URL with a host, or an ODBC connection string.")
+    conn = mod.connect(odbc, timeout=10)
     try:
         cur = conn.cursor()
         cur.execute("SELECT @@VERSION")

@@ -87,6 +87,7 @@ def register_routes(app: FastAPI, *, deps: AppDeps) -> None:
         portfolio_store,
         pricing_explorer,
         proxy,
+        providers,
         quote,
         scanner,
         sheet,
@@ -162,6 +163,7 @@ def register_routes(app: FastAPI, *, deps: AppDeps) -> None:
     websocket.register(app, deps)
     flowmap_ws.register(app, deps)
     proxy.register(app, deps)
+    providers.register(app, deps)
     mcp.register(app, deps)
     mcp_export.register(app, deps)
 

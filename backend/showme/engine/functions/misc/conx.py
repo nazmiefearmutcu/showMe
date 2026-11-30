@@ -17,6 +17,8 @@ Actions (the ``action`` input):
     clone          copy a probed connector's free probe under a new id (``connector_id``,
                    optional ``label``)
     feed_fetch     a CSV or JSON feed from an http(s) URL or local file (``source``)
+    sources        every provider adapter in the AdapterRegistry: data mode, keyed or keyless,
+                   key present, last successful call, switch state (the GET /api/providers listing)
 
 Every row set is real data from a call or from the user's paste. Missing values are
 null. A provider that is down, or a missing key, returns a status naming the reason.
@@ -51,6 +53,7 @@ ACTIONS = (
     "set_enabled",
     "clone",
     "feed_fetch",
+    "sources",
 )
 KEY_PACKAGES = ("fastapi", "starlette", "httpx", "pydantic", "pandas", "numpy", "uvicorn", "anyio")
 MAX_PREVIEW_ROWS = 50
@@ -284,6 +287,11 @@ class CONXFunction(BaseFunction):
             return {"status": "input_error", "reason": "Choose a connector to clone."}
         label = str(params.get("label") or "").strip() or None
         return cc.clone_connector(connector_id, label)
+
+    async def _sources(self, params: dict[str, Any]) -> dict[str, Any]:
+        from showme.engine.data_sources import provider_sources
+
+        return provider_sources.sources_payload()
 
     async def _feed_fetch(self, params: dict[str, Any]) -> dict[str, Any]:
         from showme.engine.data_sources.feeds.csv_feed_adapter import MAX_ROWS, load_feed

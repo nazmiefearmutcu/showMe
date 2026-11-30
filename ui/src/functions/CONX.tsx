@@ -52,6 +52,10 @@ import {
   reasonLine,
   rowStatusWord,
   statusWord,
+  dataModeLabel,
+  sourceKeyWord,
+  type SourceRow,
+  type SourcesPayload,
   type CatalogPayload,
   type ConnectorActionPayload,
   type ConnectorRow,
@@ -68,10 +72,11 @@ import {
   type RunPayload,
 } from "./CONX-model";
 
-type TabId = "catalogue" | "run" | "mapping" | "environment" | "hub";
+type TabId = "catalogue" | "sources" | "run" | "mapping" | "environment" | "hub";
 
 const TABS: { id: TabId; label: string }[] = [
   { id: "catalogue", label: "Catalogue" },
+  { id: "sources", label: "Sources" },
   { id: "run", label: "Run" },
   { id: "mapping", label: "Mapping" },
   { id: "environment", label: "Environment" },
@@ -413,6 +418,77 @@ export function CONXPane({ code }: FunctionPaneProps) {
     });
   };
 
+  /* ---- sources (provider AdapterRegistry) ----------------------------- */
+  // The registry lists each adapter with its own data mode. It is read on the catalogue cadence.
+  const sourcesQ = useFunction<SourcesPayload>({
+    code,
+    params: { action: "sources" },
+    enabled: tab === "sources",
+    autoRefreshMs: 30_000,
+  });
+  const sourcesPayload = useMemo(
+    () => payloadOf<SourcesPayload>(sourcesQ.data?.data),
+    [sourcesQ.data],
+  );
+  const sourceRows = useMemo<SourceRow[]>(() => sourcesPayload.sources ?? [], [sourcesPayload.sources]);
+  const sourceCols: DataGridColumn<SourceRow>[] = [
+    {
+      key: "name",
+      header: "Source",
+      render: (r) => <strong>{r.name}</strong>,
+      sortValue: (r) => r.name,
+    },
+    {
+      key: "mode",
+      header: "Data mode",
+      render: (r) => dataModeLabel(r.data_mode),
+      sortValue: (r) => dataModeLabel(r.data_mode),
+    },
+    {
+      key: "key",
+      header: "Key",
+      render: (r) => {
+        const k = sourceKeyWord(r);
+        return <Pill tone={k.tone}>{k.label}</Pill>;
+      },
+      sortValue: (r) => sourceKeyWord(r).label,
+    },
+    {
+      key: "status",
+      header: "Status",
+      render: (r) => {
+        const s = statusWord(r.status);
+        return <Pill tone={s.tone}>{s.label}</Pill>;
+      },
+      sortValue: (r) => statusWord(r.status).label,
+    },
+    {
+      key: "rate",
+      header: "Rate limit",
+      align: "right",
+      numeric: true,
+      render: (r) => r.rate_limit ?? "—",
+      sortValue: (r) => r.rate_limit ?? "",
+    },
+    {
+      key: "last",
+      header: "Last success",
+      render: (r) => (r.last_success_at ? new Date(r.last_success_at).toLocaleString() : "—"),
+      sortValue: (r) => r.last_success_at ?? "",
+    },
+    {
+      key: "on",
+      header: "Switch",
+      render: (r) =>
+        r.enabled === false ? (
+          <Pill tone="muted">Switched off</Pill>
+        ) : (
+          <span className="u-text-mute">On</span>
+        ),
+      sortValue: (r) => (r.enabled === false ? 0 : 1),
+    },
+  ];
+
   /* ---- environment and hub --------------------------------------------- */
   const envQ = useFunction<EnvPayload>({
     code,
@@ -749,6 +825,46 @@ export function CONXPane({ code }: FunctionPaneProps) {
               {catalog.import_errors?.map((e) => e.module).join(", ")}
             </p>
           ) : null}
+        </div>
+      );
+  } else if (tab === "sources") {
+    body =
+      sourcesQ.state === "loading" || sourcesQ.state === "idle" ? (
+        <Skeleton height={240} />
+      ) : sourcesQ.state === "error" ? (
+        <Empty
+          title="Sources unavailable"
+          body={sourcesQ.error?.message ?? "The provider registry did not load."}
+          icon="!"
+        />
+      ) : (
+        <div>
+          <div style={rowStyle}>
+            <StatCard label="Sources" value={String(sourcesPayload.counts?.total ?? sourceRows.length)} />
+            <StatCard label="Keyless" value={String(sourcesPayload.counts?.keyless ?? 0)} />
+            <StatCard label="Keyed" value={String(sourcesPayload.counts?.keyed ?? 0)} />
+            <StatCard label="Ready" value={String(sourcesPayload.counts?.ready ?? 0)} />
+          </div>
+          <DataGrid
+            ariaLabel="Provider sources"
+            columns={sourceCols}
+            rows={sourceRows}
+            rowKey={(r) => r.name}
+            density="compact"
+            defaultSortKey="name"
+            empty={
+              <Empty
+                title="No provider registered"
+                body="This build registers no provider adapters."
+                icon="∅"
+              />
+            }
+          />
+          <p className="u-text-mute" style={noteStyle}>
+            Each source reports its own data mode. A source is Ready only after a call succeeded in
+            this session. A keyed source with no key is never called. Switch a source on or off and
+            clone it from the Catalogue tab.
+          </p>
         </div>
       );
   } else if (tab === "run") {
@@ -1281,6 +1397,8 @@ export function CONXPane({ code }: FunctionPaneProps) {
   const footerAsOf =
     tab === "catalogue"
       ? catalog.as_of
+      : tab === "sources"
+        ? sourcesPayload.as_of
       : tab === "environment"
         ? envPayload?.as_of
         : tab === "hub"
@@ -1298,7 +1416,13 @@ export function CONXPane({ code }: FunctionPaneProps) {
             <FunctionControlGroup>
               <LoadStatePill
                 state={
-                  tab === "catalogue" ? catalogQ.state : tab === "hub" ? hubQ.state : "ok"
+                  tab === "catalogue"
+                    ? catalogQ.state
+                    : tab === "sources"
+                      ? sourcesQ.state
+                      : tab === "hub"
+                        ? hubQ.state
+                        : "ok"
                 }
               />
             </FunctionControlGroup>

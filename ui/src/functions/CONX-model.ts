@@ -54,6 +54,58 @@ export interface CatalogPayload {
   import_errors?: { module: string; error: string }[];
 }
 
+/** One provider adapter from the AdapterRegistry (CONX action sources, GET /api/providers). */
+export interface SourceRow {
+  name: string;
+  class_name?: string | null;
+  /** The adapter's own data mode, as the backend reports it; never upgraded in the UI. */
+  data_mode: string | null;
+  keyed: boolean;
+  keyless: boolean;
+  /** True or false when the adapter needs a key; null for keyless adapters. */
+  key_present: boolean | null;
+  rate_limit?: string | null;
+  status: "ready" | "error" | "no_key" | "not_observed" | string;
+  last_success_at?: string | null;
+  last_error?: unknown;
+  /** Switched on in the catalogue (true when the adapter has no catalogue row). */
+  enabled?: boolean;
+  catalogue_id?: string | null;
+}
+
+export interface SourcesPayload {
+  status?: string;
+  source?: string;
+  as_of?: string | null;
+  counts?: Record<string, number>;
+  sources?: SourceRow[];
+}
+
+const DATA_MODE_WORDS: Record<string, string> = {
+  live_official: "Live, official",
+  live_exchange: "Live, exchange",
+  delayed_reference: "Delayed or reference",
+  modeled: "Modelled",
+  cached_snapshot: "Cached snapshot",
+  provider_unavailable: "Unavailable",
+  not_configured: "Not configured",
+};
+
+/** Plain words for a data mode. An unknown or missing mode reads as Unknown, never as live. */
+export function dataModeLabel(mode: string | null | undefined): string {
+  if (!mode) return "Unknown";
+  return DATA_MODE_WORDS[mode] ?? mode.replace(/_/g, " ");
+}
+
+/** The key cell of a source: Keyless, Key set, or Key missing (the source is then not called). */
+export function sourceKeyWord(row: Pick<SourceRow, "keyed" | "key_present">): {
+  label: string;
+  tone: Tone;
+} {
+  if (!row.keyed) return { label: "Keyless", tone: "positive" };
+  return row.key_present ? { label: "Key set", tone: "positive" } : { label: "Key missing", tone: "warn" };
+}
+
 export interface ConnectorTestPayload {
   status?: string;
   name?: string;
