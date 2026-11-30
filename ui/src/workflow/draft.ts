@@ -80,3 +80,38 @@ export function loadDraft(
     };
   return { ok: true, value: { draft, graph: imported.graph, warnings: imported.warnings } };
 }
+
+/** Lightweight description of the saved draft for listings (no graph import). */
+export interface DraftSummary {
+  savedAt: string;
+  name: string;
+  nodeCount: number | null;
+}
+
+/**
+ * Read the saved draft's listing fields without importing the graph. Returns
+ * null when nothing is saved, storage is blocked, or the payload is unreadable.
+ * `nodeCount` is null when the saved JSON does not carry a node list.
+ */
+export function readDraftSummary(storage: DraftStorage | null): DraftSummary | null {
+  if (!storage) return null;
+  let raw: string | null;
+  try {
+    raw = storage.getItem(DRAFT_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+  if (raw === null) return null;
+  try {
+    const draft = JSON.parse(raw) as Partial<StoredDraft>;
+    if (typeof draft?.savedAt !== "string" || typeof draft?.json !== "string") return null;
+    const body = JSON.parse(draft.json) as { name?: unknown; nodes?: unknown };
+    return {
+      savedAt: draft.savedAt,
+      name: typeof body?.name === "string" && body.name.trim() ? body.name : "Untitled workflow",
+      nodeCount: Array.isArray(body?.nodes) ? body.nodes.length : null,
+    };
+  } catch {
+    return null;
+  }
+}

@@ -730,6 +730,7 @@
         "budget_mb",
         "content",
         "encoding",
+        "full",
         "name",
         "names",
         "q",
@@ -740,6 +741,7 @@
       "dynamic": false,
       "files": [
         "ui/src/functions/FILES.tsx",
+        "ui/src/functions/bquant-files.ts",
         "ui/src/panes/welcome-grid/widgets/RecentTiles.tsx",
         "ui/src/sheet/io-files.ts"
       ]
@@ -2249,11 +2251,11 @@
       "why": "params expression not resolvable (AsExpression)"
     },
     {
-      "where": "ui/src/functions/NOTE.tsx:279",
+      "where": "ui/src/functions/NOTE.tsx:397",
       "why": "params expression not resolvable (CallExpression)"
     },
     {
-      "where": "ui/src/functions/NOTE.tsx:380",
+      "where": "ui/src/functions/NOTE.tsx:498",
       "why": "params expression not resolvable (Identifier)"
     },
     {

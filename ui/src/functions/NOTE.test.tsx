@@ -7,6 +7,29 @@ import { confirmAction } from "@/lib/confirm";
 import { navigateToFunction } from "@/lib/palette-actions";
 import { toast } from "@/lib/toast";
 import type { NoteRow } from "./notesfiles/notes-model";
+import { leaf, split, useWorkspace, type LeafNode } from "@/lib/workspace";
+
+// One fixed quote for every symbol: the note test checks presentation, not the feed.
+vi.mock("@/lib/market-data", () => ({
+  useLiveQuote: () => ({
+    symbol: "AAPL",
+    snapshot: null,
+    lastTick: null,
+    price: 189.5,
+    changePct: 1.25,
+    source: "yahoo",
+    sourceKind: "snapshot",
+    fetchedAt: Date.UTC(2026, 10, 2, 14, 3, 22),
+    freshnessMs: 1000,
+    stale: false,
+    loading: false,
+    refreshing: false,
+    error: null,
+    transportState: "idle",
+    lastTickAt: null,
+    refetch: () => undefined,
+  }),
+}));
 
 vi.mock("@/lib/useFunction", () => ({ useFunction: vi.fn() }));
 vi.mock("@/lib/functions", () => ({ runFunction: vi.fn() }));
@@ -148,15 +171,83 @@ describe("NOTE pane", () => {
     expect(screen.getByLabelText("Note title")).toHaveValue("changed");
   });
 
-  it("opens the Description page when a linked ticker chip is clicked", async () => {
+  it("opens an actions panel for a linked ticker chip, and Description is one of its panes", async () => {
     mockList(listPayload([AAPL]));
     render(<NOTEPane code="NOTE" />);
     fireEvent.click(screen.getByText("AAPL thesis"));
     const linked = await screen.findByLabelText("Linked tickers");
-    fireEvent.click(
-      within(linked).getByRole("button", { name: "Open AAPL in Description" }),
-    );
+    fireEvent.click(within(linked).getByRole("button", { name: "Actions for AAPL" }));
+    // Nothing navigates until a pane is chosen.
+    expect(navigateToFunction).not.toHaveBeenCalled();
+    const panel = screen.getByRole("region", { name: "Actions for AAPL" });
+    fireEvent.click(within(panel).getByRole("button", { name: "Open AAPL in Description (DES)" }));
     expect(navigateToFunction).toHaveBeenCalledWith("DES", "AAPL");
+  });
+
+  it("offers the other linked panes from the chip menu", async () => {
+    mockList(listPayload([AAPL]));
+    render(<NOTEPane code="NOTE" />);
+    fireEvent.click(screen.getByText("AAPL thesis"));
+    const linked = await screen.findByLabelText("Linked tickers");
+    fireEvent.click(within(linked).getByRole("button", { name: "Actions for AAPL" }));
+    const panel = screen.getByRole("region", { name: "Actions for AAPL" });
+    fireEvent.click(within(panel).getByRole("button", { name: "Open AAPL in Watchlist (WATCH)" }));
+    expect(navigateToFunction).toHaveBeenLastCalledWith("WATCH", "AAPL");
+    fireEvent.click(within(panel).getByRole("button", { name: "Open AAPL in Backtest (BMTX)" }));
+    expect(navigateToFunction).toHaveBeenLastCalledWith("BMTX", "AAPL");
+  });
+
+  it("links the note to a group and broadcasts the symbol to the panes in that group", async () => {
+    const note: LeafNode = leaf("NOTE");
+    const watch: LeafNode = { ...leaf("WATCH"), linkGroup: "B" };
+    const before = useWorkspace.getState();
+    useWorkspace.setState({ tree: split("h", [note, watch]), focusedId: note.id });
+    try {
+      mockList(listPayload([AAPL]));
+      render(<NOTEPane code="NOTE" />);
+      fireEvent.click(screen.getByText("AAPL thesis"));
+      const linked = await screen.findByLabelText("Linked tickers");
+      fireEvent.click(within(linked).getByRole("button", { name: "Actions for AAPL" }));
+      expect(screen.getByText(/1 linked pane follows AAPL in group B/)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Link this note to group B and set AAPL" }));
+
+      const tree = useWorkspace.getState().tree;
+      expect(tree.kind).toBe("split");
+      if (tree.kind !== "split") return;
+      const [noteAfter, watchAfter] = tree.children as LeafNode[];
+      expect(noteAfter.linkGroup).toBe("B");
+      expect(watchAfter.symbol).toBe("AAPL");
+      expect(toast.success).toHaveBeenCalledWith(expect.stringContaining("Linked to group B"));
+    } finally {
+      useWorkspace.setState({ tree: before.tree, focusedId: before.focusedId });
+    }
+  });
+
+  it("says it cannot link when no NOTE pane is open in the workspace", async () => {
+    const before = useWorkspace.getState();
+    useWorkspace.setState({ tree: leaf("WATCH"), focusedId: undefined });
+    try {
+      mockList(listPayload([AAPL]));
+      render(<NOTEPane code="NOTE" />);
+      fireEvent.click(screen.getByText("AAPL thesis"));
+      const linked = await screen.findByLabelText("Linked tickers");
+      fireEvent.click(within(linked).getByRole("button", { name: "Actions for AAPL" }));
+      expect(screen.getByRole("button", { name: /Link this note to group/ })).toBeDisabled();
+      expect(screen.getByText("Open a NOTE pane in the workspace to link it.")).toBeInTheDocument();
+    } finally {
+      useWorkspace.setState({ tree: before.tree, focusedId: before.focusedId });
+    }
+  });
+
+  it("shows each note symbol with its last quote, source and as-of time", async () => {
+    mockList(listPayload([AAPL]));
+    render(<NOTEPane code="NOTE" />);
+    fireEvent.click(screen.getByText("AAPL thesis"));
+    const quotes = await screen.findByRole("region", { name: "Note symbol quotes" });
+    expect(within(quotes).getByLabelText("Quote for AAPL")).toHaveTextContent("189.50");
+    expect(within(quotes).getByLabelText("Quote for AAPL")).toHaveTextContent("+1.25%");
+    expect(within(quotes).getByLabelText("Quote for AAPL")).toHaveTextContent("yahoo");
+    expect(within(quotes).getByLabelText("Quote for AAPL")).toHaveTextContent("as of 14:03:22 UTC");
   });
 
   it("confirms before delete and calls the delete action", async () => {

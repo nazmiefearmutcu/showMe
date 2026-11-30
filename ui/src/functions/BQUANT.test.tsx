@@ -511,3 +511,130 @@ describe("BQUANT notebook — Python environment choice", () => {
     expect(screen.getByText("KERNEL NOT STARTED")).toBeInTheDocument();
   });
 });
+
+describe("BQUANT notebook — titles, drag reorder and FILES", () => {
+  beforeEach(() => {
+    runFunctionMock.mockReset();
+    window.localStorage.clear();
+    setMockFn({ state: "idle", data: undefined });
+  });
+
+  it("renames a cell inline and keeps the title on screen", () => {
+    render(<BQUANTPane code="BQUANT" />);
+    fireEvent.click(screen.getByRole("button", { name: "Rename cell 2" }));
+    const input = screen.getByRole("textbox", { name: "Title of cell 2" });
+    fireEvent.change(input, { target: { value: "Load prices" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(screen.getByText("Load prices")).toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: "Title of cell 2" })).toBeNull();
+  });
+
+  it("Escape cancels a rename without saving the draft", () => {
+    render(<BQUANTPane code="BQUANT" />);
+    fireEvent.click(screen.getByRole("button", { name: "Rename cell 2" }));
+    const input = screen.getByRole("textbox", { name: "Title of cell 2" });
+    fireEvent.change(input, { target: { value: "Discarded" } });
+    fireEvent.keyDown(input, { key: "Escape" });
+    expect(screen.queryByText("Discarded")).toBeNull();
+  });
+
+  it("drag and drop moves a cell to the drop target's position", () => {
+    render(<BQUANTPane code="BQUANT" />);
+    const store = new Map<string, string>();
+    const dataTransfer = {
+      effectAllowed: "",
+      setData: (key: string, value: string) => store.set(key, value),
+      getData: (key: string) => store.get(key) ?? "",
+    };
+    fireEvent.dragStart(screen.getByRole("button", { name: "Drag to reorder cell 2" }), { dataTransfer });
+    fireEvent.drop(screen.getByRole("region", { name: "Text cell 1" }), { dataTransfer });
+    expect(screen.getByRole("region", { name: "Code cell 1" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Text cell 2" })).toBeInTheDocument();
+  });
+
+  describe("FILES store", () => {
+    const files = new Map<string, string>();
+    function filesAnswer(params: Record<string, unknown>) {
+      const name = String(params.name ?? "");
+      if (params.action === "list") {
+        const rows = [...files.keys()].map((n) => ({ name: n, size_bytes: files.get(n)!.length, modified: "2026-11-29T09:00:00Z" }));
+        return { status: rows.length ? "ok" : "empty", rows };
+      }
+      if (params.action === "save_as") {
+        let saved = name;
+        let renamed = false;
+        if (files.has(saved)) {
+          saved = name.replace(/\.ipynb$/, " (1).ipynb");
+          renamed = true;
+        }
+        files.set(saved, String(params.content));
+        return { status: "saved", saved_as: saved, renamed_to_avoid_overwrite: renamed, row: { name: saved } };
+      }
+      if (params.action === "preview") {
+        const text = files.get(name);
+        if (text === undefined) return { status: "input_error", reason: `${name} is not in the managed store.` };
+        return { status: "ok", text, binary: false, empty: text.length === 0, truncated: false, row: { name } };
+      }
+      return { status: "input_error", reason: "unknown action" };
+    }
+
+    beforeEach(() => {
+      files.clear();
+      runFunctionMock.mockImplementation(async (code: string, opts: { params: Record<string, unknown> }) => {
+        if (code === "FILES") return { data: filesAnswer(opts.params) };
+        return { data: {} };
+      });
+    });
+
+    afterEach(() => {
+      runFunctionMock.mockReset();
+    });
+
+    it("saves the notebook to FILES and opens it back with the same cells", async () => {
+      render(<BQUANTPane code="BQUANT" />);
+      fireEvent.click(screen.getByRole("button", { name: "Save to FILES" }));
+      await vi.waitFor(() => expect(files.has("bquant-notebook.ipynb")).toBe(true));
+      const saved = JSON.parse(files.get("bquant-notebook.ipynb") ?? "{}") as { nbformat: number; cells: unknown[] };
+      expect(saved.nbformat).toBe(4);
+      expect(saved.cells).toHaveLength(2);
+      expect(runFunctionMock).toHaveBeenCalledWith(
+        "FILES",
+        expect.objectContaining({ params: expect.objectContaining({ action: "save_as", encoding: "text" }) }),
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "Duplicate cell 2" }));
+      fireEvent.click(screen.getByRole("button", { name: "Open from FILES" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Open bquant-notebook.ipynb from FILES" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Replace" }));
+      await vi.waitFor(() => expect(screen.getAllByRole("region", { name: /cell \d+/i })).toHaveLength(2));
+      expect(runFunctionMock).toHaveBeenCalledWith(
+        "FILES",
+        expect.objectContaining({ params: { action: "preview", name: "bquant-notebook.ipynb", full: true } }),
+      );
+    });
+
+    it("reports an unreadable notebook in FILES with a readable reason", async () => {
+      files.set("broken.ipynb", "{oops");
+      render(<BQUANTPane code="BQUANT" />);
+      fireEvent.click(screen.getByRole("button", { name: "Open from FILES" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Open broken.ipynb from FILES" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent(/not valid JSON/i);
+      expect(screen.getAllByRole("region", { name: /cell \d+/i })).toHaveLength(2);
+    });
+
+    it("says when FILES has no notebooks yet", async () => {
+      render(<BQUANTPane code="BQUANT" />);
+      fireEvent.click(screen.getByRole("button", { name: "Open from FILES" }));
+      expect(await screen.findByText(/no \.ipynb files in files yet/i)).toBeInTheDocument();
+    });
+
+    it("explains a picked file that is not JSON instead of showing the raw parser message", async () => {
+      const { container } = render(<BQUANTPane code="BQUANT" />);
+      const input = container.querySelector('input[type="file"]') as HTMLInputElement;
+      expect(input).not.toBeNull();
+      fireEvent.change(input, { target: { files: [new File(["{oops"], "broken.ipynb")] } });
+      expect(await screen.findByRole("alert")).toHaveTextContent(/not valid JSON/i);
+      expect(screen.getAllByRole("region", { name: /cell \d+/i })).toHaveLength(2);
+    });
+  });
+});

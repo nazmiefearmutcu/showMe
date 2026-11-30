@@ -389,3 +389,25 @@ def test_files_handler_is_registered_for_dispatch() -> None:
     from showme.engine.core.base_function import FunctionRegistry
 
     assert FunctionRegistry.get("FILES") is not None
+
+
+@pytest.mark.asyncio
+async def test_full_preview_returns_whole_file_beyond_the_64k_cap(home: Path) -> None:
+    # BQUANT opens a saved .ipynb with full=True; the default preview stays capped.
+    body = "x" * 70_000
+    await _run(action="upload", name="nb.ipynb", content=body)
+    out = (await _run(action="preview", name="nb.ipynb", full=True)).data
+    assert out["truncated"] is False
+    assert out["text"] == body
+    assert out["notice"] is None
+
+
+@pytest.mark.asyncio
+async def test_full_preview_refuses_files_above_the_write_limit(home: Path, monkeypatch) -> None:
+    import showme.engine.functions.misc.files as files_mod
+
+    await _run(action="upload", name="huge.ipynb", content="x" * 2_000)
+    monkeypatch.setattr(files_mod, "MAX_WRITE_BYTES", 1_000)
+    out = await _run(action="preview", name="huge.ipynb", full=True)
+    assert out.data["status"] == "input_error"
+    assert "limit" in out.data["reason"]

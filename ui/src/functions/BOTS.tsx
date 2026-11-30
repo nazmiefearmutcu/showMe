@@ -44,6 +44,7 @@ import { navigate } from "@/lib/router";
 import { formatPrice } from "@/lib/format";
 import { formatDateTime, formatTime, safeDate } from "@/lib/timezone";
 import { isKaosRecord } from "@/lib/kaos-venues";
+import { browserDraftStorage, readDraftSummary } from "@/workflow/draft";
 import { KaosEngineBadge, VenueBadges } from "@/functions/KaosBadges";
 import {
   buildGridCsv,
@@ -580,6 +581,60 @@ function BotTable() {
   );
 }
 
+/**
+ * Workflow drafts saved from NODE's Deploy dialog. A draft is browser-local and
+ * is never started by BOTS: it is listed with an honest "not running" status
+ * and has no start control. Running a workflow goes through NODE's Run once.
+ */
+type WorkflowDraftListing = NonNullable<ReturnType<typeof readDraftSummary>>;
+
+const DRAFT_COLUMNS: DataGridColumn<WorkflowDraftListing>[] = [
+  { key: "name", header: "Workflow", render: (d) => d.name },
+  {
+    key: "nodes",
+    header: "Nodes",
+    numeric: true,
+    align: "right",
+    render: (d) => d.nodeCount ?? "—",
+  },
+  { key: "saved", header: "Saved", render: (d) => formatLocalTimestamp(d.savedAt) },
+  {
+    key: "status",
+    header: "Status",
+    render: () => (
+      <Pill tone="muted" variant="soft" withDot={false}>
+        Draft (not running)
+      </Pill>
+    ),
+  },
+];
+
+export function WorkflowDraftRows() {
+  // Read once per mount; drafts are written from another pane, so a remount
+  // (pane switch) picks up the latest saved draft.
+  const draft = useMemo(() => readDraftSummary(browserDraftStorage()), []);
+  return (
+    <div data-testid="bots-drafts" style={{ marginTop: 8 }}>
+      <h4 style={{ margin: "16px 0 4px" }}>Workflow drafts</h4>
+      {draft ? (
+        <div data-testid="bots-draft-row">
+          <DataGrid<WorkflowDraftListing>
+            columns={DRAFT_COLUMNS}
+            rows={[draft]}
+            rowKey={(d) => d.savedAt}
+            density="compact"
+            ariaLabel="Workflow drafts"
+          />
+        </div>
+      ) : (
+        <div className="u-text-secondary" style={{ fontSize: "var(--font-size-sm)" }}>
+          No workflow drafts. Save one from the NODE Deploy dialog; drafts stay in this browser and are not run here.
+        </div>
+      )}
+    </div>
+  );
+}
+
 function SignalFeed() {
   const feed = useBotsSupervisionStore((s) => s.feed);
   const columns = useMemo<DataGridColumn<FeedSignal>[]>(() => [
@@ -759,6 +814,7 @@ export function BOTSPane() {
           </button>
         </div>
         <SignalFeed />
+        <WorkflowDraftRows />
       </div>
     </div>
   );
