@@ -13,7 +13,9 @@ const okPayload = {
   status: "ok",
   symbol: "SPY",
   summary: { oos_total_return: 0.12, oos_sharpe: 1.1, oos_max_drawdown: -0.08 },
-  metrics: { trades: 14 },
+  // The shape the BTFW handler really returns: the ledger holds the trade events.
+  metrics: { trade_count: 6 },
+  trade_ledger: { rows: [], total: 14, truncated: false, cap: 200 },
 };
 
 describe("batchSymbols", () => {
@@ -194,5 +196,49 @@ describe("batch summary", () => {
     expect(batchSummaryLine([batchRowFromPayload("SPY", okPayload)])).toBe(
       "1 of 1 measured",
     );
+  });
+});
+
+describe("batch review fixes", () => {
+  it("reads the trade count from the ledger total, the key the handler really sends", () => {
+    expect(
+      batchRowFromPayload("SPY", {
+        status: "ok",
+        summary: { oos_sharpe: 1 },
+        trade_ledger: { total: 31 },
+      }).trades,
+    ).toBe(31);
+  });
+
+  it("falls back to metrics.trade_count when no ledger is present", () => {
+    expect(
+      batchRowFromPayload("SPY", {
+        status: "ok",
+        summary: { oos_sharpe: 1 },
+        metrics: { trade_count: 4 },
+      }).trades,
+    ).toBe(4);
+  });
+
+  it("names the placeholder disclaimer as the reason when no run was made", () => {
+    const row = batchRowFromPayload("SPY", {
+      status: "placeholder",
+      disclaimer: "PLACEHOLDER - no backtest was run.",
+    });
+    expect(row.status).toBe("error");
+    expect(row.reason).toBe("PLACEHOLDER - no backtest was run.");
+  });
+
+  it("reports each symbol's start before its run, in staging order", async () => {
+    const started: string[] = [];
+    await runBacktestBatch(
+      ["SPY", "QQQ"],
+      async () => ({ status: "ok", summary: { oos_sharpe: 1 } }),
+      {
+        concurrency: 1,
+        onStart: (s) => started.push(s),
+      },
+    );
+    expect(started).toEqual(["SPY", "QQQ"]);
   });
 });

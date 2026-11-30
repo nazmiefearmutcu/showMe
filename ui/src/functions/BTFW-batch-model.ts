@@ -24,8 +24,12 @@ export interface BatchRow {
 export interface BtfwBatchPayload {
   status?: unknown;
   reason?: unknown;
+  /** A placeholder answer (no run was made) carries its explanation here instead of reason. */
+  disclaimer?: unknown;
   summary?: unknown;
   metrics?: unknown;
+  /** The full entry/exit ledger; total is the trade-event count the BTFW methodology defines. */
+  trade_ledger?: unknown;
 }
 
 function finiteOrNull(value: unknown): number | null {
@@ -75,12 +79,13 @@ export function batchRowFromPayload(symbol: string, payload: unknown): BatchRow 
   const data = recordOf(payload) as BtfwBatchPayload;
   const summary = recordOf(data.summary);
   const metrics = recordOf(data.metrics);
+  const ledger = recordOf(data.trade_ledger);
   const base = {
     symbol,
     totalReturn: finiteOrNull(summary.oos_total_return),
     sharpe: finiteOrNull(summary.oos_sharpe),
     maxDrawdown: finiteOrNull(summary.oos_max_drawdown),
-    trades: finiteOrNull(metrics.trades),
+    trades: finiteOrNull(ledger.total) ?? finiteOrNull(metrics.trade_count),
   };
   if (data.status === "ok") {
     const measured =
@@ -102,7 +107,10 @@ export function batchRowFromPayload(symbol: string, payload: unknown): BatchRow 
     maxDrawdown: null,
     trades: null,
     status: "error",
-    reason: textOf(data.reason) ?? `The backtest returned status "${status}".`,
+    reason:
+      textOf(data.reason) ??
+      textOf(data.disclaimer) ??
+      `The backtest returned status "${status}".`,
   };
 }
 
@@ -122,6 +130,8 @@ export function batchRowFromFailure(symbol: string, message: string): BatchRow {
 export interface BatchRunOptions {
   /** Runs at most this many symbols at a time. Clamped to 1..4. */
   concurrency?: number;
+  /** Called when a symbol's request starts. */
+  onStart?: (symbol: string) => void;
   /** Called once per symbol, when its row is final. */
   onRow?: (row: BatchRow) => void;
   /** Stops starting new symbols once aborted; running ones finish. */
@@ -147,6 +157,7 @@ export async function runBacktestBatch(
       if (options.signal?.aborted) return;
       const symbol = list[next];
       next += 1;
+      options.onStart?.(symbol);
       let row: BatchRow;
       try {
         row = batchRowFromPayload(symbol, await run(symbol));

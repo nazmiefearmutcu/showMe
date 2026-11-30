@@ -587,7 +587,7 @@ function HotView({ payload }: { payload: AsiaPayload }) {
       {tencentNamed > 0 ? (
         <div role="status" style={{ fontSize: 12, color: "var(--text-mute)" }}>
           {tencentNamed} of {rows.length} names come from the Tencent quote feed, because the
-          Eastmoney quote lookup was unavailable.
+          Eastmoney quote lookup did not return them.
         </div>
       ) : null}
       {unnamed > 0 ? (

@@ -93,6 +93,12 @@ export function BtfwBatchPanel({ symbols, params, onOpen }: BtfwBatchPanelProps)
       {
         concurrency: BATCH_CONCURRENCY,
         signal: controller.signal,
+        onStart: (symbol) => {
+          if (controller.signal.aborted) return;
+          setRows((prev) =>
+            prev.map((r) => (r.symbol === symbol ? { ...r, status: "running" } : r)),
+          );
+        },
         onRow: (row) => {
           if (controller.signal.aborted) return;
           setRows((prev) => prev.map((r) => (r.symbol === row.symbol ? row : r)));
@@ -112,6 +118,10 @@ export function BtfwBatchPanel({ symbols, params, onOpen }: BtfwBatchPanelProps)
     controllerRef.current = null;
     setRunning(false);
     setStopped(true);
+    // Requests cut off by Stop never report a row, so a row still marked running goes back to waiting.
+    setRows((prev) =>
+      prev.map((r) => (r.status === "running" ? { ...r, status: "pending" } : r)),
+    );
   };
 
   const columns: DataGridColumn<BatchRow>[] = [

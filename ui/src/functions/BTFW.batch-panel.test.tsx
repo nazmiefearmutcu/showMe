@@ -27,7 +27,8 @@ function answer(symbol: string) {
       status: "ok",
       symbol,
       summary: { oos_total_return: 0.1234, oos_sharpe: 1.5, oos_max_drawdown: -0.0821 },
-      metrics: { trades: 9 },
+      metrics: { trade_count: 7 },
+      trade_ledger: { rows: [], total: 9, truncated: false, cap: 200 },
     },
   });
 }
@@ -142,5 +143,30 @@ describe("BtfwBatchPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Run batch on 1" }));
     await waitFor(() => expect(screen.getByText("timed out")).toBeTruthy());
     expect(screen.getByText("Failed")).toBeTruthy();
+  });
+});
+
+describe("BtfwBatchPanel review fixes", () => {
+  it("shows the trade count from the ledger total, not a key the handler never sends", async () => {
+    render(<BtfwBatchPanel symbols={["SPY", "QQQ"]} params={PARAMS} onOpen={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Run batch on 2" }));
+    await waitFor(() => expect(screen.getByText(/2 of 2 measured/)).toBeTruthy());
+    expect(screen.getAllByText("9").length).toBe(2);
+  });
+
+  it("marks a symbol running while its request is out, and clears that mark when Stop is pressed", async () => {
+    runFunctionMock.mockReset();
+    runFunctionMock.mockImplementation(
+      (_code: string, opts: { signal: AbortSignal }) =>
+        new Promise((_resolve, reject) => {
+          opts.signal.addEventListener("abort", () => reject(new Error("aborted")));
+        }),
+    );
+    render(<BtfwBatchPanel symbols={["SPY"]} params={PARAMS} onOpen={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Run batch on 1" }));
+    await waitFor(() => expect(screen.getAllByText("Running").length).toBe(1));
+    fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+    await waitFor(() => expect(screen.queryAllByText("Running").length).toBe(0));
+    expect(screen.getAllByText("Waiting").length).toBe(1);
   });
 });

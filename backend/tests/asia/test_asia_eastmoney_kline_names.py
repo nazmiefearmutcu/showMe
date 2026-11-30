@@ -184,3 +184,11 @@ def test_tencent_ids_follow_exchange_and_hk_padding() -> None:
     assert eastmoney._tencent_id(norm("000158")) == "sz000158"
     assert eastmoney._tencent_id(norm("0700")) == "hk00700"
     assert eastmoney._tencent_id(norm("430047")) == "bj430047"
+
+
+def test_hot_source_names_the_tencent_feed_only_when_it_named_a_row() -> None:
+    from showme.engine.functions.screen import asia as asia_fn
+
+    assert asia_fn._hot_source([{"name_source": "eastmoney"}, {"name_source": None}]) == asia_fn.EASTMONEY_SOURCE
+    label = asia_fn._hot_source([{"name_source": "eastmoney"}, {"name_source": "tencent"}])
+    assert asia_fn.TENCENT_NAME_SOURCE in label and label.startswith(asia_fn.EASTMONEY_SOURCE)
