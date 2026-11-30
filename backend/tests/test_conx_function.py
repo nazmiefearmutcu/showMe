@@ -59,6 +59,14 @@ def test_unknown_action_is_an_input_error():
     assert set(ACTIONS) >= {"catalogue", "test", "run", "map_preview", "stream_topics"}
 
 
+def test_manifest_action_options_match_the_handler_actions():
+    # The manifest select lists what the handler accepts; a drift would show a dead option.
+    from showme.manifest.seeds.conx_seed import conx
+
+    action_input = next(i for i in conx.inputs if i.name == "action")
+    assert set(action_input.options) == set(ACTIONS)
+
+
 # --------------------------------------------------------------- catalogue
 
 
@@ -557,6 +565,9 @@ def test_feed_fetch_refuses_other_file_types_and_missing_paths(tmp_path):
 
 def test_feed_fetch_url_is_live_and_a_failed_url_names_the_status(monkeypatch):
     from showme.engine.data_sources.feeds import csv_feed_adapter as feed
+
+    # No DNS in tests: the feed host resolves to a public documentation address.
+    monkeypatch.setattr(feed, "resolve_host", lambda host: ["93.184.216.34"])
 
     def ok(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, text="a,b\n1,2\n")

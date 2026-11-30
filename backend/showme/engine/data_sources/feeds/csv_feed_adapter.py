@@ -14,11 +14,13 @@ Honesty: a URL fetched in this call is ``data_mode`` ``live``; a local file is
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
+import socket
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 
@@ -118,62 +120,114 @@ async def load_feed(source: str, *, client: httpx.AsyncClient | None = None) -> 
     return parse_feed_text(text, source=str(path), kind="file", data_mode="reference")
 
 
-def private_host_reason(url: str) -> str | None:
-    """Why a feed URL must not be fetched, or None. Blocks loopback, private, link-local and
-    reserved IP literals and localhost names, so a pasted URL cannot reach the machine's own
-    services or the LAN. Hostnames are not resolved here, so a public name that points at a
-    private address is not caught; showMe is a single-user desktop app and the feed is typed
-    by the user, which is the same trust level as the paste path."""
-    host = (urlsplit(url).hostname or "").strip().lower()
-    if not host:
-        return "The URL has no host name."
-    if host == "localhost" or host.endswith((".localhost", ".local", ".internal")):
-        return "Local network addresses are not fetched."
+MAX_REDIRECTS = 5
+_LOCAL_REFUSAL = "Local network addresses are not fetched."
+
+
+def resolve_host(host: str) -> list[str]:
+    """Every address a host name resolves to. Tests replace this, so no test touches DNS."""
+    return [str(info[4][0]) for info in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)]
+
+
+def _address_refusal(addr: str) -> str | None:
+    """A resolved or literal address must be a public unicast address, or the fetch is refused."""
     try:
-        ip = ipaddress.ip_address(host)
+        ip = ipaddress.ip_address(addr.split("%", 1)[0])
     except ValueError:
-        return None
-    if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved \
-            or ip.is_unspecified:
-        return "Local network addresses are not fetched."
+        return "The address is not recognised."
+    mapped = getattr(ip, "ipv4_mapped", None)  # ::ffff:a.b.c.d is judged by its IPv4 part
+    ip = mapped or ip
+    if not ip.is_global or ip.is_multicast:
+        return _LOCAL_REFUSAL
     return None
 
 
+def private_host_reason(url: str) -> str | None:
+    """Literal checks, no DNS: the scheme, a host name, localhost names and every IP spelling.
+
+    ``inet_aton`` accepts the legacy forms (127.1, 0x7f000001, 2130706433) that ``ipaddress``
+    refuses, so none of them can slip past as a "name". Names are checked by ``check_url``.
+    """
+    parts = urlsplit(url)
+    if parts.scheme.lower() not in ("http", "https"):
+        return "Only http and https addresses are fetched."
+    host = (parts.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        return "The URL has no host name."
+    if host == "localhost" or host.endswith((".localhost", ".local", ".internal")):
+        return _LOCAL_REFUSAL
+    try:
+        return _address_refusal(str(ipaddress.ip_address(host)))
+    except ValueError:
+        pass
+    try:
+        packed = socket.inet_aton(host)
+    except (OSError, ValueError):
+        return None
+    return _address_refusal(socket.inet_ntoa(packed))
+
+
+async def check_url(url: str) -> str | None:
+    """Why a URL must not be fetched, or None. Names are resolved and every address must be public."""
+    literal = private_host_reason(url)
+    if literal is not None:
+        return literal
+    host = (urlsplit(url).hostname or "").strip().rstrip(".")
+    try:
+        addresses = await asyncio.to_thread(resolve_host, host)
+    except (OSError, UnicodeError):
+        return "The host name does not resolve."
+    if not addresses:
+        return "The host name does not resolve."
+    for addr in addresses:
+        refusal = _address_refusal(addr)
+        if refusal is not None:
+            return refusal
+    return None
+
+
+def _failed(url: str, reason: str, status: str = "input_error") -> dict[str, Any]:
+    return {"status": status, "reason": reason, "rows": [], "columns": [], "row_count": 0,
+            "source": url, "kind": "url", "data_mode": None, "as_of": _now()}
+
+
 async def _load_url(url: str, *, client: httpx.AsyncClient | None) -> dict[str, Any]:
-    refusal = private_host_reason(url)
-    if refusal is not None:
-        return {"status": "input_error", "reason": refusal, "rows": [], "columns": [], "row_count": 0,
-                "source": url, "kind": "url", "data_mode": None, "as_of": _now()}
+    """Fetch a feed. Redirects are followed by hand so every hop is checked before it is requested."""
     owned = client is None
-    http = client or httpx.AsyncClient(follow_redirects=True, timeout=_TIMEOUT_S,
+    http = client or httpx.AsyncClient(follow_redirects=False, timeout=_TIMEOUT_S,
                                        headers={"User-Agent": "showMe-connectors/1.0"})
     try:
-        response = await http.get(url)
-    except httpx.HTTPError as exc:
-        message = f"The feed is unreachable: {type(exc).__name__}."
-        connector_state.record_failure(NAME, message)
-        return {"status": "provider_unavailable", "reason": message, "rows": [], "columns": [],
-                "row_count": 0, "source": url, "kind": "url", "data_mode": None, "as_of": _now()}
+        current = url
+        response: httpx.Response | None = None
+        for _hop in range(MAX_REDIRECTS + 1):
+            refusal = await check_url(current)
+            if refusal is not None:
+                return _failed(url, refusal if current == url else f"Redirected to a refused address. {refusal}")
+            try:
+                response = await http.get(current)
+            except httpx.HTTPError as exc:
+                message = f"The feed is unreachable: {type(exc).__name__}."
+                connector_state.record_failure(NAME, message)
+                return _failed(url, message, status="provider_unavailable")
+            location = response.headers.get("location")
+            if 300 <= response.status_code < 400 and location:
+                current = urljoin(current, location)
+                continue
+            break
+        else:
+            return _failed(url, f"More than {MAX_REDIRECTS} redirects; the feed was not read.")
     finally:
         if owned:
             await http.aclose()
-    # A redirect can land on a local address; the final URL is checked too.
-    final_refusal = private_host_reason(str(response.url))
-    if final_refusal is not None:
-        return {"status": "input_error", "reason": f"Redirected to a refused address. {final_refusal}",
-                "rows": [], "columns": [], "row_count": 0, "source": url, "kind": "url",
-                "data_mode": None, "as_of": _now()}
+    assert response is not None  # the loop runs at least once
     if response.status_code >= 400:
         message = f"HTTP {response.status_code} from the feed."
         connector_state.record_failure(NAME, message)
-        return {"status": "provider_unavailable", "reason": message, "rows": [], "columns": [],
-                "row_count": 0, "source": url, "kind": "url", "http_status": response.status_code,
-                "data_mode": None, "as_of": _now()}
+        return {**_failed(url, message, status="provider_unavailable"), "http_status": response.status_code}
     if len(response.content) > MAX_FEED_BYTES:
         message = f"The feed is larger than {MAX_FEED_BYTES:,} bytes."
         connector_state.record_failure(NAME, message)
-        return {"status": "input_error", "reason": message, "rows": [], "columns": [], "row_count": 0,
-                "source": url, "kind": "url", "data_mode": None, "as_of": _now()}
+        return _failed(url, message)
     result = parse_feed_text(response.text, source=url, kind="url", data_mode="live")
     if result["status"] == "ok":
         connector_state.record_success(NAME)

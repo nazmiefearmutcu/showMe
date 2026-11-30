@@ -343,6 +343,56 @@ describe("CONX data hub", () => {
 });
 
 describe("CONX switch, clone and feed", () => {
+  it("loads a local file as reference data and hands its rows to the mapping sample", async () => {
+    byAction.feed_fetch = {
+      state: "ok",
+      data: {
+        status: "ok",
+        source: "/data/prices.csv",
+        kind: "file",
+        data_mode: "reference",
+        row_count: 1,
+        columns: ["a"],
+        rows: [{ a: "1" }],
+        payload_text: '[{"a":"1"}]',
+        as_of: "2026-11-30T00:00:00+00:00",
+      },
+    };
+    render(<CONXPane code="CONX" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Mapping" }));
+    fireEvent.change(screen.getByLabelText("Feed URL or file path"), {
+      target: { value: "/data/prices.csv" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Load feed" }));
+    expect(await screen.findByText("Reference file")).toBeTruthy();
+    expect(calls.filter((c) => c.params.action === "feed_fetch").at(-1)?.params.source).toBe(
+      "/data/prices.csv",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Use these rows as the sample" }));
+    expect((screen.getByLabelText("Sample") as HTMLTextAreaElement).value).toBe('[{"a":"1"}]');
+  });
+
+  it("names the reason when a feed URL is refused, and loads nothing", async () => {
+    byAction.feed_fetch = {
+      state: "ok",
+      data: {
+        status: "input_error",
+        reason: "Local network addresses are not fetched.",
+        rows: [],
+        row_count: 0,
+        data_mode: null,
+      },
+    };
+    render(<CONXPane code="CONX" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Mapping" }));
+    fireEvent.change(screen.getByLabelText("Feed URL or file path"), {
+      target: { value: "http://127.1/a.csv" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Load feed" }));
+    expect(await screen.findByText("Local network addresses are not fetched.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Use these rows as the sample" })).toBeNull();
+  });
+
   it("switches a connector off through set_enabled and then reads the catalogue again", async () => {
     byAction.set_enabled = (p) => ({
       state: "ok",

@@ -62,6 +62,9 @@ def conx() -> FunctionManifest:
                     "get_dataset",
                     "python_env",
                     "stream_topics",
+                    "set_enabled",
+                    "clone",
+                    "feed_fetch",
                 ],
             ),
             InputSpec(
