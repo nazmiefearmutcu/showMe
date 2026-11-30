@@ -22,6 +22,7 @@ Without any LLM key the deterministic answer is returned and labelled as such.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -30,8 +31,8 @@ from datetime import datetime, timezone
 from typing import Any
 
 from ..agents.orchestrator import set_event_sink
-from ..llm import CostEntry, CostLedger, Provider, build_default_providers, cost_for, daily_cap_usd
-from ..run_budget import run_allows_llm
+from ..llm import CostEntry, CostLedger, Provider, build_default_providers, cost_for, daily_cap_usd, estimate_call_usd
+from ..run_budget import BudgetExhausted, reserve_call, run_allows_llm
 from .conversations import ConversationStore
 from .guardrails import (
     COMPLIANCE_MESSAGE,
@@ -513,6 +514,20 @@ async def stream_answer(
                     messages=messages, tools=tls,
                 )
 
+            def _estimate_step(messages: list[dict[str, Any]], tls: list[dict[str, Any]]) -> float:
+                # Each turn is priced from the whole payload it resends (system, history, tool schemas).
+                chars = len(tool_system) + len(json.dumps(messages, ensure_ascii=False, default=str))
+                chars += len(json.dumps(tls, ensure_ascii=False, default=str))
+                return estimate_call_usd(anth.name, anth.model, chars, 1024)
+
+            # Each completed turn is recorded in the ledger as it finishes, so a run budget sees the loop's spend mid-run.
+            tool_spend = {"cost": 0.0, "in": 0, "out": 0}
+
+            def _on_tool_usage(in_t: int, out_t: int) -> None:
+                tool_spend["cost"] += _record_cost(ledger, anth.name, anth.model, in_t, out_t, "ask_tools")
+                tool_spend["in"] += in_t
+                tool_spend["out"] += out_t
+
             # Tool call n values continue the planner's numbering; ``seq`` counts tool calls.
             tool_base = len(evidence)
             async for kind, value in _drive(lambda sink: run_tool_loop(
@@ -524,6 +539,8 @@ async def stream_answer(
                 categories=categories,
                 time_budget_s=max(5.0, min(60.0, remaining)),
                 on_event=sink,
+                estimate_step=_estimate_step,
+                on_usage=_on_tool_usage,
             )):
                 if kind != "activity":
                     loop_result = value
@@ -550,12 +567,10 @@ async def stream_answer(
                     if call.guard and (call.guard.get("flags") or call.guard.get("truncated")):
                         guard_log.append({"stage": "tool_output", "code": call.code, **call.guard})
             assert loop_result is not None
-            if loop_result.input_tokens or loop_result.output_tokens:
-                total_cost += _record_cost(ledger, anth.name, anth.model,
-                                           loop_result.input_tokens, loop_result.output_tokens,
-                                           "ask_tools")
-                usage_in += int(loop_result.input_tokens or 0)
-                usage_out += int(loop_result.output_tokens or 0)
+            # Turns were recorded as they completed (see _on_tool_usage); fold their totals in here.
+            total_cost += tool_spend["cost"]
+            usage_in += tool_spend["in"]
+            usage_out += tool_spend["out"]
             if loop_result.error:
                 warnings.append(f"tool loop stopped: {loop_result.error}")
             yield ("phase", {"name": "tools", "status": "done",
@@ -602,24 +617,33 @@ async def stream_answer(
         if memory:
             user_prompt += f"\n\n{_memory_block(memory)}"
             memory_sent = list(memory)
+        narration_est = estimate_call_usd(
+            prov.name, prov.model, len(NARRATION_SYSTEM_PROMPT) + len(user_prompt), 700)
         try:
-            async for kind, value in factory(
-                api_key=key,
-                model=prov.model,
-                system=NARRATION_SYSTEM_PROMPT,
-                user=user_prompt,
-                timeout_s=NARRATION_TIMEOUT_S,
-            ):
-                if kind == "delta":
-                    parts.append(str(value))
-                    streamed_provisional = True
-                    yield ("delta", {"text": str(value)})
-                elif kind == "usage" and isinstance(value, dict):
-                    usage["input_tokens"] += int(value.get("input_tokens") or 0)
-                    usage["output_tokens"] += int(value.get("output_tokens") or 0)
+            with reserve_call(narration_est):
+                async for kind, value in factory(
+                    api_key=key,
+                    model=prov.model,
+                    system=NARRATION_SYSTEM_PROMPT,
+                    user=user_prompt,
+                    timeout_s=NARRATION_TIMEOUT_S,
+                ):
+                    if kind == "delta":
+                        parts.append(str(value))
+                        streamed_provisional = True
+                        yield ("delta", {"text": str(value)})
+                    elif kind == "usage" and isinstance(value, dict):
+                        usage["input_tokens"] += int(value.get("input_tokens") or 0)
+                        usage["output_tokens"] += int(value.get("output_tokens") or 0)
             candidate = "".join(parts).strip() or None
             if candidate is None:
                 reason = "llm_error"
+        except BudgetExhausted:
+            # The reservation did not fit the task ceiling: the answer stays deterministic, with no model call.
+            LOG.info("narration skipped: task LLM ceiling")
+            warnings.append(TASK_CAP_MID_RUN_WARNING)
+            candidate = None
+            reason = "cost_cap"
         except Exception as exc:  # noqa: BLE001 - provider faults fall back to the deterministic answer
             LOG.warning("narration failed: %s", exc)
             warnings.append(f"LLM narration failed: {exc}")

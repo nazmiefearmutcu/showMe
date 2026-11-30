@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .ask_policy import decide
+from ..run_budget import BudgetExhausted, reserve_call
 from .grounding import count_rows, utc_now_iso
 from .guardrails import scan_tool_result
 
@@ -81,7 +82,7 @@ class ToolLoopResult:
     text: str | None
     calls: list[ToolCallRecord]
     steps: int
-    stop_reason: str  # final | max_steps | time_budget | step_error
+    stop_reason: str  # final | max_steps | time_budget | step_error | budget
     input_tokens: int = 0
     output_tokens: int = 0
     error: str | None = None
@@ -187,6 +188,8 @@ async def run_tool_loop(
     per_call_timeout_s: float = PER_CALL_TIMEOUT_S,
     clock: Callable[[], float] = time.monotonic,
     on_event: EventFn | None = None,
+    estimate_step: Callable[[list[dict[str, Any]], list[dict[str, Any]]], float] | None = None,
+    on_usage: Callable[[int, int], None] | None = None,
 ) -> ToolLoopResult:
     """Run the model/tool loop until a final answer, a limit, or an error.
 
@@ -195,6 +198,12 @@ async def run_tool_loop(
     dispatched call and ``{"kind": "complete", "seq", "record"}`` after every
     call that is appended to ``calls`` (blocked calls included). ``seq`` is the
     1-based position in ``calls``. A faulty observer never breaks the loop.
+
+    ``estimate_step`` (optional) prices one model turn before it is sent; the turn
+    runs under that reservation of the bound run budget, and a turn that does not
+    fit ends the loop with ``stop_reason="budget"`` and no model call. ``on_usage``
+    receives each completed turn's input and output tokens so the caller can record
+    its cost as the loop goes.
     """
     started = clock()
     messages: list[dict[str, Any]] = [{"role": "user", "content": query}]
@@ -219,15 +228,26 @@ async def run_tool_loop(
         remaining = time_budget_s - (clock() - started)
         if remaining <= 0:
             return ToolLoopResult(None, calls, step_no - 1, "time_budget", in_tok, out_tok)
+        estimate = estimate_step(messages, tools) if estimate_step is not None else 0.0
         try:
-            turn = await asyncio.wait_for(step(messages, tools), timeout=remaining)
+            with reserve_call(estimate):
+                turn = await asyncio.wait_for(step(messages, tools), timeout=remaining)
+        except BudgetExhausted as exc:
+            return ToolLoopResult(None, calls, step_no - 1, "budget", in_tok, out_tok, error=str(exc))
         except asyncio.TimeoutError:
             return ToolLoopResult(None, calls, step_no - 1, "time_budget", in_tok, out_tok)
         except Exception as exc:  # noqa: BLE001 - model faults end the loop, never the request
             return ToolLoopResult(None, calls, step_no - 1, "step_error", in_tok, out_tok,
                                   error=str(exc) or type(exc).__name__)
-        in_tok += int(turn.get("input_tokens") or 0)
-        out_tok += int(turn.get("output_tokens") or 0)
+        turn_in = int(turn.get("input_tokens") or 0)
+        turn_out = int(turn.get("output_tokens") or 0)
+        in_tok += turn_in
+        out_tok += turn_out
+        if on_usage is not None and (turn_in or turn_out):
+            try:
+                on_usage(turn_in, turn_out)
+            except Exception:  # noqa: BLE001 - bookkeeping must not end the answer
+                pass
         tool_uses = [tu for tu in (turn.get("tool_uses") or []) if isinstance(tu, dict)]
         if not tool_uses:
             return ToolLoopResult(str(turn.get("text") or "").strip(), calls, step_no, "final", in_tok, out_tok)

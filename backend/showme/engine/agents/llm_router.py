@@ -298,10 +298,18 @@ class LLMRouter:
             return LLMResult(text="", model="none", error="no LLM provider configured")
         t0 = time.monotonic()
         try:
+            from showme.llm import estimate_call_usd
+            from showme.run_budget import reserve_call
+
+            est = estimate_call_usd(
+                "anthropic" if model.startswith("claude") else "openai", model,
+                len(req.system or "") + len(req.user or ""), req.max_tokens)
             if model.startswith("claude"):
-                text, in_t, out_t = await self._call_anthropic(model, req)
+                with reserve_call(est):
+                    text, in_t, out_t = await self._call_anthropic(model, req)
             elif model.startswith("gpt"):
-                text, in_t, out_t = await self._call_openai(model, req)
+                with reserve_call(est):
+                    text, in_t, out_t = await self._call_openai(model, req)
             else:
                 return LLMResult(text="", model=model, error="unknown model")
         except Exception as e:
@@ -335,10 +343,18 @@ class LLMRouter:
             return LLMToolResult(text="", model="none", tool_calls=[], error="no LLM provider configured")
         t0 = time.monotonic()
         try:
+            from showme.llm import estimate_call_usd
+            from showme.run_budget import reserve_call
+
+            est = estimate_call_usd(
+                "anthropic" if model.startswith("claude") else "openai", model,
+                len(req.system or "") + len(req.user or "") + len(str(tools)), req.max_tokens)
             if model.startswith("claude"):
-                text, calls, in_t, out_t = await self._call_anthropic_tools(model, req, tools)
+                with reserve_call(est):
+                    text, calls, in_t, out_t = await self._call_anthropic_tools(model, req, tools)
             elif model.startswith("gpt"):
-                text, calls, in_t, out_t = await self._call_openai_tools(model, req, tools)
+                with reserve_call(est):
+                    text, calls, in_t, out_t = await self._call_openai_tools(model, req, tools)
             else:
                 return LLMToolResult(text="", model=model, tool_calls=[], error="unknown model")
         except Exception as e:

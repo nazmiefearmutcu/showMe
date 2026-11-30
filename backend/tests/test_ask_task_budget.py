@@ -247,3 +247,158 @@ async def test_a_spent_task_ceiling_blocks_the_planner_before_it_starts(tmp_path
                                               mode="deep"))
     assert flags == [False]
     assert _done(events)["method_reason"] == "cost_cap"
+
+
+# ---------------------------------------------------------------- calls in flight (reservations)
+
+def test_a_call_whose_estimate_does_not_fit_is_refused_before_it_is_sent():
+    from showme.run_budget import BudgetExhausted, reserve_call
+
+    sent: list[str] = []
+    with bound_budget(RunBudget(0.25, spent=0.2)):
+        with pytest.raises(BudgetExhausted):
+            with reserve_call(0.1):
+                sent.append("model call")
+    assert sent == []
+
+
+def test_a_call_in_flight_holds_its_estimate_against_the_ceiling():
+    from showme.run_budget import BudgetExhausted, reserve_call
+
+    budget = RunBudget(0.25)
+    with bound_budget(budget):
+        with reserve_call(0.2):
+            assert budget.reserved == pytest.approx(0.2)
+            assert run_allows_llm() is True  # 0.2 held, 0.05 left
+            with pytest.raises(BudgetExhausted):
+                with reserve_call(0.1):
+                    pass
+            # a second call that fits in the remaining headroom is allowed
+            with reserve_call(0.04):
+                pass
+    assert budget.reserved == pytest.approx(0.0)
+    assert budget.spent == pytest.approx(0.0)
+
+
+def test_reservation_is_released_when_the_call_returns_and_the_real_cost_is_ledgered(tmp_path):
+    from showme.run_budget import reserve_call
+
+    ledger = CostLedger(path=tmp_path / "ledger.json")
+    budget = RunBudget(0.25)
+    with bound_budget(budget):
+        with reserve_call(0.2):
+            pass
+        assert budget.reserved == pytest.approx(0.0)
+        ledger.append(_entry(0.03))  # the actual cost of the finished call
+        with reserve_call(0.2):  # fits again, because nothing is held any more
+            pass
+    assert budget.spent == pytest.approx(0.03)
+
+
+def test_reservation_is_released_even_when_the_call_raises():
+    from showme.run_budget import reserve_call
+
+    budget = RunBudget(0.25)
+    with bound_budget(budget):
+        with pytest.raises(RuntimeError):
+            with reserve_call(0.2):
+                raise RuntimeError("provider timeout")
+    assert budget.reserved == pytest.approx(0.0)
+
+
+def test_reserve_call_outside_a_run_is_free():
+    from showme.run_budget import reserve_call
+
+    with reserve_call(999.0):
+        pass
+    assert current_budget() is None
+
+
+def test_the_call_estimate_is_conservative_and_grows_with_the_payload():
+    from showme.llm import cost_for, estimate_call_usd
+
+    small = estimate_call_usd("anthropic", "claude-haiku-4-5", 1_000)
+    large = estimate_call_usd("anthropic", "claude-haiku-4-5", 50_000)
+    assert 0 < small < large
+    # real input is usually fewer tokens than chars / 2; the estimate must not undercut a 3-chars-per-token call
+    assert estimate_call_usd("anthropic", "claude-haiku-4-5", 3_000, 700) >= cost_for(
+        "anthropic", "claude-haiku-4-5", 1_000, 700)
+
+
+@pytest.mark.asyncio
+async def test_the_planner_model_call_is_not_sent_when_it_would_pass_the_task_ceiling(tmp_path, monkeypatch):
+    import showme.llm as llm_mod
+    from showme.llm import CostLedger, LlmPlannerError, Provider, llm_plan_for
+
+    monkeypatch.setattr(llm_mod, "daily_cap_usd", lambda: 100.0)
+    calls: list[dict] = []
+
+    async def call(envelope):
+        calls.append(envelope)
+        return {"plan_json": "{}", "input_tokens": 1, "output_tokens": 1}
+
+    prov = Provider(name="anthropic", model="claude-haiku-4-5", call=call)
+    with bound_budget(RunBudget(0.25, spent=0.2499)):
+        with pytest.raises(LlmPlannerError):
+            await llm_plan_for("price of AAPL", providers=[prov],
+                               ledger=CostLedger(path=tmp_path / "ledger.json"))
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_the_tool_loop_stops_before_a_turn_that_would_pass_the_ceiling():
+    from showme.assistant.tool_loop import run_tool_loop
+
+    sent: list[int] = []
+    usage: list[tuple[int, int]] = []
+
+    async def step(messages, tools):
+        sent.append(len(messages))
+        return {"text": "final", "tool_uses": [], "input_tokens": 10, "output_tokens": 5}
+
+    async def dispatch(code, params):
+        raise AssertionError("no tool should run")
+
+    with bound_budget(RunBudget(0.25)):
+        refused = await run_tool_loop("q", step=step, dispatch=dispatch, tools=[], name_to_code={},
+                                      estimate_step=lambda m, t: 0.3)
+    assert refused.stop_reason == "budget"
+    assert sent == []
+
+    with bound_budget(RunBudget(0.25)):
+        done = await run_tool_loop("q", step=step, dispatch=dispatch, tools=[], name_to_code={},
+                                   estimate_step=lambda m, t: 0.01,
+                                   on_usage=lambda i, o: usage.append((i, o)))
+    assert done.stop_reason == "final"
+    assert usage == [(10, 5)]
+    assert sent == [1]
+
+
+# ---------------------------------------------------------------- spend that arrives after the run
+
+def test_spend_added_after_the_run_settled_is_still_kept_on_the_task(tmp_path):
+    store = _store(tmp_path)
+    task = store.create("deep question", mode="deep")
+    runner = TaskRunner(store, pipeline=lambda *a, **k: None, missing_input=lambda q: None)
+    budget = runner._budget_for(task["id"])
+    budget.add(0.1)  # a worker thread finishing a call while the run is already settled
+    runner._settle(task["id"], budget)
+    budget.add(0.05)  # late arrival after settlement
+    assert store.get(task["id"])["cost_usd"] == pytest.approx(0.15)
+
+
+def test_budget_on_change_reports_the_cumulative_total():
+    seen: list[float] = []
+    budget = RunBudget(0.25, spent=0.1, on_change=seen.append)
+    budget.add(0.05)
+    budget.add(0.02)
+    assert seen == [pytest.approx(0.15), pytest.approx(0.17)]
+
+
+def test_a_failing_spend_writer_never_breaks_a_model_call():
+    def broken(total: float) -> None:
+        raise OSError("disk full")
+
+    budget = RunBudget(0.25, on_change=broken)
+    budget.add(0.05)
+    assert budget.spent == pytest.approx(0.05)
