@@ -174,6 +174,7 @@ async def _overview(params: dict[str, Any]) -> FunctionResult:
         "orders": book.orders_view(status=str(params.get("order_status") or "all")),
         "fills": book.fills_view(),
         "marks": marks["marked"],
+        "model_marked": marks["model_marked"],
         "unpriced": marks["unpriced"],
         "new_fills": marks["fills"],
     })

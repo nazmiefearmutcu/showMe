@@ -65,6 +65,8 @@ export interface PaperPosition {
   entry_price: number;
   mark_price: number;
   mark_ts: string | null;
+  /** "model" when the mark is the OSA model price (option legs), "live" for a quote. */
+  mark_source?: string | null;
   notional: number;
   margin: number;
   leverage: number;
@@ -121,7 +123,9 @@ export interface PaperOverview {
   orders?: PaperOrder[];
   fills?: PaperFill[];
   marks?: Record<string, { price: number; ts: string }> | unknown;
-  unpriced?: string[];
+  /** Backend sends symbol -> reason; a plain list is accepted too. */
+  unpriced?: Record<string, string> | string[];
+  model_marked?: string[];
   next_actions?: string[];
 }
 
@@ -456,7 +460,11 @@ export function PAPRPane({ code }: FunctionPaneProps) {
   const positions = overview?.positions ?? [];
   const orders = overview?.orders ?? [];
   const fills = overview?.fills ?? [];
-  const unpriced = overview?.unpriced ?? [];
+  const unpricedRaw = overview?.unpriced;
+  const unpriced: string[] = Array.isArray(unpricedRaw)
+    ? unpricedRaw
+    : Object.keys(unpricedRaw ?? {});
+  const modelMarked = overview?.model_marked ?? [];
   const loadingFirst = (probe.state === "loading" || probe.state === "idle") && !probe.data;
   const refetchAll = () => {
     probe.refetch();
@@ -522,7 +530,12 @@ export function PAPRPane({ code }: FunctionPaneProps) {
       header: "Mark",
       align: "right",
       numeric: true,
-      render: (r) => <span style={numericCell}>{fmtPriceCell(r.mark_price)}</span>,
+      render: (r) => (
+        <span style={numericCell}>
+          {fmtPriceCell(r.mark_price)}
+          {r.mark_source === "model" ? " (model)" : ""}
+        </span>
+      ),
     },
     {
       key: "notional",
@@ -687,6 +700,13 @@ export function PAPRPane({ code }: FunctionPaneProps) {
                     ))}
                   </select>
                 </Field>
+              </div>
+            )}
+
+            {modelMarked.length > 0 && (
+              <div role="note" style={messageStyle("ok")} data-testid="papr-model-marked">
+                Model-marked, not quoted: {modelMarked.join(", ")}. Option legs are valued at the
+                OSA Black-Scholes price from the underlying's live quote, not a live option quote.
               </div>
             )}
 

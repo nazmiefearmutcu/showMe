@@ -51,7 +51,11 @@ import {
   type OsaAnalytics,
   type SavedStrategy,
 } from "./OSA-model";
-import { planPaperBasket, type BasketLegFailure, type PaperBasketPlan } from "./OSA-basket";
+import {
+  planPaperBasket,
+  type BasketLegFailure,
+  type PaperBasketPlan,
+} from "./OSA-basket";
 
 /* ── model types ───────────────────────────────────────────────────── */
 
@@ -542,6 +546,9 @@ export function OSAPane({ code }: FunctionPaneProps) {
       })),
       legs.map((_, i) => num(legRows[i]?.premium)),
       `paper:${portfolio}`,
+      new Date(),
+      // Vols, rate and dividend yield let the backend re-mark these option legs from the model.
+      { vols: legs.map((l) => l.vol), rate: rate / 100, divYield: divPct / 100 },
     );
     if (!plan.ok) {
       setBasketView({ kind: "refused", failures: plan.failures });

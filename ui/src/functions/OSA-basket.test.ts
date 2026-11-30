@@ -163,3 +163,42 @@ describe("planPaperBasket", () => {
   });
 });
 
+
+describe("planPaperBasket model inputs (re-marking)", () => {
+  it("carries vol, rate and dividend yield on legs that have a vol", () => {
+    const plan = planPaperBasket(
+      [leg({ strike: 200 }), leg({ strike: 190, qty: -1 })],
+      [3.25, 5.1],
+      "paper:pf_0123456789ab",
+      TODAY,
+      { vols: [0.3, null], rate: 0.045, divYield: 0.01 },
+    );
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    const byIndex = new Map(plan.legs.map((l) => [l.index, l]));
+    expect(byIndex.get(0)).toMatchObject({ model_iv: 0.3, model_rate: 0.045, model_div_yield: 0.01 });
+    // No vol entered: the leg is still placed at its model price, but carries no re-mark inputs.
+    expect(byIndex.get(1)?.model_iv).toBeUndefined();
+    expect(byIndex.get(1)?.model_price).toBe(510);
+  });
+
+  it("omits model inputs entirely when none are given", () => {
+    const plan = planPaperBasket([leg()], [3], "paper:pf_0123456789ab", TODAY);
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect("model_iv" in plan.legs[0]).toBe(false);
+  });
+
+  it("refuses a non-positive or non-finite vol as a model input", () => {
+    const plan = planPaperBasket(
+      [leg()],
+      [3],
+      "paper:pf_0123456789ab",
+      TODAY,
+      { vols: [0], rate: 0, divYield: 0 },
+    );
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    expect(plan.legs[0].model_iv).toBeUndefined();
+  });
+});

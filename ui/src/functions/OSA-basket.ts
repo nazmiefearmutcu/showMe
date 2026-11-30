@@ -60,6 +60,22 @@ export interface PaperBasketLeg {
   order_type: "market";
   /** Per-contract price from the OSA model (premium x 100). Labelled model-priced. */
   model_price: number;
+  /** Model inputs that let the backend re-mark the position from the OSA model. */
+  model_iv?: number;
+  model_rate?: number;
+  model_div_yield?: number;
+}
+
+/**
+ * Model inputs the backend keeps so an option position can be marked to the OSA
+ * model later. `vols[i]` is the decimal IV of leg i, or null when not entered.
+ */
+export interface PaperBasketModel {
+  vols: readonly (number | null | undefined)[];
+  /** Risk-free rate as a decimal (0.045 = 4.5%). */
+  rate: number;
+  /** Dividend yield as a decimal. */
+  divYield: number;
 }
 
 export type PaperBasketPlan =
@@ -197,6 +213,7 @@ export function planPaperBasket(
   premiums: readonly (number | null | undefined)[],
   paperBroker: string,
   today: Date = new Date(),
+  model?: PaperBasketModel,
 ): PaperBasketPlan {
   const plan = planOptionBasket(legs, today);
   if (!plan.ok) return plan;
@@ -208,7 +225,7 @@ export function planPaperBasket(
       failures.push({ index: planned.index, reason: "no model premium for this leg yet" });
       continue;
     }
-    out.push({
+    const leg: PaperBasketLeg = {
       index: planned.index,
       broker: paperBroker,
       symbol: planned.symbol,
@@ -216,7 +233,15 @@ export function planPaperBasket(
       quantity: planned.quantity,
       order_type: "market",
       model_price: Math.round(premium * OPTION_MULTIPLIER * 10000) / 10000,
-    });
+    };
+    const vol = model?.vols[planned.index];
+    if (model && vol != null && Number.isFinite(vol) && vol > 0) {
+      // Inputs travel only with a usable vol; a leg without one stays unmarked later.
+      leg.model_iv = vol;
+      leg.model_rate = model.rate;
+      leg.model_div_yield = model.divYield;
+    }
+    out.push(leg);
   }
   if (failures.length > 0) {
     // Named in the order the user entered the legs, not the planner's sell-first order.
