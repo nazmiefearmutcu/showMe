@@ -163,8 +163,9 @@ describe("PERF F3 — drawdown reads as a negative loss", () => {
   it("renders Max DD as a negative, red value in the detail KPI strip", () => {
     seedSelected({ metrics: _metrics({ max_drawdown: 8 }) });
     render(<PERFPane />);
-    // Detail KPI strip "Max DD" → -$8 sign-coloured.
-    const dd = screen.getByText(/-\$8/);
+    // Detail KPI strip "Max DD" → -8 USDT sign-coloured. The bot trades BTC/USDT, so its PnL
+    // is in USDT; it is labelled as such and never shown as dollars.
+    const dd = screen.getByText(/-8 USDT/);
     expect(dd).toBeInTheDocument();
     expect(dd.className).toMatch(/u-text-negative/);
   });
@@ -175,7 +176,7 @@ describe("PERF F3 — drawdown reads as a negative loss", () => {
     });
     render(<PERFPane />);
     const cell = screen.getByTestId("perf-row-dd-a");
-    expect(cell.textContent).toMatch(/-\$12/);
+    expect(cell.textContent).toMatch(/-12 USDT/);
     expect(cell.className).toMatch(/u-text-negative/);
   });
 });

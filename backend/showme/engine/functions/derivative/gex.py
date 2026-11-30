@@ -538,6 +538,10 @@ class GEXFunction(BaseFunction):
             data_mode=data_mode,
             model_inputs=model_inputs,
         )
+        # Every GEX, gamma and wall figure is in the underlying's currency. It is declared only
+        # when the instrument carries one; with no instrument the unit is unknown (null), so the
+        # UI shows the number without a symbol rather than assuming dollars.
+        shaped["currency"] = instrument.currency if instrument is not None else None
         sources = ["yfinance_options", "black_scholes_gamma_formula"]
         if spot_source == "yfinance_quote":
             sources.insert(0, "yfinance_quote")

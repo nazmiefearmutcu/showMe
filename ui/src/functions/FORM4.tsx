@@ -25,11 +25,7 @@ import {
   StatusDivider,
   StatusSection,
 } from "@/design-system";
-import {
-  formatCurrency,
-  formatNumberFixed,
-  formatSignedCurrency,
-} from "@/lib/format";
+import { formatDeclaredAmount, formatNumberFixed } from "@/lib/format";
 import { useFunction } from "@/lib/useFunction";
 import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { defaultSymbolForFunction } from "@/lib/symbols";
@@ -822,7 +818,7 @@ function MonthlyNetFlow({ buckets }: { buckets: MonthlyNetBucket[] }) {
                     ? `${b.missing} buy/sell filing(s) without parsed shares × price`
                     : "no parsed buy/sell rows"
                 }`
-              : `${b.month}: buy ${formatCurrency(b.buy, CURRENCY_OPTS)}, sell ${formatCurrency(b.sell, CURRENCY_OPTS)}, net ${formatSignedCurrency(b.net, CURRENCY_OPTS)}`;
+              : `${b.month}: buy ${fmtMoney(b.buy)}, sell ${fmtMoney(b.sell)}, net ${fmtSignedMoney(b.net)}`;
             return (
               <tr
                 key={b.month}
@@ -871,15 +867,20 @@ function MonthlyNetFlow({ buckets }: { buckets: MonthlyNetBucket[] }) {
   );
 }
 
-/** Compact USD for the monthly net table (missing values → em-dash). */
+/**
+ * Insider-trade values are US-dollar figures: Form 4 is the SEC filing of a US issuer, and the
+ * notional is shares x the per-share price the filing reports. Declared as USD, so the amount
+ * follows the display currency like every other USD amount; it is never assumed for other units.
+ */
+const FORM4_CURRENCY = "USD";
 const CURRENCY_OPTS = { compact: true, fractionDigits: 1 } as const;
 
 function fmtMoney(v: number | null): string {
-  return formatCurrency(v, CURRENCY_OPTS);
+  return formatDeclaredAmount(v, FORM4_CURRENCY, CURRENCY_OPTS);
 }
 
 function fmtSignedMoney(v: number | null): string {
-  return formatSignedCurrency(v, CURRENCY_OPTS);
+  return formatDeclaredAmount(v, FORM4_CURRENCY, { ...CURRENCY_OPTS, signed: true });
 }
 
 /** One-line summary of the share of sold value executed under a Rule 10b5-1 plan. */

@@ -254,3 +254,17 @@ def test_manifest_provider_matches_code_path() -> None:
     entry = REGISTRY.get("GEX")
     assert entry.provider_chain.primary == "yfinance"
     assert "cboe_options" not in [entry.provider_chain.primary, *entry.provider_chain.fallbacks]
+
+
+def test_gex_declares_the_underlying_currency_from_the_instrument() -> None:
+    # Every gamma figure is in the underlying's currency: declared from the instrument, and
+    # null (unverified, shown without a symbol) when no instrument is given.
+    from showme.engine.core.instrument import AssetClass, Instrument
+
+    stamp_day = (datetime.now(timezone.utc) - timedelta(days=5)).strftime("%Y-%m-%d")
+    fn = GEXFunction(deps=FunctionDeps(yfinance=_StampedChainYf(f"{stamp_day} 20:59:00")))
+    spy = Instrument(symbol="SPY", asset_class=AssetClass.EQUITY, currency="USD")
+    declared = _run(fn.execute(instrument=spy, symbol="SPY", spot=100.0, live_options=True))
+    assert declared.data["currency"] == "USD"
+    undeclared = _run(fn.execute(symbol="SPY", spot=100.0, live_options=True))
+    assert undeclared.data["currency"] is None

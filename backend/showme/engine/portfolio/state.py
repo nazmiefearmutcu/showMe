@@ -170,6 +170,8 @@ class PortfolioState:
         record = {
             "symbol": position.instrument.symbol,
             "asset_class": position.instrument.asset_class.value,
+            # The unit of market_value/realized_pnl. Carried so the UI never assumes USD.
+            "currency": position.instrument.currency,
             "quantity": position.quantity,
             "avg_cost": position.avg_cost,
             "exit_price": price,

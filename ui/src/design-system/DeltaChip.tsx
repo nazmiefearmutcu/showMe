@@ -10,18 +10,31 @@ import { memo } from "react";
 
 type Direction = "up" | "down" | "flat";
 
+/** The symbol written before a currency-format amount (see the `currency` prop). */
+function currencyPrefix(currency: string | null | undefined): string {
+  if (currency === undefined || currency === "USD") return "$";
+  if (currency === null || currency.trim() === "") return "";
+  return `${currency.trim()} `;
+}
+
 function DeltaChipImpl({
   value,
   direction,
   format = "percent",
   fractionDigits = 2,
   ariaLabel,
+  currency,
 }: {
   value: number;
   direction?: Direction;
   format?: "percent" | "currency" | "raw";
   fractionDigits?: number;
   ariaLabel?: string;
+  /**
+   * Unit for format="currency". Omitted keeps the legacy "$" prefix; USD also shows "$"; another
+   * code is written before the number; null means the unit is unverified, so no symbol is shown.
+   */
+  currency?: string | null;
 }) {
   const dir: Direction = direction ?? (value > 0 ? "up" : value < 0 ? "down" : "flat");
   const tone =
@@ -45,7 +58,7 @@ function DeltaChipImpl({
     format === "percent"
       ? `${sign}${value.toFixed(fractionDigits)}%`
       : format === "currency"
-        ? `${sign}$${Math.abs(value).toLocaleString("en-US", { maximumFractionDigits: fractionDigits })}`
+        ? `${sign}${currencyPrefix(currency)}${Math.abs(value).toLocaleString("en-US", { maximumFractionDigits: fractionDigits })}`
         : `${sign}${value.toLocaleString("en-US", { maximumFractionDigits: fractionDigits })}`;
 
   return (

@@ -49,6 +49,67 @@ export function formatRowCurrency(
   return formatCurrency(input, { ...opts, currency: code });
 }
 
+/**
+ * The quote currency of a "BASE/QUOTE" symbol ("BTC/USDT" gives "USDT"), or null when the
+ * symbol does not name one. A bot or pair P&L is in its quote currency; a bare ticker such
+ * as "AAPL" names no currency, so it returns null and the amount stays unlabelled.
+ */
+export function quoteCurrencyOf(symbol: string | null | undefined): string | null {
+  if (typeof symbol !== "string") return null;
+  const parts = symbol.trim().toUpperCase().split("/");
+  if (parts.length !== 2) return null;
+  const quote = parts[1].trim();
+  return /^[A-Z]{2,6}$/.test(quote) ? quote : null;
+}
+
+/** Options for {@link formatDeclaredAmount}: the currency formatting options plus a sign flag. */
+export interface FormatDeclaredAmountOptions extends Omit<FormatCurrencyOptions, "currency"> {
+  /** Prefix a positive amount with "+" (negatives always carry "-"). */
+  signed?: boolean;
+}
+
+/**
+ * An amount in its declared currency; the one entry point for a value whose unit is known.
+ *
+ * - A non-empty code is the amount's own currency. It is shown in that code and never converted
+ *   (a mixed-case code such as "GBp" is kept as written; see {@link formatRowCurrency}).
+ * - USD follows the display currency, as every USD amount in the app does.
+ * - A null or blank code means the unit is NOT verified. The amount is shown as a plain number
+ *   with no symbol and is never converted, so an unknown currency can never look like dollars.
+ *
+ * Missing or non-finite values render as the {@link formatMissing} sentinel.
+ */
+export function formatDeclaredAmount(
+  input: number | null | undefined,
+  ccy: string | null | undefined,
+  opts: FormatDeclaredAmountOptions = {},
+): string {
+  if (!isFiniteNumber(input)) return formatMissing;
+  const { signed = false, ...money } = opts;
+  const raw = (ccy ?? "").trim();
+  const magnitude = Math.abs(input);
+  const body =
+    raw === ""
+      ? formatUnlabelledAmount(magnitude, money)
+      : formatRowCurrency(magnitude, raw, money);
+  if (input < 0) return `-${body}`;
+  if (signed && input > 0) return `+${body}`;
+  return body;
+}
+
+/** A number with no currency symbol, using the same digit rules as {@link formatCurrency}. */
+function formatUnlabelledAmount(
+  n: number,
+  opts: Omit<FormatCurrencyOptions, "currency">,
+): string {
+  const { compact = false, fractionDigits } = opts;
+  return new Intl.NumberFormat("en-US", {
+    notation: compact ? "compact" : "standard",
+    maximumFractionDigits: fractionDigits ?? (compact ? 2 : 0),
+    minimumFractionDigits: fractionDigits != null && !compact ? fractionDigits : 0,
+  }).format(n);
+}
+
 const isFiniteNumber = (n: unknown): n is number =>
   typeof n === "number" && Number.isFinite(n);
 
