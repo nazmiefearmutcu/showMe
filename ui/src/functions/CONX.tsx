@@ -43,6 +43,7 @@ import {
   fmtCell,
   formatAgeMs,
   isSwitchedOn,
+  canTest,
   keyLabel,
   mappingFromDrafts,
   parseParams,
@@ -80,6 +81,8 @@ const STATUS_OPTIONS = [
   { value: "ready", label: "Ready" },
   { value: "not_observed", label: "Not called" },
   { value: "no_key", label: "Key missing" },
+  { value: "not_configured", label: "Not configured" },
+  { value: "driver_missing", label: "Driver missing" },
   { value: "error", label: "Failed" },
   { value: "disabled", label: "Switched off" },
 ] as const;
@@ -429,8 +432,22 @@ export function CONXPane({ code }: FunctionPaneProps) {
     {
       key: "name",
       header: "Connector",
-      render: (r) => <strong>{r.name}</strong>,
-      sortValue: (r) => r.name,
+      render: (r) =>
+        r.origin === "declared" ? (
+          <span title={r.doc ?? undefined}>
+            <strong>{r.label ?? r.name}</strong>
+            {r.driver ? (
+              <span className="u-text-mute">
+                {" "}
+                · driver {r.driver}
+                {r.driver_installed === false ? " (not installed)" : ""}
+              </span>
+            ) : null}
+          </span>
+        ) : (
+          <strong>{r.name}</strong>
+        ),
+      sortValue: (r) => r.label ?? r.name,
     },
     {
       key: "category",
@@ -492,12 +509,17 @@ export function CONXPane({ code }: FunctionPaneProps) {
       key: "test",
       header: "",
       render: (r) =>
-        r.probe ? (
+        canTest(r) ? (
           <button
             type="button"
             className="btn"
             onClick={() => requestTest(r.id)}
             aria-label={`Test ${r.name}`}
+            title={
+              r.probe
+                ? "Call the free probe for this connector"
+                : "Check the variable and driver this connector needs; it calls the service only when it has an adapter"
+            }
           >
             Test
           </button>

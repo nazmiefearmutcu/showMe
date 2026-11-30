@@ -14,9 +14,11 @@ Honesty: a URL fetched in this call is ``data_mode`` ``live``; a local file is
 
 from __future__ import annotations
 
+import ipaddress
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -116,7 +118,32 @@ async def load_feed(source: str, *, client: httpx.AsyncClient | None = None) -> 
     return parse_feed_text(text, source=str(path), kind="file", data_mode="reference")
 
 
+def private_host_reason(url: str) -> str | None:
+    """Why a feed URL must not be fetched, or None. Blocks loopback, private, link-local and
+    reserved IP literals and localhost names, so a pasted URL cannot reach the machine's own
+    services or the LAN. Hostnames are not resolved here, so a public name that points at a
+    private address is not caught; showMe is a single-user desktop app and the feed is typed
+    by the user, which is the same trust level as the paste path."""
+    host = (urlsplit(url).hostname or "").strip().lower()
+    if not host:
+        return "The URL has no host name."
+    if host == "localhost" or host.endswith((".localhost", ".local", ".internal")):
+        return "Local network addresses are not fetched."
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return None
+    if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved \
+            or ip.is_unspecified:
+        return "Local network addresses are not fetched."
+    return None
+
+
 async def _load_url(url: str, *, client: httpx.AsyncClient | None) -> dict[str, Any]:
+    refusal = private_host_reason(url)
+    if refusal is not None:
+        return {"status": "input_error", "reason": refusal, "rows": [], "columns": [], "row_count": 0,
+                "source": url, "kind": "url", "data_mode": None, "as_of": _now()}
     owned = client is None
     http = client or httpx.AsyncClient(follow_redirects=True, timeout=_TIMEOUT_S,
                                        headers={"User-Agent": "showMe-connectors/1.0"})
@@ -130,6 +157,12 @@ async def _load_url(url: str, *, client: httpx.AsyncClient | None) -> dict[str, 
     finally:
         if owned:
             await http.aclose()
+    # A redirect can land on a local address; the final URL is checked too.
+    final_refusal = private_host_reason(str(response.url))
+    if final_refusal is not None:
+        return {"status": "input_error", "reason": f"Redirected to a refused address. {final_refusal}",
+                "rows": [], "columns": [], "row_count": 0, "source": url, "kind": "url",
+                "data_mode": None, "as_of": _now()}
     if response.status_code >= 400:
         message = f"HTTP {response.status_code} from the feed."
         connector_state.record_failure(NAME, message)

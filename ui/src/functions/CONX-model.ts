@@ -18,7 +18,15 @@ export interface ConnectorRow {
   id: string;
   name: string;
   category: string;
-  origin: "data_sources" | "providers";
+  /** "declared" for database, cloud, NoSQL and streaming entries that have no adapter yet. */
+  origin: "data_sources" | "providers" | "clones" | "declared";
+  /** Declared connectors: the Python driver module and whether it is importable. */
+  driver?: string | null;
+  driver_installed?: boolean | null;
+  /** Declared connectors: the environment variables the connector needs. */
+  needs?: string[];
+  /** Declared connectors: one line on what the connector is. */
+  doc?: string;
   key_required: boolean | null;
   key_env: string | null;
   key_present: boolean | null;
@@ -205,6 +213,9 @@ const STATUS_WORDS: Record<string, { label: string; tone: Tone }> = {
   live: { label: "Live", tone: "positive" },
   stale: { label: "Stale", tone: "warn" },
   reconnecting: { label: "Reconnecting", tone: "warn" },
+  not_configured: { label: "Not configured", tone: "muted" },
+  driver_missing: { label: "Driver not installed", tone: "warn" },
+  adapter_pending: { label: "No adapter yet", tone: "muted" },
 };
 
 export function statusWord(status: string | null | undefined): {
@@ -249,6 +260,12 @@ export function rowStatusWord(row: Pick<ConnectorRow, "enabled" | "status">): {
 /** A clone is made only from a connector with a free probe (the backend refuses the rest). */
 export function canClone(row: Pick<ConnectorRow, "probe">): boolean {
   return row.probe === true;
+}
+
+/** A row can be tested when it has a free probe, or it is a declared connector whose
+ * test names what is missing (variable, driver) and calls out only when it can. */
+export function canTest(row: Pick<ConnectorRow, "probe" | "origin">): boolean {
+  return row.probe === true || row.origin === "declared";
 }
 
 export function filterConnectors(

@@ -475,3 +475,62 @@ describe("CONX switch, clone and feed", () => {
     ).toBeTruthy();
   });
 });
+
+describe("CONX declared connectors", () => {
+  const declared = {
+    id: "nosql/redis",
+    name: "redis",
+    label: "Redis",
+    category: "nosql",
+    origin: "declared",
+    driver: "redis",
+    driver_installed: false,
+    needs: ["SHOWME_REDIS_URL"],
+    doc: "Key-value store.",
+    key_required: true,
+    key_env: "SHOWME_REDIS_URL",
+    key_present: false,
+    rate_limit: null,
+    supported_kinds: [],
+    mode: null,
+    last_success_at: null,
+    last_error: null,
+    probe: false,
+    endpoints: [],
+    status: "no_key",
+  };
+
+  beforeEach(() => {
+    byAction.catalogue = {
+      state: "ok",
+      data: {
+        status: "ok",
+        as_of: "2026-11-29T10:00:00+00:00",
+        counts: { total: 1, no_key: 1 },
+        rows: [declared],
+        groups: [],
+        import_errors: [],
+      },
+    };
+  });
+
+  it("lists a declared connector with its driver and offers a test, not 'No probe'", () => {
+    render(<CONXPane code="CONX" />);
+    expect(screen.getByText("Redis")).toBeTruthy();
+    expect(screen.getByText(/driver redis \(not installed\)/)).toBeTruthy();
+    expect(screen.queryByText("No probe")).toBeNull();
+    expect(screen.getByLabelText("Test redis")).toBeTruthy();
+  });
+
+  it("sends the declared connector id to the backend test action", () => {
+    render(<CONXPane code="CONX" />);
+    fireEvent.click(screen.getByLabelText("Test redis"));
+    const testCall = calls.filter((c) => c.params.action === "test").at(-1);
+    expect(testCall?.params).toEqual({ action: "test", connector_id: "nosql/redis" });
+  });
+
+  it("offers no clone for a declared connector", () => {
+    render(<CONXPane code="CONX" />);
+    expect(screen.queryByLabelText("Clone redis")).toBeNull();
+  });
+});

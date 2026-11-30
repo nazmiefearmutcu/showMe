@@ -13,6 +13,7 @@ import {
   mappingFromDrafts,
   parseParams,
   canClone,
+  canTest,
   isSwitchedOn,
   reasonLine,
   rowStatusWord,
@@ -304,5 +305,23 @@ describe("CONX switch state", () => {
   it("allows a clone only for a connector with a free probe", () => {
     expect(canClone(rowFor({ probe: true }))).toBe(true);
     expect(canClone(rowFor({ probe: false }))).toBe(false);
+  });
+});
+
+describe("declared connectors", () => {
+  it("names the new backend states with a plain label and a tone", () => {
+    expect(statusWord("not_configured")).toEqual({ label: "Not configured", tone: "muted" });
+    expect(statusWord("driver_missing").label).toBe("Driver not installed");
+    expect(statusWord("adapter_pending").label).toBe("No adapter yet");
+  });
+
+  it("offers a test for a declared connector even without a free probe", () => {
+    expect(canTest(rowFor({ probe: false, origin: "declared" }))).toBe(true);
+    expect(canTest(rowFor({ probe: true, origin: "data_sources" }))).toBe(true);
+    expect(canTest(rowFor({ probe: false, origin: "data_sources" }))).toBe(false);
+  });
+
+  it("never offers a clone for a declared connector (it has no probe to copy)", () => {
+    expect(canClone(rowFor({ probe: false, origin: "declared" }))).toBe(false);
   });
 });

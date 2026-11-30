@@ -20,6 +20,7 @@ from __future__ import annotations
 import copy
 import csv
 import importlib
+import importlib.util
 import inspect
 import io
 import json
@@ -35,6 +36,7 @@ import httpx
 
 from showme.app_paths import app_home
 from showme.engine.core.base_data_source import BaseDataSource
+from showme.engine.data_sources import connector_declared as dc
 from showme.engine.data_sources import connector_state
 from showme.providers.base import ProviderAdapter, redact_secrets
 
@@ -273,6 +275,7 @@ def _connector_rows() -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
             seen.add(conn_id)
             rows.append(_describe(obj, name, category, conn_id, module_name, is_source, REGISTRY))
     rows = _merge_provider_wrappers(rows)
+    rows.extend(_declared_rows())
     state = _load_state()
     for row in rows:
         row["enabled"] = state["enabled"].get(row["id"], True)
@@ -302,6 +305,126 @@ def _merge_provider_wrappers(rows: list[dict[str, Any]]) -> list[dict[str, Any]]
         twin["endpoints"] = twin.get("endpoints") or row.get("endpoints")
         twin["layers"] = ["data_sources", "providers"]
     return out
+
+
+def _env_value(name: str) -> str:
+    """Env var first, then the Preferences vault. Empty when neither is set; never logged."""
+    try:
+        from showme.secret_store import resolve_env
+
+        return (resolve_env(name) or "").strip()
+    except Exception:  # noqa: BLE001 - a vault failure reads as "not set", never as a value
+        return ""
+
+
+def _driver_installed(module: str | None) -> bool | None:
+    """Whether a driver module can be imported. None when the connector names no driver."""
+    if not module:
+        return None
+    try:
+        return importlib.util.find_spec(module) is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def _declared_status(row_key_missing: bool, driver_installed: bool | None, name: str) -> str:
+    if row_key_missing:
+        return "no_key"
+    if driver_installed is False:
+        return "driver_missing"
+    if connector_state.last_error(name):
+        return "error"
+    if connector_state.last_success(name):
+        return "ready"
+    return "not_configured"
+
+
+def _declared_rows() -> list[dict[str, Any]]:
+    """Database, cloud, NoSQL and streaming connectors that are listed, not yet callable.
+
+    Their status is ``not_configured`` until a call succeeds, which only the SQLite
+    connector can do in this build (see ``connector_declared``).
+    """
+    rows: list[dict[str, Any]] = []
+    for spec in dc.DECLARED:
+        name = spec["name"]
+        env = list(spec.get("env") or [])
+        present = [bool(_env_value(e)) for e in env]
+        key_missing = bool(env) and not all(present)
+        first_missing = next((e for e, ok in zip(env, present) if not ok), None)
+        driver = spec.get("driver")
+        category = spec["category"]
+        rows.append({
+            "id": f"{category}/{name}",
+            "name": name,
+            "label": spec["label"],
+            "category": category,
+            "class_name": "DeclaredConnector",
+            "module": "connector_declared",
+            "origin": "declared",
+            "key_required": bool(env),
+            "key_env": first_missing or (env[0] if env else None),
+            "key_present": None if not env else not key_missing,
+            "rate_limit": None,
+            "supported_kinds": [],
+            "mode": None,
+            "quota": None,
+            "driver": driver,
+            "driver_installed": _driver_installed(driver),
+            "needs": env,
+            "adapter": spec.get("adapter"),
+            "doc": spec.get("doc", ""),
+            "last_success_at": connector_state.last_success(name),
+            "last_error": connector_state.last_error(name),
+            "probe": False,
+            "endpoints": [],
+            "status": _declared_status(key_missing, _driver_installed(driver), name),
+            "enabled": True,
+            "clone_of": None,
+        })
+    return rows
+
+
+def _test_declared(conn: dict[str, Any], base: dict[str, Any]) -> dict[str, Any]:
+    """Test of a declared connector: name what is missing, and call only when a real adapter exists."""
+    spec = dc.spec_for(conn["name"]) or {}
+    for env in spec.get("env") or []:
+        if not _env_value(env):
+            return {**base, "status": "key_missing", "key_env": env,
+                    "reason": f"Set {env} (environment variable or Preferences vault) to test this connector."}
+    driver = spec.get("driver")
+    if driver and not _driver_installed(driver):
+        return {**base, "status": "driver_missing", "driver": driver,
+                "reason": f"The {driver} driver is not installed in this build. showMe does not add packages; "
+                          f"install it to use {conn['name']}."}
+    if spec.get("adapter") == "sqlite":
+        return _sqlite_probe(conn["name"], base)
+    return {**base, "status": "adapter_pending",
+            "reason": "The driver is installed, but this build has no adapter for this connector yet."}
+
+
+def _sqlite_probe(name: str, base: dict[str, Any]) -> dict[str, Any]:
+    """Open the configured SQLite file read-only and run SELECT 1. The path is never echoed."""
+    import sqlite3
+    from contextlib import closing
+
+    raw = _env_value("SHOWME_SQLITE_PATH")
+    path = Path(raw).expanduser()
+    if not path.is_file():
+        msg = "No SQLite file at the path set in SHOWME_SQLITE_PATH."
+        connector_state.record_failure(name, msg)
+        return {**base, "status": "provider_unavailable", "reason": msg, "latency_ms": None}
+    started = time.perf_counter()
+    try:
+        with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=5)) as con:
+            con.execute("SELECT 1").fetchone()
+    except sqlite3.Error as exc:
+        msg = f"SQLite error: {type(exc).__name__}."
+        connector_state.record_failure(name, msg)
+        return {**base, "status": "provider_unavailable", "reason": msg, "latency_ms": None}
+    latency = (time.perf_counter() - started) * 1000
+    connector_state.record_success(name)
+    return {**base, "status": "ok", "latency_ms": round(latency), "source": "SQLite file (read-only)"}
 
 
 MAX_CLONES = 50
@@ -587,6 +710,8 @@ async def test_connector(connector_id: str, *, client: httpx.AsyncClient | None 
     base = {"connector_id": connector_id, "name": conn["name"], "as_of": _now_iso()}
     if not conn.get("enabled", True):
         return {**base, "status": "disabled", "reason": "This connector is switched off. Switch it on to test it."}
+    if conn.get("origin") == "declared":
+        return _test_declared(conn, base)
     if probe is None:
         return {**base, "status": "no_probe", "reason": "No free probe is defined for this connector yet."}
     endpoint = (probe.get("endpoints") or [None])[0]
