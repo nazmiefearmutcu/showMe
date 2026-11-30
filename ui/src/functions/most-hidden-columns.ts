@@ -6,6 +6,7 @@
  * Rank, symbol, last, change % and volume always show. Storage is a convenience:
  * a failed read or write falls back to showing every column.
  */
+import { createDebouncedWriter } from "@/lib/debounced-writer";
 
 export const MOST_HIDEABLE_COLUMNS: readonly string[] = [
   "name",
@@ -56,6 +57,27 @@ export function writeMostHiddenColumns(hidden: readonly string[]): void {
   } catch {
     /* Convenience only. */
   }
+}
+
+/**
+ * Debounced hidden-set writer for MOST. One table means one scope, so the writer
+ * is keyed by the storage key. Hide toggles inside the quiet window write once.
+ */
+export const mostHiddenWriter = createDebouncedWriter<string[]>((_scope, hidden) =>
+  writeMostHiddenColumns(hidden),
+);
+const MOST_HIDDEN_SCOPE = MOST_HIDDEN_COLUMNS_KEY;
+
+/** The pending hidden set when one is still inside the debounce window, else the stored set. */
+export function currentMostHiddenColumns(): string[] {
+  return mostHiddenWriter.has(MOST_HIDDEN_SCOPE)
+    ? [...(mostHiddenWriter.peek(MOST_HIDDEN_SCOPE) ?? [])]
+    : readMostHiddenColumns();
+}
+
+/** Queues a hidden-set write for the debounced writer. */
+export function queueMostHiddenColumns(hidden: readonly string[]): void {
+  mostHiddenWriter.queue(MOST_HIDDEN_SCOPE, sanitizeHiddenColumns([...hidden]));
 }
 
 /** Flips one key in the set. Keys outside MOST_HIDEABLE_COLUMNS are ignored. */

@@ -62,6 +62,7 @@ import { isInTauri } from "@/lib/tauri";
 import { useWorkspace } from "@/lib/workspace";
 import { navigate } from "@/lib/router";
 import { openBacktestWith } from "@/lib/backtest-handoff";
+import { createDebouncedWriter } from "@/lib/debounced-writer";
 import {
   createGridLayoutSaver,
   EMPTY_GRID_LAYOUT,
@@ -191,6 +192,7 @@ const STALE_CAP_MS = 5 * 60_000;
 
 /** Hidden-column map per list id. Storage failures fall back to showing everything. */
 function readHiddenColumns(listId: string): string[] {
+  if (hiddenWriter.has(listId)) return [...(hiddenWriter.peek(listId) ?? [])];
   try {
     const raw = typeof localStorage === "undefined" ? null : localStorage.getItem(COLUMN_STORE_KEY);
     const map = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
@@ -212,6 +214,8 @@ const DEFAULT_WATCH_SORT: WatchSort = {
 
 /** Reads the saved sort for a list. `null` means nothing saved, so the default applies. */
 function readWatchSort(listId: string): WatchSort | null {
+  // A choice still inside the debounce window is the newest one; null means "default".
+  if (sortWriter.has(listId)) return sortWriter.peek(listId) ?? null;
   try {
     const raw = typeof localStorage === "undefined" ? null : localStorage.getItem(SORT_STORE_KEY);
     const map = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
@@ -247,6 +251,25 @@ function writeHiddenColumns(listId: string, hidden: string[]): void {
   } catch {
     /* Storage is a convenience; the in-memory choice still applies. */
   }
+}
+
+/**
+ * Sort and hidden-column choices are written after a short quiet period, like the
+ * column layout. The writers are module-level so a pending choice survives a
+ * re-render or a list switch inside the window, and page hide flushes them.
+ */
+const sortWriter = createDebouncedWriter<WatchSort | null>((listId, sort) =>
+  writeWatchSort(listId, sort),
+);
+const hiddenWriter = createDebouncedWriter<string[]>((listId, cols) =>
+  writeHiddenColumns(listId, cols),
+);
+function flushPendingWatchSettings(): void {
+  sortWriter.flush();
+  hiddenWriter.flush();
+}
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", flushPendingWatchSettings);
 }
 
 export function WATCHPane({ code }: FunctionPaneProps) {
@@ -423,6 +446,8 @@ export function WATCHPane({ code }: FunctionPaneProps) {
   }, [activeListId, layoutState, layoutSaver]);
   // A pending drag is written when the pane unmounts, so a quick remount keeps it.
   useEffect(() => () => layoutSaver.flush(), [layoutSaver]);
+  // Pending sort and hide choices are written when the pane unmounts too.
+  useEffect(() => () => flushPendingWatchSettings(), []);
 
   // Sparkline fetch — small historical preview, intentionally separate from
   // the live quote layer. S03 will fold this into the chart-series contract.
@@ -582,6 +607,8 @@ export function WATCHPane({ code }: FunctionPaneProps) {
   /** Restore the default columns, order, widths and sort for the active list. */
   const onResetLayout = () => {
     setHiddenState({ listId: activeListId, cols: [...DEFAULT_HIDDEN_COLUMNS] });
+    hiddenWriter.cancel(activeListId);
+    sortWriter.cancel(activeListId);
     writeHiddenColumns(activeListId, [...DEFAULT_HIDDEN_COLUMNS]);
     writeWatchSort(activeListId, null);
     layoutSaver.cancel();
@@ -613,12 +640,11 @@ export function WATCHPane({ code }: FunctionPaneProps) {
   };
 
   const onToggleColumn = (key: string) => {
-    setHiddenState((prev) => {
-      const base = prev.listId === activeListId ? prev.cols : storedHidden;
-      const next = base.includes(key) ? base.filter((k) => k !== key) : [...base, key];
-      writeHiddenColumns(activeListId, next);
-      return { listId: activeListId, cols: next };
-    });
+    const next = hiddenCols.includes(key)
+      ? hiddenCols.filter((k) => k !== key)
+      : [...hiddenCols, key];
+    setHiddenState({ listId: activeListId, cols: next });
+    hiddenWriter.queue(activeListId, next);
   };
 
   const onImportFile = async (file: File | undefined) => {
@@ -1438,7 +1464,7 @@ export function WATCHPane({ code }: FunctionPaneProps) {
               onSortChange={(key, dir) => {
                 // "none" is kept as an explicit no-sort, so a cleared sort stays cleared after a reload.
                 const next: WatchSort = dir === "none" ? { key: "", dir: "none" } : { key, dir };
-                writeWatchSort(activeListId, next);
+                sortWriter.queue(activeListId, next);
               }}
               resizable
               columnOrder={fullOrder}

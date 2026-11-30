@@ -197,3 +197,50 @@ def test_execute_unsupported_sort_surfaces_a_warning() -> None:
     result = _run(sort_by="change_pct_desc")
     assert any("not supported" in w for w in result.warnings)
     assert result.metadata["sort_by"] is None
+
+
+# ---- wave 5 (finish): DSL exchange matching and MIC vocabulary (network mocked) ----
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("XNYS", "NYSE"),
+        ("XNAS", "NASDAQ"),
+        ("ARCX", "NYSE Arca"),
+        ("XASE", "NYSE American"),
+        ("XLON", "LSE"),
+        ("XTKS", "TSE"),
+        ("Toronto", "TSX"),
+    ],
+)
+def test_canonical_exchange_maps_mic_codes_to_the_same_label(raw, expected) -> None:
+    assert eqs_mod._canonical_exchange(raw) == expected
+
+
+@pytest.mark.parametrize("spelling", ["NASDAQ", "NasdaqGS", "NMS", "XNAS"])
+def test_dsl_exchange_equality_matches_any_spelling_of_the_venue(spelling) -> None:
+    node = eqs_mod.parse_dsl(f'exchange = "{spelling}"')
+    assert eqs_mod._eval(node, {"exchange": "NASDAQ"}) is True
+
+
+def test_dsl_exchange_equality_does_not_match_another_venue() -> None:
+    node = eqs_mod.parse_dsl('exchange = "NYSE"')
+    assert eqs_mod._eval(node, {"exchange": "NASDAQ"}) is False
+
+
+def test_dsl_exchange_inequality_uses_the_venue_not_the_spelling() -> None:
+    node = eqs_mod.parse_dsl('exchange != "NYQ"')
+    assert eqs_mod._eval(node, {"exchange": "NYSE"}) is False
+    assert eqs_mod._eval(node, {"exchange": "NASDAQ"}) is True
+
+
+def test_dsl_exchange_keeps_unknown_venues_as_given_and_still_compares_them() -> None:
+    node = eqs_mod.parse_dsl('exchange = "Bursa Malaysia"')
+    assert eqs_mod._eval(node, {"exchange": "Bursa Malaysia"}) is True
+    assert eqs_mod._eval(node, {"exchange": "NYSE"}) is False
+
+
+def test_dsl_exchange_missing_value_never_matches() -> None:
+    node = eqs_mod.parse_dsl('exchange != "NYSE"')
+    assert eqs_mod._eval(node, {"exchange": None}) is False

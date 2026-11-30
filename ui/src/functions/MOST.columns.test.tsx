@@ -92,9 +92,12 @@ describe("MOST — hidden columns", () => {
 
     await waitFor(() => expect(headerLabels()).not.toContain("Venue"));
     expect(within(group).getByRole("checkbox", { name: "Venue" })).not.toBeChecked();
-    expect(JSON.parse(localStorage.getItem(MOST_HIDDEN_COLUMNS_KEY) ?? "[]")).toEqual([
-      "exchange",
-    ]);
+    // The hide choice is written after the debounce window, not on the click.
+    await waitFor(() =>
+      expect(JSON.parse(localStorage.getItem(MOST_HIDDEN_COLUMNS_KEY) ?? "[]")).toEqual([
+        "exchange",
+      ]),
+    );
   });
 
   it("keeps the hidden column hidden after a remount", async () => {

@@ -66,7 +66,7 @@ export const CRITERION_FIELDS: readonly CriterionField[] = [
     label: "Exchange",
     dsl: "exchange",
     kind: "text",
-    unit: "exchange name or code, e.g. NYSE",
+    unit: "exchange name, code or MIC, e.g. NYSE or NasdaqGS",
   },
 ];
 
@@ -268,10 +268,12 @@ export function pickerCoverageNote(
   count: FacetCount | null,
 ): string | null {
   if (count == null) return values.length === 0 ? "run a screen to list values" : null;
-  if (count.rows === 0) return "run a screen to list values";
+  // A scan ran but returned no rows: there is nothing to list, and running it again is not the fix.
+  if (count.rows === 0) return "the last scan matched no rows";
   if (count.reported === 0) return "no scanned row reported this field";
   if (count.reported < count.rows) {
-    return `${count.reported} of ${count.rows} rows report this field`;
+    const missing = count.rows - count.reported;
+    return `${count.reported} of ${count.rows} rows report this field; the other ${missing} match no value here`;
   }
   return null;
 }

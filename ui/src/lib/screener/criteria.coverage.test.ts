@@ -48,7 +48,7 @@ describe("pickerCoverageNote", () => {
 
   it("says how many rows the values cover when the report is partial", () => {
     expect(pickerCoverageNote(["NYSE"], { reported: 3, rows: 5 })).toBe(
-      "3 of 5 rows report this field",
+      "3 of 5 rows report this field; the other 2 match no value here",
     );
   });
 
@@ -58,10 +58,8 @@ describe("pickerCoverageNote", () => {
     );
   });
 
-  it("asks for a screen when the last scan had no rows", () => {
-    expect(pickerCoverageNote([], { reported: 0, rows: 0 })).toBe(
-      "run a screen to list values",
-    );
+  it("says the last scan matched no rows instead of asking for a screen again", () => {
+    expect(pickerCoverageNote([], { reported: 0, rows: 0 })).toBe("the last scan matched no rows");
   });
 });
 

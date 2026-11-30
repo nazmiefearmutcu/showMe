@@ -171,3 +171,35 @@ describe("WATCH — row actions", () => {
     expect(router.navigate).toHaveBeenCalledWith("/symbol/AAPL/BTFW");
   });
 });
+
+describe("WATCH — debounced sort and hide writes", () => {
+  it("does not write the sort on the click, only after the quiet period", async () => {
+    await addSymbol("AAPL");
+    render(<WATCHPane code="WATCH" symbol={undefined} />);
+    fireEvent.click(await screen.findByRole("columnheader", { name: /Symbol/ }));
+    expect(localStorage.getItem("showme.watch.sort")).toBeNull();
+    await waitFor(() => expect(localStorage.getItem("showme.watch.sort")).toContain("symbol"));
+  });
+
+  it("writes a pending sort when the pane unmounts inside the quiet period", async () => {
+    await addSymbol("AAPL");
+    const view = render(<WATCHPane code="WATCH" symbol={undefined} />);
+    fireEvent.click(await screen.findByRole("columnheader", { name: /Symbol/ }));
+    view.unmount();
+    expect(localStorage.getItem("showme.watch.sort")).toContain("symbol");
+  });
+
+  it("restores the newest hide choice after a remount", async () => {
+    await addSymbol("AAPL");
+    const view = render(<WATCHPane code="WATCH" symbol={undefined} />);
+    await screen.findByRole("button", { name: "AAPL" });
+    fireEvent.click(screen.getByRole("button", { name: "Columns" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Notional" }));
+    view.unmount();
+    render(<WATCHPane code="WATCH" symbol={undefined} />);
+    await screen.findByRole("button", { name: "AAPL" });
+    expect(
+      screen.queryAllByRole("columnheader").map((h) => h.textContent ?? ""),
+    ).not.toContain("Notional");
+  });
+});

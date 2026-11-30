@@ -86,3 +86,34 @@ describe("toggleHiddenColumn", () => {
     );
   });
 });
+
+describe("debounced MOST hidden writes", () => {
+  it("writes the newest hidden set once, after the quiet period", async () => {
+    vi.useFakeTimers();
+    try {
+      const { queueMostHiddenColumns, currentMostHiddenColumns, mostHiddenWriter } =
+        await import("./most-hidden-columns");
+      queueMostHiddenColumns(["exchange"]);
+      queueMostHiddenColumns(["exchange", "name"]);
+      expect(localStorage.getItem(MOST_HIDDEN_COLUMNS_KEY)).toBeNull();
+      expect(currentMostHiddenColumns()).toEqual(["exchange", "name"]);
+      vi.advanceTimersByTime(250);
+      expect(JSON.parse(localStorage.getItem(MOST_HIDDEN_COLUMNS_KEY) ?? "[]")).toEqual([
+        "exchange",
+        "name",
+      ]);
+      expect(mostHiddenWriter.has(MOST_HIDDEN_COLUMNS_KEY)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("flush writes a pending set immediately", async () => {
+    const { queueMostHiddenColumns, mostHiddenWriter } = await import("./most-hidden-columns");
+    queueMostHiddenColumns(["asset_class"]);
+    mostHiddenWriter.flush();
+    expect(JSON.parse(localStorage.getItem(MOST_HIDDEN_COLUMNS_KEY) ?? "[]")).toEqual([
+      "asset_class",
+    ]);
+  });
+});

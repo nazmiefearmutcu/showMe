@@ -140,6 +140,10 @@ def _eval(node: Any, row: dict[str, Any]) -> bool:
         v = row.get(node.field)
         if _is_missing(v):
             return False
+        if node.field == "exchange" and node.op in ("=", "==", "!=") and isinstance(v, str):
+            # Compare venues, not spellings: "NasdaqGS", "NASDAQ" and "XNAS" are one venue.
+            same = _canonical_exchange(v) == _canonical_exchange(node.value)
+            return same if node.op != "!=" else not same
         try:
             if node.op in ("=", "=="): return v == node.value
             if node.op == "!=": return v != node.value
@@ -812,6 +816,30 @@ _EXCHANGE_CANONICAL: dict[str, str] = {
     "tyo": "TSE",
     "jpx": "TSE",
     "tokyo": "TSE",
+    "tor": "TSX",
+    "tsx": "TSX",
+    "xtse": "TSX",
+    "toronto": "TSX",
+    "hkg": "HKEX",
+    "hkse": "HKEX",
+    "xhkg": "HKEX",
+    "hongkong": "HKEX",
+    # ISO 10383 market identifier codes (MIC), as some reference records carry them.
+    "xnys": "NYSE",
+    "xnas": "NASDAQ",
+    "xnms": "NASDAQ",
+    "xngs": "NASDAQ",
+    "xncm": "NASDAQ",
+    "xngm": "NASDAQ",
+    "arcx": "NYSE Arca",
+    "xase": "NYSE American",
+    "batq": "Cboe BZX",
+    "xlon": "LSE",
+    "xtks": "TSE",
+    "xetr": "XETRA",
+    "xpar": "Euronext Paris",
+    "otcm": "OTC",
+    "xotc": "OTC",
 }
 
 

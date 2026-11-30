@@ -48,8 +48,10 @@ import {
 import { ColumnOrderMenu, type ColumnMenuItem } from "./column-order-menu";
 import { SymbolRowMenu } from "./symbol-row-menu";
 import {
+  currentMostHiddenColumns,
   MOST_HIDEABLE_COLUMNS,
-  readMostHiddenColumns,
+  mostHiddenWriter,
+  queueMostHiddenColumns,
   toggleHiddenColumn,
   writeMostHiddenColumns,
 } from "./most-hidden-columns";
@@ -270,7 +272,10 @@ export function MOSTPane({ code }: FunctionPaneProps) {
   );
   // Optional columns the user hid in the Columns menu. Persisted under one key
   // (MOST is a single table); a hidden column drops out of the grid and its order.
-  const [hiddenCols, setHiddenCols] = useState<string[]>(() => readMostHiddenColumns());
+  // Hide toggles are written after a short quiet period; a pending choice is read
+  // back from the writer so a remount inside that window still shows it.
+  const [hiddenCols, setHiddenCols] = useState<string[]>(() => currentMostHiddenColumns());
+  useEffect(() => () => mostHiddenWriter.flush(), []);
   const visibleOrder = useMemo(
     () => movableOrder.filter((key) => !hiddenCols.includes(key)),
     [movableOrder, hiddenCols],
@@ -289,13 +294,14 @@ export function MOSTPane({ code }: FunctionPaneProps) {
       })),
     [movableOrder, hiddenCols],
   );
-  const onToggleColumn = useCallback((key: string) => {
-    setHiddenCols((prev) => {
-      const next = toggleHiddenColumn(prev, key);
-      writeMostHiddenColumns(next);
-      return next;
-    });
-  }, []);
+  const onToggleColumn = useCallback(
+    (key: string) => {
+      const next = toggleHiddenColumn(hiddenCols, key);
+      setHiddenCols(next);
+      queueMostHiddenColumns(next);
+    },
+    [hiddenCols],
+  );
   const onColumnWidthChange = useCallback((key: string, width: number | null) => {
     setLayoutState((prev) => {
       const widths = { ...prev.widths };
@@ -312,6 +318,7 @@ export function MOSTPane({ code }: FunctionPaneProps) {
     layoutSaver.cancel();
     writeGridLayout(MOST_LAYOUT_SCOPE, EMPTY_GRID_LAYOUT);
     setLayoutState(EMPTY_GRID_LAYOUT);
+    mostHiddenWriter.cancel();
     writeMostHiddenColumns([]);
     setHiddenCols([]);
   };
