@@ -115,6 +115,23 @@ describe("PORT surfaced broker totals across currencies", () => {
     expect(headline(container)).not.toMatch(/\$/);
   });
 
+  it("withholds the total and weights when a surfaced row has no live price", () => {
+    // SAP has an entry price but no live price: its market value is unknown, not its cost.
+    const unpriced = {
+      ...group("EUR", "SAP", 2),
+      positions: [{ symbol: "SAP", side: "long", quantity: 2, entry_price: 100 }],
+    };
+    usePortfolioStore.setState({
+      groups: [group("EUR", "BMW", 3), unpriced] as never,
+    });
+    mockFunction({ data: EMPTY_BOOK, sources: ["portfolio_state"] });
+    const { container } = render(<PORTPane code="PORT" />);
+    expect(headline(container)).not.toMatch(/\d/);
+    const text = container.textContent ?? "";
+    expect(text).toMatch(/Cost basis\s*—/);
+    expect(text).not.toMatch(/Largest\s*BMW\s*\d/);
+  });
+
   it("withholds the total when a broker row has no declared currency", () => {
     usePortfolioStore.setState({
       groups: [group(undefined, "SAP", 2)] as never,
