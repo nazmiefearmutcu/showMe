@@ -11,10 +11,10 @@
  * Every live block also shows a freshness chip (LIVE, DEGRADED or STALE) with the
  * age of its as-of stamp, using the pane health rules. A value older than the
  * freshness window is marked "not current" and dimmed; it is never presented as the
- * current number. "Refresh all" on the toolbar bumps refreshKey, and each live block
- * re-runs its own bound call when the key changes.
+ * current number. Nothing needs a manual refresh: each block re-runs its own call on
+ * the live schedule and the as-of ages advance while the block is on screen.
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import "@/styles/pane-health.css";
 import { DataGrid, Sparkline, type DataGridColumn } from "@/design-system";
 import { TimeSeriesChart, type TsPoint } from "@/viz";
@@ -49,11 +49,6 @@ export interface BlockViewProps {
   onSnapshot: (id: string, snapshot: BlockSnapshot) => void;
   /** Editing mode shows the block type and the binding; preview shows the content only. */
   preview?: boolean;
-  /**
-   * Changes each time the author asks to refresh every block. A live block re-runs its
-   * own bound call when this value changes, and does nothing on first render.
-   */
-  refreshKey?: number;
 }
 
 /** "CODE · SYMBOL" for a bound block, or an empty label when unbound. */
@@ -123,7 +118,6 @@ export function BlockView({
   onSnapshot,
   outline = [],
   preview = false,
-  refreshKey = 0,
 }: BlockViewProps) {
   switch (block.type) {
     case "heading": {
@@ -142,15 +136,15 @@ export function BlockView({
       );
     case "table":
       return (
-        <LiveTable block={block} onSnapshot={onSnapshot} refreshKey={refreshKey} />
+        <LiveTable block={block} onSnapshot={onSnapshot} />
       );
     case "chart":
       return (
-        <LiveChart block={block} onSnapshot={onSnapshot} refreshKey={refreshKey} />
+        <LiveChart block={block} onSnapshot={onSnapshot} />
       );
     case "sparkline":
       return (
-        <LiveSparkline block={block} onSnapshot={onSnapshot} refreshKey={refreshKey} />
+        <LiveSparkline block={block} onSnapshot={onSnapshot} />
       );
     case "stat":
       return (
@@ -167,11 +161,11 @@ export function BlockView({
       );
     case "market":
       return (
-        <LiveMarket block={block} onSnapshot={onSnapshot} refreshKey={refreshKey} />
+        <LiveMarket block={block} onSnapshot={onSnapshot} />
       );
     case "fundamental":
       return (
-        <LiveFundamental block={block} onSnapshot={onSnapshot} refreshKey={refreshKey} />
+        <LiveFundamental block={block} onSnapshot={onSnapshot} />
       );
     case "callout":
       return (
@@ -385,19 +379,6 @@ function useNow(intervalMs: number): number {
   return Date.now();
 }
 
-/**
- * Re-runs a block's own call when the report's refresh key changes. The first render
- * records the key and does nothing, so a block that mounts later does not fetch twice.
- */
-function useRefreshOnKey(refreshKey: number, refetch: () => void) {
-  const seen = useRef(refreshKey);
-  useEffect(() => {
-    if (seen.current === refreshKey) return;
-    seen.current = refreshKey;
-    refetch();
-  }, [refreshKey, refetch]);
-}
-
 function useSnapshotReporter(
   id: string,
   snapshot: BlockSnapshot,
@@ -412,11 +393,9 @@ function useSnapshotReporter(
 function LiveTable({
   block,
   onSnapshot,
-  refreshKey,
 }: {
   block: Extract<Block, { type: "table" }>;
   onSnapshot: BlockViewProps["onSnapshot"];
-  refreshKey: number;
 }) {
   const bound = block.code.length > 0;
   const source = sourceLabel(block.code, block.symbol);
@@ -425,7 +404,6 @@ function LiveTable({
     symbol: block.symbol || undefined,
     enabled: bound,
   });
-  useRefreshOnKey(refreshKey, live.refetch);
   const now = useNow(AGE_TICK_MS);
   const data = live.data as
     (ResultLike & { fetched_at?: string; asOf?: string }) | undefined;
@@ -494,11 +472,9 @@ function LiveTable({
 function LiveChart({
   block,
   onSnapshot,
-  refreshKey,
 }: {
   block: Extract<Block, { type: "chart" }>;
   onSnapshot: BlockViewProps["onSnapshot"];
-  refreshKey: number;
 }) {
   const bound = block.code.length > 0;
   const source = sourceLabel(block.code, block.symbol);
@@ -507,7 +483,6 @@ function LiveChart({
     symbol: block.symbol || undefined,
     enabled: bound,
   });
-  useRefreshOnKey(refreshKey, live.refetch);
   const now = useNow(AGE_TICK_MS);
   const data = live.data as
     (ResultLike & { fetched_at?: string; asOf?: string }) | undefined;
@@ -558,11 +533,9 @@ function LiveChart({
 function LiveSparkline({
   block,
   onSnapshot,
-  refreshKey,
 }: {
   block: Extract<Block, { type: "sparkline" }>;
   onSnapshot: BlockViewProps["onSnapshot"];
-  refreshKey: number;
 }) {
   const bound = block.code.length > 0;
   const source = sourceLabel(block.code, block.symbol);
@@ -571,7 +544,6 @@ function LiveSparkline({
     symbol: block.symbol || undefined,
     enabled: bound,
   });
-  useRefreshOnKey(refreshKey, live.refetch);
   const now = useNow(AGE_TICK_MS);
   const data = live.data as
     (ResultLike & { fetched_at?: string; asOf?: string }) | undefined;
@@ -627,17 +599,14 @@ function LiveSparkline({
 function LiveMarket({
   block,
   onSnapshot,
-  refreshKey,
 }: {
   block: Extract<Block, { type: "market" }>;
   onSnapshot: BlockViewProps["onSnapshot"];
-  refreshKey: number;
 }) {
   const [quote, setQuote] = useState<QuoteSnapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const symbol = block.symbol;
-  const runRef = useRef<(() => void) | null>(null);
   const now = useNow(AGE_TICK_MS);
 
   useEffect(() => {
@@ -663,23 +632,13 @@ function LiveMarket({
           if (!cancelled) setLoading(false);
         });
     };
-    runRef.current = run;
     run();
     const timer = window.setInterval(run, QUOTE_REFRESH_MS);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
-      runRef.current = null;
     };
   }, [symbol]);
-
-  // Refresh all asks the quote feed again without clearing the price on screen.
-  const seenRefresh = useRef(refreshKey);
-  useEffect(() => {
-    if (seenRefresh.current === refreshKey) return;
-    seenRefresh.current = refreshKey;
-    runRef.current?.();
-  }, [refreshKey]);
 
   const bound = symbol.length > 0;
   const price = quote ? numericValue(quote.last ?? quote.price) : null;
@@ -774,11 +733,9 @@ function keyStatsAsOf(result: ResultLike | undefined): string | null {
 function LiveFundamental({
   block,
   onSnapshot,
-  refreshKey,
 }: {
   block: Extract<Block, { type: "fundamental" }>;
   onSnapshot: BlockViewProps["onSnapshot"];
-  refreshKey: number;
 }) {
   const bound = block.symbol.length > 0;
   const code = fundamentalCode(block.source);
@@ -788,7 +745,6 @@ function LiveFundamental({
     symbol: block.symbol || undefined,
     enabled: bound,
   });
-  useRefreshOnKey(refreshKey, live.refetch);
   const now = useNow(AGE_TICK_MS);
   const data = live.data as (ResultLike & { fetched_at?: string; asOf?: string }) | undefined;
   const statsAsOf = keyStatsAsOf(data);

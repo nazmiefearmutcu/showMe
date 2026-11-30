@@ -45,7 +45,13 @@ vi.mock("@/viz", async (importOriginal) => {
   };
 });
 
-import { BlockView, formatNumber, liveSnapshot, sourceLabel } from "./BlockView";
+import {
+  BlockView,
+  QUOTE_REFRESH_MS,
+  formatNumber,
+  liveSnapshot,
+  sourceLabel,
+} from "./BlockView";
 import { createDocument, insertBlock, makeBlock, sequentialIds, type Block } from "./model";
 
 const ids = sequentialIds("v");
@@ -455,7 +461,7 @@ describe("review: live numbers never round to zero", () => {
   });
 });
 
-describe("report blocks: freshness chip, stale values and Refresh all", () => {
+describe("report blocks: freshness chip, stale values and automatic refresh", () => {
   const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
   const quote = (fetched_at: string) => ({
     symbol: "AAPL",
@@ -521,25 +527,24 @@ describe("report blocks: freshness chip, stale values and Refresh all", () => {
   });
 
   it("shows DEGRADED with the kept value when the latest quote request failed", async () => {
-    fetchQuoteMock.mockResolvedValueOnce(quote(minutesAgo(0)));
-    const { rerender } = render(
-      <BlockView block={block("market", { symbol: "AAPL" })} onSnapshot={vi.fn()} />,
-    );
-    await waitFor(() => expect(screen.getByLabelText("AAPL last price")).toBeTruthy());
-    fetchQuoteMock.mockRejectedValueOnce(new Error("feed down"));
-    await act(async () => {
-      rerender(
-        <BlockView
-          block={block("market", { symbol: "AAPL" })}
-          onSnapshot={vi.fn()}
-          refreshKey={1}
-        />,
-      );
-    });
-    await waitFor(() => expect(screen.getByText(/refresh failed: feed down/)).toBeTruthy());
-    expect(screen.getByLabelText("AAPL last price").textContent).toBe("190.5");
-    const chip = document.querySelector(".pane-health__chip");
-    expect(chip?.getAttribute("data-tier")).toBe("degraded");
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      fetchQuoteMock.mockResolvedValueOnce(quote(minutesAgo(0)));
+      render(<BlockView block={block("market", { symbol: "AAPL" })} onSnapshot={vi.fn()} />);
+      await act(async () => {});
+      expect(screen.getByLabelText("AAPL last price")).toBeTruthy();
+      fetchQuoteMock.mockRejectedValueOnce(new Error("feed down"));
+      await act(async () => {
+        vi.advanceTimersByTime(QUOTE_REFRESH_MS);
+      });
+      await act(async () => {});
+      expect(screen.getByText(/refresh failed: feed down/)).toBeTruthy();
+      expect(screen.getByLabelText("AAPL last price").textContent).toBe("190.5");
+      const chip = document.querySelector(".pane-health__chip");
+      expect(chip?.getAttribute("data-tier")).toBe("degraded");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("does not call a date-only fundamental stale, and shows its chip as DEGRADED", () => {
@@ -557,52 +562,22 @@ describe("report blocks: freshness chip, stale values and Refresh all", () => {
     expect(screen.queryByText(/Not current: this value is older/)).toBeNull();
   });
 
-  it("re-runs a bound table call when the report refresh key changes", () => {
-    liveState.current = { state: "ok", data: { rows: [{ a: 1 }] }, error: undefined };
-    const onSnapshot = vi.fn();
-    const { rerender } = render(
-      <BlockView
-        block={block("table", { code: "ECO" })}
-        onSnapshot={onSnapshot}
-        refreshKey={0}
-      />,
-    );
-    expect(liveState.refetched).toEqual([]);
-    rerender(
-      <BlockView
-        block={block("table", { code: "ECO" })}
-        onSnapshot={onSnapshot}
-        refreshKey={1}
-      />,
-    );
-    expect(liveState.refetched).toEqual(["ECO"]);
-    rerender(
-      <BlockView
-        block={block("table", { code: "ECO" })}
-        onSnapshot={onSnapshot}
-        refreshKey={1}
-      />,
-    );
-    expect(liveState.refetched).toEqual(["ECO"]);
-  });
-
-  it("re-reads the quote on Refresh all without clearing the price on screen", async () => {
-    fetchQuoteMock.mockResolvedValue(quote(minutesAgo(0)));
-    const { rerender } = render(
-      <BlockView block={block("market", { symbol: "AAPL" })} onSnapshot={vi.fn()} />,
-    );
-    await waitFor(() => expect(screen.getByLabelText("AAPL last price")).toBeTruthy());
-    expect(fetchQuoteMock).toHaveBeenCalledTimes(1);
-    await act(async () => {
-      rerender(
-        <BlockView
-          block={block("market", { symbol: "AAPL" })}
-          onSnapshot={vi.fn()}
-          refreshKey={1}
-        />,
-      );
-    });
-    await waitFor(() => expect(fetchQuoteMock).toHaveBeenCalledTimes(2));
-    expect(screen.getByLabelText("AAPL last price").textContent).toBe("190.5");
+  it("re-reads the quote on its own schedule without clearing the price on screen", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      fetchQuoteMock.mockResolvedValue(quote(minutesAgo(0)));
+      render(<BlockView block={block("market", { symbol: "AAPL" })} onSnapshot={vi.fn()} />);
+      await act(async () => {});
+      expect(screen.getByLabelText("AAPL last price")).toBeTruthy();
+      expect(fetchQuoteMock).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        vi.advanceTimersByTime(QUOTE_REFRESH_MS);
+      });
+      await act(async () => {});
+      expect(fetchQuoteMock).toHaveBeenCalledTimes(2);
+      expect(screen.getByLabelText("AAPL last price").textContent).toBe("190.5");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

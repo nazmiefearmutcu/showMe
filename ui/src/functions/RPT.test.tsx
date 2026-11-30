@@ -312,26 +312,15 @@ describe("Report Builder: refresh, chart images and files on disk", () => {
     fireEvent.change(screen.getAllByLabelText(label)[0], { target: { value } });
   }
 
-  it("keeps Refresh all disabled until a block names a source", () => {
+  it("has no manual refresh control and says bound blocks refresh on their own", () => {
     renderPane();
     addComponent("Heading");
-    expect(
-      (screen.getByRole("button", { name: "Refresh all" }) as HTMLButtonElement).disabled,
-    ).toBe(true);
-  });
-
-  it("re-runs every bound fundamental and price block on Refresh all", () => {
-    renderPane();
+    expect(screen.queryByRole("button", { name: /refresh/i })).toBeNull();
+    expect(screen.queryByText("Blocks refresh automatically")).toBeNull();
     addComponent("Fundamental");
     setField(/^symbol/, "MSFT");
-    addComponent("Price");
-    setField(/^symbol/, "AAPL");
-    const quotesBefore = vi.mocked(fetchQuote).mock.calls.length;
-    expect(live.refetched).toEqual([]);
-    fireEvent.click(screen.getByRole("button", { name: "Refresh all" }));
-    expect(live.refetched).toEqual(["FA"]);
-    expect(vi.mocked(fetchQuote).mock.calls.length).toBe(quotesBefore + 1);
-    expect(vi.mocked(fetchQuote).mock.calls.at(-1)?.[0]).toBe("AAPL");
+    expect(screen.getByText("Blocks refresh automatically")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /refresh/i })).toBeNull();
   });
 
   it("embeds each chart's canvas as a PNG in the HTML export beside its table", () => {

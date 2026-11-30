@@ -697,6 +697,12 @@ class ICXFunction(BaseFunction):
             code=self.code,
             instrument=instrument,
             data=data,
+            # Membership is local reference data; only an attached quote
+            # snapshot makes the table live (same rule as the screeners).
+            metadata={
+                "data_mode": "live_yfinance" if quotes_ok else "reference",
+                "live": quotes_ok,
+            },
             sources=sources,
             warnings=warnings,
         )
@@ -812,6 +818,12 @@ class ICXFunction(BaseFunction):
             code=self.code,
             instrument=instrument,
             data=data,
+            # Membership is local reference data; only an attached quote
+            # snapshot makes the table live (same rule as the screeners).
+            metadata={
+                "data_mode": "live_yfinance" if quotes_ok else "reference",
+                "live": quotes_ok,
+            },
             sources=sources,
             warnings=warnings,
         )

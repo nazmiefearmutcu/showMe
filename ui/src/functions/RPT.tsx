@@ -134,8 +134,6 @@ export function RPTPane({ code }: FunctionPaneProps) {
   // Chart PNGs read from the canvas when the author switches to preview; export and print read
   // the canvas again while it is on screen, so they carry what the author sees.
   const [chartImages, setChartImages] = useState<ChartImageMap>({});
-  // Bumped by Refresh all; each live block re-runs its bound call when it changes.
-  const [refreshKey, setRefreshKey] = useState(0);
   const canvasRef = useRef<HTMLElement | null>(null);
   const [mode, setMode] = useState<Mode>("edit");
   const [tab, setTab] = useState<SideTab>("properties");
@@ -564,16 +562,17 @@ export function RPTPane({ code }: FunctionPaneProps) {
               </button>
             </div>
             <span className="rpt-sep" aria-hidden="true" />
-            <button
-              type="button"
-              className="btn"
-              onClick={() => setRefreshKey((k) => k + 1)}
-              disabled={bound.length === 0}
-              title="Re-run every bound data source now. Each block shows its own as-of time."
-            >
-              Refresh all
-            </button>
-            <span className="rpt-sep" aria-hidden="true" />
+            {bound.length > 0 ? (
+              <>
+                <span
+                  className="rpt-muted rpt-inline"
+                  title="Each data block re-runs its own call on the live schedule and shows its as-of time."
+                >
+                  Blocks refresh automatically
+                </span>
+                <span className="rpt-sep" aria-hidden="true" />
+              </>
+            ) : null}
             <label className="rpt-inline">
               <span>Theme</span>
               <select
@@ -671,7 +670,6 @@ export function RPTPane({ code }: FunctionPaneProps) {
                           onDelete={() => deleteBlock(block.id)}
                           onSnapshot={onSnapshot}
                           outline={outline}
-                          refreshKey={refreshKey}
                         />
                       ))}
                     </ol>
@@ -796,7 +794,6 @@ function BlockFrame({
   onDelete,
   onSnapshot,
   outline,
-  refreshKey,
 }: {
   block: Block;
   index: number;
@@ -808,7 +805,6 @@ function BlockFrame({
   onDelete: () => void;
   onSnapshot: (id: string, snap: BlockSnapshot) => void;
   outline: OutlineEntry[];
-  refreshKey: number;
 }) {
   const label = blockLabel(block.type);
   return (
@@ -869,7 +865,6 @@ function BlockFrame({
           block={block}
           onSnapshot={onSnapshot}
           outline={outline}
-          refreshKey={refreshKey}
         />
       </div>
     </li>
