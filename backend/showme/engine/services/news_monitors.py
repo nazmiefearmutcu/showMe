@@ -472,11 +472,16 @@ def baseline_hours_covered(
     A complete feed covers the full baseline. A truncated page (``SCAN_LIMIT`` stories, newest
     first) reaches back only to its oldest story, so a baseline counted over the full span would
     read a busy topic as quiet and falsely spike. Zero means no baseline is known.
+
+    The "newest first" assumption is checked, not trusted: a truncated page whose publish times
+    are not in non-increasing order cannot say where its coverage ends, so no baseline is claimed.
     """
     if not truncated:
         return float(baseline_hours)
     published = [p for p in (parse_utc(r.get("published_at")) for r in rows) if p is not None]
     if not published:
+        return 0.0
+    if any(later > earlier for earlier, later in zip(published, published[1:])):
         return 0.0
     current_from = _now(now) - timedelta(hours=window_hours)
     covered = (current_from - min(published)).total_seconds() / 3600.0

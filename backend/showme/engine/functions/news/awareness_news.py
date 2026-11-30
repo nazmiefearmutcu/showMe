@@ -25,7 +25,9 @@ from showme.engine.data_sources.awareness import (
 from showme.engine.data_sources.awareness.mapping import news_row
 from showme.engine.services.news_signals import (
     METHODOLOGY,
+    VELOCITY_WINDOW_MIN,
     detect_signals,
+    parse_utc,
     story_publishers,
     story_velocity,
     wire_covers_prior_hour,
@@ -271,21 +273,76 @@ async def story_detail(
 
 WIRE_WINDOW_HOURS = 2
 WIRE_LIMIT = 200
+# The wire is cut at WIRE_LIMIT items per page. On a busy wire one page does not reach the prior
+# hour, so the wire is read page by page (awareness ``next_cursor``) for at most WIRE_MAX_PAGES.
+WIRE_MAX_PAGES = 5
+
+
+def _wire_reaches_prior_hour(items: list[dict[str, Any]], now: datetime) -> bool:
+    """True once the oldest wire item is at least two velocity windows old (the prior hour is in)."""
+    times = [t for t in (parse_utc(i.get("published_at")) for i in items) if t is not None]
+    if not times:
+        return False
+    return (now - min(times)).total_seconds() / 60.0 >= 2 * VELOCITY_WINDOW_MIN
 
 
 async def fetch_wire(
     client: AwarenessClient, hours: int = WIRE_WINDOW_HOURS
-) -> tuple[AwarenessResponse, list[dict[str, Any]]]:
+) -> tuple[list[AwarenessResponse], list[dict[str, Any]]]:
     """``GET /news`` with ``story=false``: the raw wire items, each carrying its ``story_id``.
 
     Used for per-story velocity only; the rows shown to the user still come from the story view.
+    Pages are followed by ``next_cursor`` until the prior hour is covered, the wire ends, a page
+    adds no new item (the provider ignored the cursor) or WIRE_MAX_PAGES is reached. The first page
+    failing raises; a later page failing stops the walk and the coverage check decides.
     """
-    resp = await client.get(
-        "/news",
-        {"hours": hours, "limit": WIRE_LIMIT, "story": False, "min_quality": "standard"},
-    )
-    items = [item for item in (resp.data or []) if isinstance(item, dict)]
-    return resp, items
+    now = datetime.now(timezone.utc)
+    responses: list[AwarenessResponse] = []
+    items: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    cursor: str | None = None
+    for page_no in range(WIRE_MAX_PAGES):
+        params: dict[str, Any] = {
+            "hours": hours,
+            "limit": WIRE_LIMIT,
+            "story": False,
+            "min_quality": "standard",
+        }
+        if cursor:
+            params["cursor"] = cursor
+        try:
+            resp = await client.get("/news", params)
+        except AwarenessUnavailable:
+            if page_no == 0:
+                raise
+            break
+        responses.append(resp)
+        page = [item for item in (resp.data or []) if isinstance(item, dict)]
+        fresh = 0
+        for item in page:
+            item_id = str(item.get("id") or "")
+            if item_id:
+                if item_id in seen:
+                    continue
+                seen.add(item_id)
+            items.append(item)
+            fresh += 1
+        cursor = resp.meta.get("next_cursor") if isinstance(resp.meta, dict) else None
+        # A short page is not the end of the wire while the provider still offers a cursor: a
+        # provider that pages below WIRE_LIMIT must not make the prior hour look covered.
+        if not cursor or fresh == 0 or _wire_reaches_prior_hour(items, now):
+            break
+    return responses, items
+
+
+def wire_exhausted(responses: list[AwarenessResponse]) -> bool:
+    """True when the provider said the wire has no further page: the last page carries no
+    ``next_cursor`` and is shorter than WIRE_LIMIT. Only then is a short wire complete by itself."""
+    if not responses:
+        return False
+    last = responses[-1]
+    cursor = last.meta.get("next_cursor") if isinstance(last.meta, dict) else None
+    return not cursor and len(last.data or []) < WIRE_LIMIT
 
 
 def attach_velocity(rows: list[dict[str, Any]], velocity: dict[str, dict[str, Any]]) -> None:
@@ -301,10 +358,15 @@ async def wire_snapshot(client: AwarenessClient) -> dict[str, Any]:
     A failed wire call is recorded, never raised: the pane still answers and velocity says why it is missing.
     """
     try:
-        resp, items = await fetch_wire(client)
+        responses, items = await fetch_wire(client)
     except AwarenessUnavailable as exc:
         return {"responses": [], "items": None, "reason": exc.reason}
-    return {"responses": [resp], "items": items, "reason": None}
+    return {
+        "responses": responses,
+        "items": items,
+        "reason": None,
+        "exhausted": wire_exhausted(responses),
+    }
 
 
 def apply_velocity(
@@ -330,13 +392,20 @@ def apply_velocity(
             "wire_items": 0,
             "signals": detect_signals(rows, {}, clock),
         }
-    if not wire_covers_prior_hour(items, clock, WIRE_LIMIT):
+    exhausted = snapshot.get("exhausted")
+    if exhausted is None:
+        covered = wire_covers_prior_hour(items, clock, WIRE_LIMIT)
+    else:
+        # The provider's own end-of-wire signal decides a short wire; otherwise the oldest item must
+        # reach the prior hour, whatever the page size was.
+        covered = bool(exhausted) or _wire_reaches_prior_hour(items, clock)
+    if not covered:
         attach_velocity(rows, {})
         return list(snapshot.get("responses") or []), {
             "velocity_available": False,
             "velocity_reason": (
-                f"the wire returned its {WIRE_LIMIT}-item limit before reaching the prior hour, "
-                "so the counts would be partial"
+                f"the wire hit its {WIRE_LIMIT}-item limit on up to {WIRE_MAX_PAGES} pages before reaching "
+                "the prior hour, so the counts would be partial"
             ),
             "as_of": clock.isoformat(),
             "methodology": METHODOLOGY,

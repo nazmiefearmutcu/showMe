@@ -1650,8 +1650,15 @@ def build_app(engine_root: Path | None) -> FastAPI:
 
                 # news_scan: the background evaluator also scans the news window for keyword
                 # monitors, critical stories and volume spikes (throttled to once a minute).
+                # Outbound channels (Slack, Discord, Telegram, PagerDuty) are used only when their
+                # environment variables are set; with none set the alerts stay in the fire log
+                # and the NALRT alert list.
+                from showme.engine.services import notifiers as outbound_notifiers
+
                 alert_engine = AlertEngine(
-                    deps=getattr(get_factory(), "deps", None), news_scan=True
+                    deps=getattr(get_factory(), "deps", None),
+                    notifiers=outbound_notifiers.all_configured_notifiers(),
+                    news_scan=True,
                 )
                 alert_engine.start(interval_seconds=30)
             except Exception as exc:  # noqa: BLE001 — non-fatal
