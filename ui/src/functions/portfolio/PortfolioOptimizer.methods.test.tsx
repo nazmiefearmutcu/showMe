@@ -166,6 +166,26 @@ describe("PORT_OPT METHODS request", () => {
     expect(params.allocation).toBeUndefined();
   });
 
+  it("sends the CVaR tail level as a fraction, default 5 percent, and follows the CVaR % control", () => {
+    ok(METHODS_PAYLOAD);
+    render(<PortfolioOptimizerPane code="PORT_OPT" />);
+    fireEvent.click(screen.getByRole("button", { name: "METHODS" }));
+    let params = lastFnArgs?.params as Record<string, unknown>;
+    expect(params.cvar_alpha).toBeCloseTo(0.05, 10);
+    fireEvent.change(screen.getByLabelText("CVaR %"), { target: { value: "10" } });
+    params = lastFnArgs?.params as Record<string, unknown>;
+    expect(params.cvar_alpha).toBeCloseTo(0.1, 10);
+    expect(localStorage.getItem("showme.port_opt.cvar_pct")).toBe("10");
+  });
+
+  it("does not send cvar_alpha outside METHODS mode", () => {
+    ok(METHODS_PAYLOAD);
+    render(<PortfolioOptimizerPane code="PORT_OPT" />);
+    const params = lastFnArgs?.params as Record<string, unknown>;
+    expect(params.mode).toBe("all");
+    expect(params.cvar_alpha).toBeUndefined();
+  });
+
   it("persists the capital and the allocation section choice", () => {
     ok(METHODS_PAYLOAD);
     render(<PortfolioOptimizerPane code="PORT_OPT" />);

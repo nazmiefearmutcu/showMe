@@ -173,6 +173,8 @@ export function PortfolioOptimizerPane({ code }: FunctionPaneProps) {
     "showme.port_opt.benchmark",
     DEFAULT_BENCHMARK,
   );
+  // METHODS only: tail probability of the min-CVaR objective, in percent (5 = the worst 5% of days).
+  const [cvarPct, setCvarPct] = usePersistentNumber("showme.port_opt.cvar_pct", 5);
 
   // Exponential decay of the scenario weights (half-life in trading days), for every optimiser.
   const [decay, setDecay] = usePersistentOption<DecayKey>(
@@ -207,10 +209,11 @@ export function PortfolioOptimizerPane({ code }: FunctionPaneProps) {
       risk_model: covModel,
       benchmark: benchmarkInput.trim().toUpperCase() || DEFAULT_BENCHMARK,
       decay_half_life: decay === "off" ? 0 : Number(decay),
+      cvar_alpha: Math.min(25, Math.max(1, cvarPct)) / 100,
       backtest: true,
       allocation: { capital: Math.max(1, capital), section: allocSection },
     };
-  }, [symbols, mode, live, riskFreePct, capital, allocSection, covModel, benchmarkInput, decay]);
+  }, [symbols, mode, live, riskFreePct, capital, allocSection, covModel, benchmarkInput, decay, cvarPct]);
   const { state, data, error, refetch } = useFunction<PortOptPayload>({ code, params });
   const payload = data?.data;
 
@@ -603,6 +606,23 @@ export function PortfolioOptimizerPane({ code }: FunctionPaneProps) {
                       onChange={(event) => setBenchmarkInput(event.target.value.toUpperCase())}
                       spellCheck={false}
                       title="Benchmark for the min-tracking-error method (yfinance daily closes)"
+                    />
+                  </label>
+                  <label className="portfolio-control-field" htmlFor={`popt-${code}-cvar`}>
+                    <span>CVaR %</span>
+                    <input
+                      id={`popt-${code}-cvar`}
+                      type="number"
+                      min={1}
+                      max={25}
+                      step={1}
+                      value={cvarPct}
+                      onChange={(event) => {
+                        const next = Number(event.target.value);
+                        if (!Number.isFinite(next) || next < 1 || next > 25) return;
+                        setCvarPct(next);
+                      }}
+                      title="Tail probability of the min-CVaR objective, in percent of trading days (1 to 25)"
                     />
                   </label>
                   <SegmentedControl

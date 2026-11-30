@@ -146,3 +146,56 @@ def test_evaluation_rank_ic_is_the_shared_factor_lab_rank_ic():
     shared = factor_lab.cross_sectional_ic(scores, fwd, min_names=5)["rank_ic"].dropna()
     pd.testing.assert_series_equal(ours, shared.astype(float).sort_index(), check_names=False)
     assert len(ours) == 30
+
+
+# --- PORT_OPT decay estimator and the CVaR tail input -------------------------
+
+
+def test_uniform_decay_weights_reproduce_the_sample_covariance_and_mean():
+    from showme.engine.services import optimizer_methods as om
+
+    rng = np.random.default_rng(21)
+    returns = pd.DataFrame(rng.normal(0.0005, 0.012, size=(150, 3)), columns=["A", "B", "C"])
+    # A half-life this long makes the scenario weights uniform, so the decayed estimator must
+    # equal the classic ddof=1 sample estimate (it used to be low by a factor (T-1)/T).
+    mu, cov, _ = om._scenario_inputs(returns, np.zeros((3, 3)), 1e12)
+    assert np.allclose(mu, returns.mean().to_numpy() * om.TRADING_DAYS, rtol=1e-9)
+    assert np.allclose(cov, returns.cov().to_numpy() * om.TRADING_DAYS, rtol=1e-9)
+
+
+def test_decayed_covariance_is_a_weighted_estimate_with_the_unbiased_correction():
+    from showme.engine.services import optimizer_methods as om
+
+    rng = np.random.default_rng(5)
+    returns = pd.DataFrame(rng.normal(0.0, 0.01, size=(200, 2)), columns=["A", "B"])
+    p = om.decay_scenario_weights(200, 40)
+    R = returns.to_numpy()
+    mu = p @ R
+    expected = (R - mu).T @ np.diag(p) @ (R - mu) / (1.0 - np.sum(p ** 2)) * om.TRADING_DAYS
+    _, cov, weights = om._scenario_inputs(returns, np.zeros((2, 2)), 40)
+    assert np.allclose(weights, p)
+    assert np.allclose(cov, expected, rtol=1e-10)
+
+
+def test_cvar_alpha_is_a_declared_manifest_input_for_port_opt():
+    from showme.manifest import REGISTRY, load_seeds
+
+    load_seeds()
+    names = {spec.name for spec in REGISTRY.get("PORT_OPT").inputs}
+    assert "cvar_alpha" in names
+    spec = next(s for s in REGISTRY.get("PORT_OPT").inputs if s.name == "cvar_alpha")
+    assert spec.min == pytest.approx(0.01) and spec.max == pytest.approx(0.25)
+
+
+def test_port_opt_reads_cvar_alpha_from_the_request_and_reports_its_tail():
+    import asyncio
+
+    from showme.engine.core.base_function import FunctionDeps
+    from showme.engine.functions.portfolio.port_opt import PortOptFunction
+
+    from test_port_opt_erc_and_rf import SYMBOLS, _FakeYFinance, _VOLS
+
+    fn = PortOptFunction(deps=FunctionDeps(yfinance=_FakeYFinance(_VOLS)))
+    result = asyncio.run(fn.execute(symbols=SYMBOLS, mode="cvar", live=True, days=756, cvar_alpha=0.1))
+    assert result.data["cvar"]["alpha"] == pytest.approx(0.1)
+    assert result.data["cvar"]["tail_scenarios"] >= 1

@@ -174,6 +174,20 @@ def port_opt() -> FunctionManifest:
                 unit="trading days",
             ),
             InputSpec(
+                name="cvar_alpha",
+                label="CVaR tail level",
+                control=ControlKind.NUMBER,
+                required=False,
+                description=(
+                    "Tail probability of the min-CVaR objective (METHODS mode). 0.05 minimises the mean of the "
+                    "worst 5% of historical daily losses. Must be between 0 and 0.5."
+                ),
+                min=0.01,
+                max=0.25,
+                step=0.01,
+                unit="decimal",
+            ),
+            InputSpec(
                 name="provider_mode",
                 label="Data mode",
                 control=ControlKind.PROVIDER_MODE,
