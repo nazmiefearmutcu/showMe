@@ -21,6 +21,7 @@ from showme.manifest import load_seeds
 def _isolated(tmp_path, monkeypatch):
     monkeypatch.setenv("SHOWME_HOME", str(tmp_path / "home"))
     monkeypatch.setattr(eastmoney, "MIN_GAP_S", 0.0)
+    monkeypatch.setattr(eastmoney, "_size_miss_until", {})
     load_seeds()
     yield
 
@@ -90,3 +91,38 @@ def test_boards_without_totals_carry_no_size_fields(monkeypatch) -> None:
     data = asyncio.run(fn.execute(view="boards", board_kind="industry")).data
     assert "sized" not in data["summary"]
     assert "constituents" not in data["rows"][0]
+
+
+def test_failed_board_count_is_not_asked_again_inside_the_miss_window(monkeypatch) -> None:
+    monkeypatch.setattr(eastmoney, "_size_miss_until", {})
+    seen = _serve(monkeypatch, lambda _r: httpx.Response(502))
+    adapter = EastmoneyAsiaAdapter(use_cache=True)
+    assert _run(adapter.board_size("BK0475")) is None
+    assert _run(adapter.board_size("BK0475")) is None
+    assert len(seen) == 1
+
+
+def test_failed_board_count_is_asked_again_after_the_miss_window(monkeypatch) -> None:
+    monkeypatch.setattr(eastmoney, "_size_miss_until", {})
+    state = {"down": True}
+
+    def responder(_r: httpx.Request) -> httpx.Response:
+        if state["down"]:
+            return httpx.Response(502)
+        return httpx.Response(200, json=_total_payload(42))
+
+    seen = _serve(monkeypatch, responder)
+    adapter = EastmoneyAsiaAdapter(use_cache=True)
+    assert _run(adapter.board_size("BK0475")) is None
+    state["down"] = False
+    # The miss window has passed: the board is asked again and its count is taken, not a stale gap.
+    eastmoney._size_miss_until["BK0475"] = 0.0
+    assert _run(adapter.board_size("BK0475")) == 42
+    assert len(seen) == 2
+
+
+def test_a_missing_total_is_a_gap_and_is_not_cached_as_zero(monkeypatch) -> None:
+    monkeypatch.setattr(eastmoney, "_size_miss_until", {})
+    _serve(monkeypatch, lambda _r: httpx.Response(200, json={"data": {"diff": []}}))
+    adapter = EastmoneyAsiaAdapter(use_cache=True)
+    assert _run(adapter.board_size("BK0477")) is None
