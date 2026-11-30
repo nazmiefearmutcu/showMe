@@ -5,7 +5,7 @@ function group(seconds: number, codes: string) {
 }
 group(15, "ALLQ AV FXGO GMM HDS MOST MICRO OMON OVME GP HP TECH WEI PAPR ORDQ");
 group(30, "AIM FXIP MEET TCA WB WCRS WHAL PORT ACCT READ LOTS ARENA FILES SWQ MKT");
-group(60, "MAP SECT NI CN TOP BRIEF NALRT NSE SAT OVDV IVOL GLCO FLY WETR WIRP ONCH SOSC MSENT TRDH POLY BGAS BOIL NGAS CHGS OSA GREEKS BQUANT NSIG VSL WLT ASIA VSLS PLDR");
+group(60, "MAP SECT NI CN TOP BRIEF NALRT NSE SAT OVDV IVOL GLCO FLY WETR WIRP ONCH SOSC MSENT TRDH POLY BGAS BOIL NGAS CHGS OSA GREEKS BQUANT NSIG VSL WLT ASIA VSLS PLDR PHUB");
 // Historical analytics and official calendars are read-only, but need a
 // slower cadence than the quote stream. No optimizer, training or backtest
 // command is included in these groups.

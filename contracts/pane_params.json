@@ -1542,6 +1542,14 @@
         "ui/src/functions/PERF-fees.tsx"
       ]
     },
+    "PHUB": {
+      "keys": [],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/PortfolioAnalytics.tsx"
+      ]
+    },
     "PIB": {
       "keys": [],
       "conditional": [],

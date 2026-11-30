@@ -1179,6 +1179,13 @@ def _function_usage(
             "inputs": ["mode", "indicator", "countries", "years", "start_year", "end_year", "query"],
             "steps": ["Search indicators or countries by words in the query, or enter an indicator id such as NY.GDP.MKTP.CD.", "Enter up to six ISO country codes in countries and pick a year preset (5, 10, 20, 50) or a custom start_year and end_year.", "Read the series chart, the table and the latest value and rank card. Missing years are gaps, never zero, and the indicator id and source are shown."],
         }
+    if upper == "PHUB":
+        return {
+            "purpose": "Layout index for the six-tab analytics hub (Overview, Benchmark, Optimization, Rebased, Drawdowns, Rolling); the pane's sections read PNAV and PORT_OPT.",
+            "scope": "Local tax-lot ledger only; no provider is called.",
+            "inputs": ["none: the function takes no parameters (the Benchmark tab sends its benchmark to PNAV)"],
+            "steps": ["Replay the local tax-lot journal to get open symbols and lots.", "Mark each hub section ready or give its reason (empty ledger, no open lots, inconsistent ledger, fewer than two symbols for optimisation).", "Render the hub pane with the tab row; each tab calls its existing engine code."],
+        }
     if upper == "GEO":
         return {
             "purpose": "Geopolitical events on a world map: GDELT headlines by country, GDELT places with coordinates and optional ACLED conflict events, with country hotspots.",

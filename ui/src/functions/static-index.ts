@@ -824,6 +824,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "description": "Brinson-Hood-Beebower attribution by sector — allocation + selection + interaction."
   },
   {
+    "code": "PHUB",
+    "name": "Portfolio Analytics Hub",
+    "category": "portfolio",
+    "description": "Which analytics hub sections the local tax-lot ledger can fill today, with the reason for any that cannot."
+  },
+  {
     "code": "PIB",
     "name": "Public Information Book",
     "category": "equity",

@@ -274,6 +274,8 @@ DAPI_CURATED_ROUTES: list[dict[str, str]] = [
     {"method": "GET/POST", "path": "/api/osa/strategies", "purpose": "List saved OSA option strategies (legs, strikes, expiries), or save one; kept in the app home.", "request_body": "{ ... }", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/osa/strategies"},
     {"method": "DELETE", "path": "/api/osa/strategies/{name}", "purpose": "Delete one saved OSA option strategy.", "request_body": "-", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/osa/strategies/<name>"},
     {"method": "POST", "path": "/api/scanner/rules", "purpose": "Rule scan over a universe: bars per symbol through the keyless providers, STRA indicators and rule semantics, one row per matching symbol.", "request_body": "{ ... }", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/scanner/rules"},
+    {"method": "GET/POST", "path": "/api/portfolio/named/{portfolio_id}/cash", "purpose": "Cash ledger of a named portfolio (deposits, dividends, interest, withdrawals, fees) with the signed balance per currency, or add one entry; kept in local SQLite.", "request_body": "{ ... }", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/portfolio/named/<portfolio_id>/cash"},
+    {"method": "DELETE", "path": "/api/portfolio/named/{portfolio_id}/cash/{entry_id}", "purpose": "Delete one cash ledger entry of a named portfolio and return the updated balances.", "request_body": "-", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/portfolio/named/<portfolio_id>/cash/<entry_id>"},
 ]
 
 

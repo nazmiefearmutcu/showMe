@@ -114,7 +114,7 @@ class PHUBFunction(BaseFunction):
                 "data_state": "ok" if summary["status"] == "ready" else summary["status"],
                 "as_of": as_of,
                 "live": False,
-                "data_mode": "local_ledger",
+                "data_mode": "user_supplied",
             },
             sources=["local_tax_lot_ledger"],
             warnings=warnings,
