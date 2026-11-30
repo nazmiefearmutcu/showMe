@@ -191,7 +191,7 @@ describe("MKT table settings persistence", () => {
 
     await waitFor(() => {
       const stored = JSON.parse(localStorage.getItem(MKT_TABLE_SETTINGS_KEY) ?? "{}");
-      expect(stored).toEqual({
+      expect(stored).toMatchObject({
         sort: { key: "last", dir: "descending" },
         hidden: ["name"],
       });
@@ -225,5 +225,92 @@ describe("MKT table settings persistence", () => {
     renderPane();
     fireEvent.click(headerButton("Name"));
     expect(rowOrder()).toEqual(["AAA", "BBB", "DDD", "CCC"]);
+  });
+});
+
+function headerOrder(): string[] {
+  return Array.from(document.querySelectorAll("thead th[data-column]")).map(
+    (th) => th.getAttribute("data-column") ?? "",
+  );
+}
+
+describe("MKT column order and width", () => {
+  it("moves a column left from the Columns menu and the table header follows", () => {
+    renderPane();
+    expect(headerOrder()).toEqual(["symbol", "name", "last", "chg"]);
+    fireEvent.click(screen.getByRole("button", { name: "Columns" }));
+    fireEvent.click(screen.getByRole("button", { name: "Move Last left" }));
+    expect(headerOrder()).toEqual(["symbol", "last", "name", "chg"]);
+    expect(screen.getByRole("button", { name: "Move Symbol left" }).hasAttribute("disabled")).toBe(
+      true,
+    );
+  });
+
+  it("opens the Columns menu on a right-click over the table header", () => {
+    renderPane();
+    expect(screen.queryByRole("region", { name: "Table columns and sort" })).toBeNull();
+    const header = document.querySelector("thead") as HTMLElement;
+    fireEvent.contextMenu(header);
+    expect(screen.getByRole("region", { name: "Table columns and sort" })).toBeTruthy();
+  });
+
+  it("resizes a column with the arrow keys and applies the width to its header", () => {
+    renderPane();
+    const handle = screen.getByRole("separator", { name: "Resize Name column" });
+    fireEvent.keyDown(handle, { key: "ArrowRight" });
+    const nameTh = document.querySelector('thead th[data-column="name"]') as HTMLElement;
+    expect(nameTh.style.width).toMatch(/px$/);
+    expect(Number.parseInt(nameTh.style.width, 10)).toBeGreaterThanOrEqual(56);
+  });
+
+  it("resizes a column by pointer drag, clamped to the allowed range", () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      width: 120,
+      height: 20,
+      top: 0,
+      left: 0,
+      right: 120,
+      bottom: 20,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    } as DOMRect);
+    renderPane();
+    const handle = screen.getByRole("separator", { name: "Resize Chg column" });
+    fireEvent.pointerDown(handle, { clientX: 100, pointerId: 1 });
+    fireEvent.pointerMove(handle, { clientX: 160, pointerId: 1 });
+    const chgTh = document.querySelector('thead th[data-column="chg"]') as HTMLElement;
+    expect(chgTh.style.width).toBe("180px");
+    fireEvent.pointerUp(handle, { pointerId: 1 });
+    fireEvent.pointerMove(handle, { clientX: 400, pointerId: 1 });
+    expect(chgTh.style.width).toBe("180px");
+  });
+
+  it("saves the order and width after the quiet period and restores them on the next visit", async () => {
+    const first = renderPane();
+    fireEvent.click(screen.getByRole("button", { name: "Columns" }));
+    fireEvent.click(screen.getByRole("button", { name: "Move Last left" }));
+    const handle = screen.getByRole("separator", { name: "Resize Name column" });
+    fireEvent.keyDown(handle, { key: "ArrowRight" });
+    first.unmount();
+
+    const stored = JSON.parse(localStorage.getItem(MKT_TABLE_SETTINGS_KEY) ?? "{}");
+    expect(stored.order).toEqual(["symbol", "last", "name", "chg"]);
+    expect(Object.keys(stored.widths)).toEqual(["name"]);
+
+    renderPane();
+    expect(headerOrder()).toEqual(["symbol", "last", "name", "chg"]);
+    const nameTh = document.querySelector('thead th[data-column="name"]') as HTMLElement;
+    expect(nameTh.style.width).toBe(`${stored.widths.name}px`);
+  });
+
+  it("reset columns restores the default order and removes the widths", () => {
+    renderPane();
+    fireEvent.click(screen.getByRole("button", { name: "Columns" }));
+    fireEvent.click(screen.getByRole("button", { name: "Move Chg left" }));
+    fireEvent.click(screen.getByRole("button", { name: "Reset columns" }));
+    expect(headerOrder()).toEqual(["symbol", "name", "last", "chg"]);
+    const nameTh = document.querySelector('thead th[data-column="name"]') as HTMLElement;
+    expect(nameTh.style.width).toBe("");
   });
 });

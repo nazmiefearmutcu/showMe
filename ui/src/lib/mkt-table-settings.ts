@@ -1,12 +1,12 @@
 /**
- * Table settings for the MKT market board: sort, hidden columns, and the
- * debounced persistence that writes them.
+ * Table settings for the MKT market board: sort, column order, column widths,
+ * hidden columns, and the debounced persistence that writes them.
  *
- * One settings object covers every panel table on the board, so a sort or a
- * hidden column applies to all panels at once. The object lives under a single
+ * One settings object covers every panel table on the board, so a sort, a move or
+ * a hidden column applies to all panels at once. The object lives under a single
  * storage key and is written through a debounced writer: a burst of header clicks
- * costs one write, a remount inside the quiet window reads the newest pending
- * choice, and page hide flushes whatever is still pending.
+ * or a column drag costs one write, a remount inside the quiet window reads the
+ * newest pending choice, and page hide flushes whatever is still pending.
  *
  * Honesty: sorting never invents a value. A missing price (null) always sorts
  * last, whatever the direction, so gaps are never mistaken for zero moves.
@@ -35,11 +35,25 @@ export const MKT_COLUMN_LABELS: Record<MktSortKey, string> = {
   chg: "Chg",
 };
 
+/** Pixel bounds for a user-set column width. */
+export const MKT_MIN_COLUMN_WIDTH = 56;
+export const MKT_MAX_COLUMN_WIDTH = 480;
+/** One keyboard step on a column resize handle. */
+export const MKT_COLUMN_WIDTH_STEP = 8;
+
 export interface MktTableSettings {
   /** The active sort, or null for board order. */
   sort: MktSort | null;
   hidden: MktHideableColumn[];
+  /** Every column key once, in the order the columns show. */
+  order: MktSortKey[];
+  /** User-set widths in pixels. A column without an entry sizes to its content. */
+  widths: Partial<Record<MktSortKey, number>>;
 }
+
+/** Input for queueing a write: order and widths may be left out and take their defaults. */
+export type MktTableSettingsInput = Omit<MktTableSettings, "order" | "widths"> &
+  Partial<Pick<MktTableSettings, "order" | "widths">>;
 
 /** The default is the largest move first; gaps still sort last. */
 export const DEFAULT_MKT_SORT: MktSort = { key: "chg", dir: "descending" };
@@ -47,12 +61,55 @@ export const DEFAULT_MKT_SORT: MktSort = { key: "chg", dir: "descending" };
 export const DEFAULT_MKT_TABLE_SETTINGS: MktTableSettings = {
   sort: DEFAULT_MKT_SORT,
   hidden: [],
+  order: [...MKT_SORT_KEYS],
+  widths: {},
 };
 
-/** Keeps only known sort keys and hideable columns; malformed input falls back to the defaults. */
+function isSortKey(value: unknown): value is MktSortKey {
+  return (MKT_SORT_KEYS as readonly unknown[]).includes(value);
+}
+
+/** Keeps a valid permutation: known keys once each, missing keys appended in default order. */
+function sanitizeOrder(raw: unknown): MktSortKey[] {
+  const order: MktSortKey[] = [];
+  if (Array.isArray(raw)) {
+    for (const value of raw) {
+      if (isSortKey(value) && !order.includes(value)) order.push(value);
+    }
+  }
+  for (const key of MKT_SORT_KEYS) {
+    if (!order.includes(key)) order.push(key);
+  }
+  return order;
+}
+
+/** Rounds and clamps a width to the allowed pixel range. */
+export function clampMktColumnWidth(width: number): number {
+  const rounded = Math.round(width);
+  return Math.min(MKT_MAX_COLUMN_WIDTH, Math.max(MKT_MIN_COLUMN_WIDTH, rounded));
+}
+
+/** Keeps only finite widths for known columns, clamped to the allowed range. */
+function sanitizeWidths(raw: unknown): Partial<Record<MktSortKey, number>> {
+  const widths: Partial<Record<MktSortKey, number>> = {};
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return widths;
+  const obj = raw as Record<string, unknown>;
+  for (const key of MKT_SORT_KEYS) {
+    const value = obj[key];
+    if (typeof value === "number" && Number.isFinite(value)) {
+      widths[key] = clampMktColumnWidth(value);
+    }
+  }
+  return widths;
+}
+
+/**
+ * Keeps only known sort keys, hideable columns, column keys and widths. Malformed
+ * input falls back to the defaults.
+ */
 export function sanitizeMktTableSettings(raw: unknown): MktTableSettings {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    return { sort: DEFAULT_MKT_SORT, hidden: [] };
+    return cloneDefaults();
   }
   const obj = raw as Record<string, unknown>;
 
@@ -62,7 +119,7 @@ export function sanitizeMktTableSettings(raw: unknown): MktTableSettings {
       sort = null;
     } else if (obj.sort && typeof obj.sort === "object") {
       const s = obj.sort as Record<string, unknown>;
-      const keyOk = (MKT_SORT_KEYS as readonly unknown[]).includes(s.key);
+      const keyOk = isSortKey(s.key);
       const dirOk = s.dir === "ascending" || s.dir === "descending";
       sort =
         keyOk && dirOk
@@ -83,18 +140,27 @@ export function sanitizeMktTableSettings(raw: unknown): MktTableSettings {
       }
     }
   }
-  return { sort, hidden };
+  return { sort, hidden, order: sanitizeOrder(obj.order), widths: sanitizeWidths(obj.widths) };
+}
+
+function cloneDefaults(): MktTableSettings {
+  return {
+    sort: DEFAULT_MKT_SORT,
+    hidden: [],
+    order: [...MKT_SORT_KEYS],
+    widths: {},
+  };
 }
 
 /** Reads the saved settings from storage. Missing, malformed or blocked storage gives the defaults. */
 function readStoredSettings(): MktTableSettings {
   try {
-    if (typeof localStorage === "undefined") return { ...DEFAULT_MKT_TABLE_SETTINGS };
+    if (typeof localStorage === "undefined") return cloneDefaults();
     const raw = localStorage.getItem(MKT_TABLE_SETTINGS_KEY);
-    if (!raw) return { ...DEFAULT_MKT_TABLE_SETTINGS, hidden: [] };
+    if (!raw) return cloneDefaults();
     return sanitizeMktTableSettings(JSON.parse(raw));
   } catch {
-    return { sort: DEFAULT_MKT_SORT, hidden: [] };
+    return cloneDefaults();
   }
 }
 
@@ -134,7 +200,7 @@ export function readMktTableSettings(): MktTableSettings {
 }
 
 /** Queues a settings write. A newer choice inside the quiet window replaces the pending one. */
-export function queueMktTableSettings(settings: MktTableSettings): void {
+export function queueMktTableSettings(settings: MktTableSettingsInput): void {
   mktTableWriter.queue(MKT_TABLE_SETTINGS_KEY, sanitizeMktTableSettings(settings));
 }
 
@@ -143,11 +209,11 @@ if (typeof window !== "undefined") {
   window.addEventListener("pagehide", () => mktTableWriter.flush());
 }
 
-/** Restores the default sort and columns now, dropping any pending write. */
+/** Restores the default sort, order, widths and columns now, dropping any pending write. */
 export function resetMktTableSettings(): MktTableSettings {
   mktTableWriter.cancel(MKT_TABLE_SETTINGS_KEY);
   clearStoredSettings();
-  return { sort: DEFAULT_MKT_SORT, hidden: [] };
+  return cloneDefaults();
 }
 
 /** The direction a column takes the first time it is sorted: numbers largest first, text A to Z. */
@@ -178,12 +244,40 @@ export function toggleMktHidden(
     ? settings.hidden.filter((c) => c !== column)
     : [...settings.hidden, column];
   const sort = !isHidden && settings.sort?.key === column ? null : settings.sort;
-  return { sort, hidden };
+  return { ...settings, sort, hidden };
 }
 
-/** Columns that show, in table order. */
+/**
+ * Moves a column one place left (-1) or right (+1) in the table order. A move past
+ * either end changes nothing. The sort, hidden set and widths are kept.
+ */
+export function moveMktColumn(
+  settings: MktTableSettings,
+  column: MktSortKey,
+  step: -1 | 1,
+): MktTableSettings {
+  const from = settings.order.indexOf(column);
+  const to = from + step;
+  if (from < 0 || to < 0 || to >= settings.order.length) return settings;
+  const order = [...settings.order];
+  const [moved] = order.splice(from, 1);
+  order.splice(to, 0, moved);
+  return { ...settings, order };
+}
+
+/** Sets a column's width in pixels, clamped to the allowed range. */
+export function resizeMktColumn(
+  settings: MktTableSettings,
+  column: MktSortKey,
+  width: number,
+): MktTableSettings {
+  if (!Number.isFinite(width)) return settings;
+  return { ...settings, widths: { ...settings.widths, [column]: clampMktColumnWidth(width) } };
+}
+
+/** Columns that show, in the saved table order. */
 export function visibleMktColumns(settings: MktTableSettings): MktSortKey[] {
-  return MKT_SORT_KEYS.filter(
+  return settings.order.filter(
     (key) =>
       !(MKT_HIDEABLE_COLUMNS as readonly string[]).includes(key) ||
       !settings.hidden.includes(key as MktHideableColumn),

@@ -334,3 +334,42 @@ th[aria-sort] .mkt-sort {
   align-items: center;
   gap: 6px;
 }
+
+/* Column order and width: the header edge is a drag and keyboard resize handle. */
+.mkt-table th {
+  position: relative;
+}
+.mkt-colresize {
+  position: absolute;
+  top: 0;
+  right: -3px;
+  bottom: 0;
+  width: 7px;
+  cursor: col-resize;
+  touch-action: none;
+  border-radius: 2px;
+}
+.mkt-colresize:hover,
+.mkt-colresize:focus-visible {
+  background: var(--border-strong);
+  outline: none;
+}
+.mkt-colmenu__items {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  flex-direction: column;
+  gap: 4px;
+}
+.mkt-colmenu__item {
+  justify-content: space-between;
+}
+.mkt-colmenu__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.mkt-colmenu__move {
+  display: inline-flex;
+  gap: 4px;
+}

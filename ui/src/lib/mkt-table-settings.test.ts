@@ -165,7 +165,7 @@ describe("sanitizeMktTableSettings", () => {
       sort: null,
       hidden: ["name", "name", "symbol", "bogus", 7],
     });
-    expect(clean).toEqual({ sort: null, hidden: ["name"] });
+    expect(clean).toMatchObject({ sort: null, hidden: ["name"] });
   });
 
   it("replaces an invalid sort with the default sort", () => {
@@ -193,13 +193,13 @@ describe("persistence", () => {
     try {
       queueMktTableSettings({ sort: { key: "last", dir: "ascending" }, hidden: ["name"] });
       expect(localStorage.getItem(MKT_TABLE_SETTINGS_KEY)).toBeNull();
-      expect(readMktTableSettings()).toEqual({
+      expect(readMktTableSettings()).toMatchObject({
         sort: { key: "last", dir: "ascending" },
         hidden: ["name"],
       });
       vi.advanceTimersByTime(300);
       const stored = JSON.parse(localStorage.getItem(MKT_TABLE_SETTINGS_KEY) ?? "{}");
-      expect(stored).toEqual({ sort: { key: "last", dir: "ascending" }, hidden: ["name"] });
+      expect(stored).toMatchObject({ sort: { key: "last", dir: "ascending" }, hidden: ["name"] });
     } finally {
       vi.useRealTimers();
     }
@@ -215,7 +215,7 @@ describe("persistence", () => {
       // The first choice is still inside the quiet window, so nothing is stored yet.
       expect(localStorage.getItem(MKT_TABLE_SETTINGS_KEY)).toBeNull();
       vi.advanceTimersByTime(300);
-      expect(JSON.parse(localStorage.getItem(MKT_TABLE_SETTINGS_KEY) ?? "{}")).toEqual({
+      expect(JSON.parse(localStorage.getItem(MKT_TABLE_SETTINGS_KEY) ?? "{}")).toMatchObject({
         sort: { key: "chg", dir: "descending" },
         hidden: ["chg"],
       });

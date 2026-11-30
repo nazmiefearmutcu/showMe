@@ -25,13 +25,18 @@ import { useLiveQuotes, type QuoteView } from "@/lib/market-data";
 import { symbolSuggestions } from "@/lib/symbol-suggest";
 import {
   describeMktSort,
+  moveMktColumn,
   MKT_COLUMN_LABELS,
+  MKT_COLUMN_WIDTH_STEP,
   MKT_HIDEABLE_COLUMNS,
+  MKT_MAX_COLUMN_WIDTH,
+  MKT_MIN_COLUMN_WIDTH,
   mktTableWriter,
   nextSortFor,
   queueMktTableSettings,
   readMktTableSettings,
   resetMktTableSettings,
+  resizeMktColumn,
   sortMktRows,
   toggleMktHidden,
   visibleMktColumns,
@@ -201,11 +206,30 @@ export function MKTPane(_props: FunctionPaneProps) {
 
   // Table sort and hidden columns: shared by every panel table, persisted through the debounced writer.
   const [table, setTable] = useState<MktTableSettings>(() => readMktTableSettings());
+  // The latest settings, so a drag that fires many updates always builds on the newest value.
+  const tableRef = useRef<MktTableSettings>(table);
   const [columnsOpen, setColumnsOpen] = useState(false);
-  const updateTable = useCallback((next: MktTableSettings) => {
+  const applyTable = useCallback((next: MktTableSettings) => {
+    tableRef.current = next;
     setTable(next);
-    queueMktTableSettings(next);
   }, []);
+  const updateTable = useCallback(
+    (next: MktTableSettings) => {
+      applyTable(next);
+      queueMktTableSettings(next);
+    },
+    [applyTable],
+  );
+  const resizeColumn = useCallback(
+    (column: MktSortKey, width: number) =>
+      updateTable(resizeMktColumn(tableRef.current, column, width)),
+    [updateTable],
+  );
+  const moveColumn = useCallback(
+    (column: MktSortKey, step: -1 | 1) =>
+      updateTable(moveMktColumn(tableRef.current, column, step)),
+    [updateTable],
+  );
   useEffect(() => () => mktTableWriter.flush(), []);
 
   const closeEditor = () => {
@@ -329,10 +353,9 @@ export function MKTPane(_props: FunctionPaneProps) {
           <ColumnsMenu
             table={table}
             onToggle={(column) => updateTable(toggleMktHidden(table, column))}
+            onMove={moveColumn}
             onBoardOrder={() => updateTable({ ...table, sort: null })}
-            onReset={() => {
-              setTable(resetMktTableSettings());
-            }}
+            onReset={() => applyTable(resetMktTableSettings())}
           />
         )}
         {notice && (
@@ -438,9 +461,12 @@ export function MKTPane(_props: FunctionPaneProps) {
                           }
                           columns={visibleColumns}
                           sort={table.sort}
+                          widths={table.widths}
                           onHeaderSort={(key) =>
                             updateTable({ ...table, sort: nextSortFor(table.sort, key) })
                           }
+                          onColumnResize={resizeColumn}
+                          onOpenColumns={() => setColumnsOpen(true)}
                         />
                         {index < columnPanels.length - 1 && (
                           <Splitter<{ board: MarketBoard; weights: number[] }>
@@ -566,12 +592,67 @@ interface PanelBlockProps {
   /** The board-wide sort, or null for board order. */
   sort: MktSort | null;
   onHeaderSort: (key: MktSortKey) => void;
+  /** Saved column widths in pixels; a column without one sizes to its content. */
+  widths: Partial<Record<MktSortKey, number>>;
+  onColumnResize: (key: MktSortKey, width: number) => void;
+  /** Right-click on a header opens the Columns menu. */
+  onOpenColumns: () => void;
 }
 
 /** Plain-language state of one header for assistive tech. */
 function ariaSortFor(sort: MktSort | null, key: MktSortKey): "ascending" | "descending" | "none" {
   if (!sort || sort.key !== key) return "none";
   return sort.dir;
+}
+
+/**
+ * Drag edge between two headers. Pointer drag sets the column width in pixels;
+ * the arrow keys step it when the handle has focus. Both are clamped to the allowed range.
+ */
+function ColumnResizeHandle(props: {
+  label: string;
+  widthPx: number | undefined;
+  onResize: (width: number) => void;
+}) {
+  const { label, widthPx, onResize } = props;
+  const drag = useRef<{ startX: number; startWidth: number } | null>(null);
+  const measure = (el: HTMLElement): number =>
+    el.closest("th")?.getBoundingClientRect().width ?? MKT_MIN_COLUMN_WIDTH;
+  return (
+    <span
+      role="separator"
+      tabIndex={0}
+      aria-orientation="vertical"
+      aria-label={`Resize ${label} column`}
+      aria-valuemin={MKT_MIN_COLUMN_WIDTH}
+      aria-valuemax={MKT_MAX_COLUMN_WIDTH}
+      aria-valuenow={widthPx === undefined ? undefined : Math.round(widthPx)}
+      className="mkt-colresize"
+      title="Drag, or use the left and right arrow keys, to resize"
+      onPointerDown={(e) => {
+        drag.current = { startX: e.clientX, startWidth: measure(e.currentTarget) };
+        if (typeof e.currentTarget.setPointerCapture === "function") {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        }
+      }}
+      onPointerMove={(e) => {
+        const d = drag.current;
+        if (d) onResize(d.startWidth + (e.clientX - d.startX));
+      }}
+      onPointerUp={() => {
+        drag.current = null;
+      }}
+      onPointerCancel={() => {
+        drag.current = null;
+      }}
+      onKeyDown={(e: KeyboardEvent<HTMLSpanElement>) => {
+        if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+        e.preventDefault();
+        const base = widthPx ?? measure(e.currentTarget);
+        onResize(base + (e.key === "ArrowRight" ? MKT_COLUMN_WIDTH_STEP : -MKT_COLUMN_WIDTH_STEP));
+      }}
+    />
+  );
 }
 
 function PanelBlock(props: PanelBlockProps) {
@@ -649,18 +730,26 @@ function PanelBlock(props: PanelBlockProps) {
         <div className="mkt-muted">No symbols on this panel yet.</div>
       ) : (
         <table className="mkt-table" data-sort={sort ? `${sort.key}:${sort.dir}` : "board"}>
-          <thead>
+          <thead
+            onContextMenu={(e) => {
+              e.preventDefault();
+              props.onOpenColumns();
+            }}
+          >
             <tr>
               {columns.map((key) => {
                 const numeric = key === "last" || key === "chg";
                 const mark =
                   sort && sort.key === key ? (sort.dir === "ascending" ? "▲" : "▼") : "";
+                const widthPx = props.widths[key];
                 return (
                   <th
                     key={key}
                     scope="col"
                     className={numeric ? "mkt-num" : undefined}
                     aria-sort={ariaSortFor(sort, key)}
+                    style={widthPx === undefined ? undefined : { width: `${widthPx}px` }}
+                    data-column={key}
                   >
                     <button
                       type="button"
@@ -673,6 +762,11 @@ function PanelBlock(props: PanelBlockProps) {
                         {mark}
                       </span>
                     </button>
+                    <ColumnResizeHandle
+                      label={MKT_COLUMN_LABELS[key]}
+                      widthPx={widthPx}
+                      onResize={(width) => props.onColumnResize(key, width)}
+                    />
                   </th>
                 );
               })}
@@ -854,14 +948,17 @@ function PanelEditor({
 function ColumnsMenu({
   table,
   onToggle,
+  onMove,
   onBoardOrder,
   onReset,
 }: {
   table: MktTableSettings;
   onToggle: (column: MktHideableColumn) => void;
+  onMove: (column: MktSortKey, step: -1 | 1) => void;
   onBoardOrder: () => void;
   onReset: () => void;
 }) {
+  const order = table.order;
   return (
     <section
       id="mkt-columns-menu"
@@ -869,18 +966,51 @@ function ColumnsMenu({
       aria-label="Table columns and sort"
     >
       <strong className="mkt-editor__heading">Table columns</strong>
-      <div className="mkt-colmenu__items" role="group" aria-label="Show columns">
-        {MKT_HIDEABLE_COLUMNS.map((column) => (
-          <label key={column} className="mkt-colmenu__item">
-            <input
-              type="checkbox"
-              checked={!table.hidden.includes(column)}
-              onChange={() => onToggle(column)}
-            />
-            <span>{MKT_COLUMN_LABELS[column]}</span>
-          </label>
-        ))}
-      </div>
+      <ol className="mkt-colmenu__items" aria-label="Column order and visibility">
+        {order.map((column, index) => {
+          const label = MKT_COLUMN_LABELS[column];
+          const hideable = (MKT_HIDEABLE_COLUMNS as readonly string[]).includes(column);
+          return (
+            <li key={column} className="mkt-colmenu__item" data-column={column}>
+              {hideable ? (
+                <label className="mkt-colmenu__toggle">
+                  <input
+                    type="checkbox"
+                    checked={!table.hidden.includes(column as MktHideableColumn)}
+                    onChange={() => onToggle(column as MktHideableColumn)}
+                  />
+                  <span>{label}</span>
+                </label>
+              ) : (
+                <span className="mkt-colmenu__toggle">
+                  <span>{label}</span>
+                  <span className="mkt-muted"> always shown</span>
+                </span>
+              )}
+              <span className="mkt-colmenu__move">
+                <button
+                  type="button"
+                  className="mkt-btn mkt-btn--ghost mkt-btn--tiny"
+                  aria-label={`Move ${label} left`}
+                  disabled={index === 0}
+                  onClick={() => onMove(column, -1)}
+                >
+                  ◀
+                </button>
+                <button
+                  type="button"
+                  className="mkt-btn mkt-btn--ghost mkt-btn--tiny"
+                  aria-label={`Move ${label} right`}
+                  disabled={index === order.length - 1}
+                  onClick={() => onMove(column, 1)}
+                >
+                  ▶
+                </button>
+              </span>
+            </li>
+          );
+        })}
+      </ol>
       <div className="mkt-editor__actions">
         <span className="mkt-muted">Sort: {describeMktSort(table.sort)}</span>
         <button
@@ -891,10 +1021,18 @@ function ColumnsMenu({
         >
           Board order
         </button>
-        <button type="button" className="mkt-btn mkt-btn--ghost" onClick={onReset}>
+        <button
+          type="button"
+          className="mkt-btn mkt-btn--ghost"
+          title="Restores the default sort, column order, widths and visible columns"
+          onClick={onReset}
+        >
           Reset columns
         </button>
       </div>
+      <p className="mkt-muted mkt-colmenu__hint">
+        Drag a header edge to resize a column. Right-click a header to open this menu.
+      </p>
     </section>
   );
 }
