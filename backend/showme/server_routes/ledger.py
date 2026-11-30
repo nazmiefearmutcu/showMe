@@ -93,12 +93,17 @@ def _refuse_unjournaled(con: Any, symbol: str) -> None:
         )
 
 
-def _project_paper_book(con: Any, symbols: list[str], defaults: dict[str, Any] | None = None) -> dict[str, Any]:
+def _project_paper_book(
+    con: Any,
+    symbols: list[str],
+    defaults: dict[str, Any] | None = None,
+    closure: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Re-project the paper book for the symbols a committed journal write touched."""
     from showme.engine.services import paper_ledger
 
     try:
-        return paper_ledger.sync_book(con, symbols, defaults=defaults)
+        return paper_ledger.sync_book(con, symbols, defaults=defaults, closure=closure)
     except Exception as exc:  # noqa: BLE001 - the journal write stands; the status says what failed
         return {"status": "error", "reason": f"{type(exc).__name__}: {exc}", "changes": []}
 

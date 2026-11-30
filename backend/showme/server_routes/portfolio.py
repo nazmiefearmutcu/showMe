@@ -98,6 +98,27 @@ def _record_buy(con: Any, symbol: str, quantity: float, avg_cost: float, ts: int
     )
 
 
+LEGACY_NOTE = "imported from legacy bot"
+
+
+def _legacy_into_journal(con: Any, portfolio: Any) -> list[str]:
+    """Book the legacy mirror's paper-only quantities into the journal, then return their symbols.
+
+    The mirror is read in memory (never saved to the book). Each legacy position the journal
+    does not hold is booked as a journal buy first, so the projection that follows is the only
+    write to the book. Opt-in only (``SHOWME_IMPORT_LEGACY_TBV3``).
+    """
+    from showme.engine.services import paper_ledger
+
+    symbols: list[str] = []
+    for position in list(portfolio.positions):
+        if position.notes != LEGACY_NOTE:
+            continue
+        _ledger_step(lambda: paper_ledger.import_gap(con, position))
+        symbols.append(position.instrument.symbol.upper())
+    return symbols
+
+
 def register(app: FastAPI, deps: AppDeps) -> None:
     from showme.server import _truthy_value
 
@@ -161,9 +182,11 @@ def register(app: FastAPI, deps: AppDeps) -> None:
             raise HTTPException(
                 status_code=503, detail=f"portfolio state unavailable: {str(exc) or type(exc).__name__}"
             ) from exc
+        # The journal is the only write path for the book. The opt-in legacy mirror is read
+        # into memory here and booked into the journal before the projection (never saved).
         portfolio = PortfolioState()
         if body.get("import_legacy", True):
-            portfolio.import_legacy_crypto()
+            portfolio.import_legacy_crypto(save=False)
         if portfolio.degraded:
             # Writes would be refused by save(); fail loudly instead of
             # returning ok on a position that never persists.
@@ -195,11 +218,12 @@ def register(app: FastAPI, deps: AppDeps) -> None:
             _refuse_unjournaled(con, symbol)
             # Validate the journal entry first so a refused write leaves the paper book untouched.
             _ledger_step(lambda: _record_buy(con, symbol, quantity, avg_cost, booked_ts, account, notes, dry_run=True))
+            legacy_symbols = _legacy_into_journal(con, portfolio)
             booked = _ledger_step(
                 lambda: _record_buy(con, symbol, quantity, avg_cost, booked_ts, account, notes, dry_run=False)
             )
             # The journal is the write path: the paper book is projected from it, never written directly.
-            paper = _project_paper_book(con, [symbol], defaults={
+            paper = _project_paper_book(con, [symbol, *legacy_symbols], defaults={
                 "asset_class": asset_class, "currency": currency, "notes": notes,
             })
         finally:
@@ -251,7 +275,7 @@ def register(app: FastAPI, deps: AppDeps) -> None:
             )
         portfolio = PortfolioState()
         if body.get("import_legacy", True):
-            portfolio.import_legacy_crypto()
+            portfolio.import_legacy_crypto(save=False)
         reason = str(body.get("reason") or "manual_close")
         preview = portfolio.close_position(symbol, exit_price=price, reason=reason, dry_run=True)
         if preview is None:
@@ -269,6 +293,7 @@ def register(app: FastAPI, deps: AppDeps) -> None:
         from showme.engine.services import paper_ledger
 
         ledger_info: dict[str, Any]
+        legacy_symbols: list[str] = []
         con = _ledger_con()
         try:
             if dry_run:
@@ -287,6 +312,7 @@ def register(app: FastAPI, deps: AppDeps) -> None:
                     except L.LedgerError as exc:
                         ledger_info = {"status": "blocked", "reason": exc.message}
             else:
+                legacy_symbols = _legacy_into_journal(con, portfolio)
                 imported = _ledger_step(lambda: paper_ledger.import_gap(con, position))
                 booked = _ledger_step(lambda: _paper_sale(
                     con, position, preview["exit_price"], reason, dry_run=False))
@@ -298,18 +324,21 @@ def register(app: FastAPI, deps: AppDeps) -> None:
                 }
         finally:
             con.close()
-        record = portfolio.close_position(symbol, exit_price=price, reason=reason, dry_run=dry_run)
+        record = dict(preview)
         paper_book: dict[str, Any] | None = None
-        if not dry_run and record is not None:
+        if not dry_run:
             # The journal decides what stays open: lots beyond the paper quantity (bought in
             # TXNS or LOTS) are re-projected into the book instead of disappearing with the close.
+            # The close record is written by that same projection (no direct book write here).
             from showme.server_routes.ledger import _project_paper_book
 
+            record = {**preview, "dry_run": False}
             con = _ledger_con()
             try:
-                paper_book = _project_paper_book(con, [symbol])
+                paper_book = _project_paper_book(con, sorted({symbol.upper(), *legacy_symbols}), closure=record)
             finally:
                 con.close()
+            portfolio = PortfolioState()
         return {
             "ok": True,
             "dry_run": dry_run,

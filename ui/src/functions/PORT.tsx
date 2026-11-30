@@ -1001,7 +1001,7 @@ export function PORTPane({ code }: FunctionPaneProps) {
           }
         />
         <PaneBody className="port-pane-body">
-          <NamedPortfolioPanel activeId={namedId} onSelect={setNamedId} />
+          <NamedPortfolioPanel activeId={namedId} onSelect={setNamedId} onBookChanged={refetch} />
           <QuoteCoverageNote data={data} />
           <PortfolioExchangeDeck hasAnyCredential={hasAnyCredential} />
           {body}

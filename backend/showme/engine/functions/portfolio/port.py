@@ -273,13 +273,36 @@ async def _named_portfolio_result(deps: FunctionDeps, portfolio_id: str, ccy: st
             **row, "last": last, "price_source": "quote" if last is not None else None,
             "quote_reason": quote["reason"],
         })
-    result = await _supplied_rows_result(deps, rows, ccy, accounts, show_zero, None, None, {}, [], group_by)
+    # The named book's own cash ledger (dated deposits, withdrawals, dividends, interest and
+    # fees). With no entry recorded the cash is unknown, so total equity is withheld (null).
+    balances = await asyncio.to_thread(portfolio_store.cash_balances, portfolio_id)
+    cash_usd, cash_by_currency = _cash_totals(balances)
+    cash_base: float | None = cash_usd
+    cash_warnings: list[str] = []
+    if cash_usd is not None and _fx_key(ccy) != "USD":
+        cash_rate = await _fx_rate(deps, "USD", ccy)
+        if cash_rate is None:
+            cash_base = None
+            cash_warnings.append(f"cash not converted to {ccy}: no USD{ccy} FX rate")
+        else:
+            cash_base = cash_usd * cash_rate
+    foreign_cash_base, foreign_warnings = await _foreign_cash_base(deps, cash_by_currency, ccy)
+    cash_warnings.extend(foreign_warnings)
+    cash_total_base: float | None = (
+        None if cash_base is None or foreign_cash_base is None else cash_base + foreign_cash_base
+    )
+    result = await _supplied_rows_result(deps, rows, ccy, accounts, show_zero, cash_base,
+                                         cash_total_base, cash_by_currency, cash_warnings, group_by)
     data = result.data if isinstance(result.data, dict) else {}
     for out in data.get("positions", []):
         if isinstance(out, dict) and out.get("last") is not None and out.get("price_source") == "supplied":
             out["price_source"] = "quote"
     data["named_portfolio"] = {"id": meta["id"], "name": meta["name"], "base_ccy": meta["base_ccy"]}
-    data["cash_note"] = "Named portfolios do not track cash; cash totals are not shown."
+    data["cash_note"] = (
+        "Cash is the sum of the cash entries recorded for this portfolio. Trades move cash only when recorded as cash entries."
+        if balances else
+        "No cash recorded for this portfolio: total equity is withheld until a deposit or cash entry is added."
+    )
     priced = sum(1 for row in rows if row.get("last") is not None)
     data["quote_coverage"] = {"holdings": len(rows), "priced": priced, "unpriced": len(rows) - priced,
                               "source": "yfinance daily quotes",

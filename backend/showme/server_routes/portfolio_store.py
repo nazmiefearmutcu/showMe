@@ -10,6 +10,9 @@ Routes:
   GET    /api/portfolio/named/{id}/export             JSON document, or CSV of positions or ledger
   POST   /api/portfolio/named/{id}/import/preview     dry run: one result per input row
   POST   /api/portfolio/named/{id}/import             write the rows that passed validation
+  GET    /api/portfolio/named/{id}/cash               cash entries and per-currency balances
+  POST   /api/portfolio/named/{id}/cash               record a deposit, withdrawal, dividend, interest or fee
+  DELETE /api/portfolio/named/{id}/cash/{entry_id}    delete one cash entry
   GET    /api/portfolio/cidx-definitions              list saved index definitions
   POST   /api/portfolio/cidx-definitions              save a definition
   GET    /api/portfolio/cidx-definitions/{id}         one saved definition
@@ -86,6 +89,8 @@ def register(app: FastAPI, deps: AppDeps) -> None:  # noqa: ARG001 - no shared d
                 "portfolio": meta,
                 "positions": store.load_positions(portfolio_id),
                 "ledger": store.load_ledger(portfolio_id),
+                "cash": store.list_cash_entries(portfolio_id),
+                "cash_balances": store.cash_balances(portfolio_id),
             }
 
         payload = await asyncio.to_thread(_load)
@@ -141,6 +146,44 @@ def register(app: FastAPI, deps: AppDeps) -> None:  # noqa: ARG001 - no shared d
             media_type="application/json",
             headers={"Content-Disposition": f'attachment; filename="{slug}.json"'},
         )
+
+    # ------------------------------------------------------- named cash ledger
+
+    def _cash_payload(portfolio_id: str) -> dict[str, Any] | None:
+        if store.get_portfolio(portfolio_id) is None:
+            return None
+        return {
+            "entries": store.list_cash_entries(portfolio_id),
+            "balances": store.cash_balances(portfolio_id),
+            "kinds": list(store.CASH_KIND_SIGN),
+            "source": "local SQLite (userdata.sqlite)",
+        }
+
+    @router.get("/api/portfolio/named/{portfolio_id}/cash")
+    async def list_named_cash(portfolio_id: str) -> dict[str, Any]:
+        payload = await asyncio.to_thread(_cash_payload, portfolio_id)
+        if payload is None:
+            raise HTTPException(status_code=404, detail="portfolio not found")
+        return payload
+
+    @router.post("/api/portfolio/named/{portfolio_id}/cash")
+    async def add_named_cash(portfolio_id: str, body: dict[str, Any] = Body(default_factory=dict)) -> dict[str, Any]:
+        try:
+            entry = await asyncio.to_thread(store.add_cash_entry, portfolio_id, body)
+        except ValueError as exc:
+            raise _bad(exc) from exc
+        if entry is None:
+            raise HTTPException(status_code=404, detail="portfolio not found")
+        payload = await asyncio.to_thread(_cash_payload, portfolio_id)
+        return {"entry": entry, "ok": True, **(payload or {})}
+
+    @router.delete("/api/portfolio/named/{portfolio_id}/cash/{entry_id}")
+    async def delete_named_cash(portfolio_id: str, entry_id: int) -> dict[str, Any]:
+        deleted = await asyncio.to_thread(store.delete_cash_entry, portfolio_id, entry_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="cash entry not found")
+        payload = await asyncio.to_thread(_cash_payload, portfolio_id)
+        return {"id": entry_id, "deleted": True, **(payload or {})}
 
     async def _preview_for(portfolio_id: str, body: dict[str, Any]) -> dict[str, Any]:
         def _run() -> dict[str, Any]:

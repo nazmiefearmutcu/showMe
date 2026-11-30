@@ -107,8 +107,10 @@ def test_warnings_name_the_reason_for_an_unpriced_holding(client) -> None:
     assert any(w.startswith("NOQ: no last price supplied") and "no usable price" in w for w in result.warnings)
 
 
-def test_cash_is_still_reported_as_not_tracked(client) -> None:
+def test_cash_is_unknown_until_recorded_so_total_equity_is_withheld(client) -> None:
+    # Wave 5 gives a named book its own cash ledger. The old note ("does not track cash")
+    # was true before that ledger existed; with no cash entry recorded the total stays null.
     pid = _named_with_mixed_holdings(client)
     data = _run(pid, _Yf({"AAPL": 150.0}))
-    assert data["cash_note"].startswith("Named portfolios do not track cash")
+    assert data["cash_note"].startswith("No cash recorded for this portfolio")
     assert data.get("total_equity") is None

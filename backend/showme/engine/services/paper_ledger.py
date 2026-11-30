@@ -190,8 +190,19 @@ def project_symbol(con: Any, book: Any, symbol: str, *, defaults: dict[str, Any]
     return changes
 
 
-def sync_book(con: Any, symbols: Iterable[str], *, defaults: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Re-project the paper book for the symbols a journal write touched, then persist it."""
+def sync_book(
+    con: Any,
+    symbols: Iterable[str],
+    *,
+    defaults: dict[str, Any] | None = None,
+    closure: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Re-project the paper book for the symbols a journal write touched, then persist it.
+
+    ``closure`` is the paper record of a close that the journal has just booked. It is
+    recorded here (closed symbols and closed positions), so the close history is written
+    by the same projection as the positions, never by a separate write to the book.
+    """
     from showme.engine.portfolio.state import PortfolioState
 
     book = PortfolioState()
@@ -200,6 +211,9 @@ def sync_book(con: Any, symbols: Iterable[str], *, defaults: dict[str, Any] | No
     changes: list[dict[str, Any]] = []
     for symbol in sorted({str(s).upper() for s in symbols}):
         changes.extend(project_symbol(con, book, symbol, defaults=defaults))
-    if changes:
+    if closure is not None:
+        book.closed_symbols.add(str(closure["symbol"]).upper())
+        book.closed_positions.append(dict(closure))
+    if changes or closure is not None:
         book.save()
-    return {"status": "synced" if changes else "unchanged", "reason": None, "changes": changes}
+    return {"status": "synced" if (changes or closure is not None) else "unchanged", "reason": None, "changes": changes}

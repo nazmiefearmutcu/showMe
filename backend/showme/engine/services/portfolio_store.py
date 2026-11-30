@@ -92,6 +92,19 @@ def _db() -> sqlite3.Connection:
     )
     con.execute(
         """
+        CREATE TABLE IF NOT EXISTS np_cash (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            portfolio_id TEXT NOT NULL REFERENCES np_portfolios(id) ON DELETE CASCADE,
+            cash_date TEXT NOT NULL,
+            currency TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            amount REAL NOT NULL,
+            notes TEXT,
+            created INTEGER NOT NULL
+        )"""
+    )
+    con.execute(
+        """
         CREATE TABLE IF NOT EXISTS cidx_definitions (
             id TEXT PRIMARY KEY,
             name TEXT NOT NULL UNIQUE,
@@ -214,6 +227,7 @@ def rename_portfolio(portfolio_id: str, name: Any) -> dict[str, Any] | None:
 def delete_portfolio(portfolio_id: str) -> bool:
     con = _db()
     try:
+        con.execute("DELETE FROM np_cash WHERE portfolio_id = ?", [portfolio_id])
         con.execute("DELETE FROM np_ledger WHERE portfolio_id = ?", [portfolio_id])
         con.execute("DELETE FROM np_positions WHERE portfolio_id = ?", [portfolio_id])
         cur = con.execute("DELETE FROM np_portfolios WHERE id = ?", [portfolio_id])
@@ -319,6 +333,122 @@ def apply_import(
     finally:
         con.close()
     return {"positions_written": written_pos, "ledger_written": written_led, "ledger_skipped": skipped_led}
+
+
+# ------------------------------------------------------------ named cash ledger
+#
+# A named book keeps its own cash ledger: dated cash entries per currency. Each kind
+# has a fixed sign, so a balance is always the sum of what was recorded. Trades in the
+# holdings ledger do not move cash by themselves; a buy or sell settles only when it
+# is recorded here as a deposit, withdrawal, dividend, interest or fee.
+
+CASH_KIND_SIGN: dict[str, int] = {
+    "deposit": 1,
+    "dividend": 1,
+    "interest": 1,
+    "withdrawal": -1,
+    "fee": -1,
+}
+MAX_CASH_ENTRIES = 5000
+MAX_CASH_NOTES = 280
+
+
+def clean_cash_entry(payload: dict[str, Any], today: str | None = None) -> dict[str, Any]:
+    """Validate one cash entry. Raises ValueError with the reason; never coerces silently."""
+    import datetime as _dt
+    import math
+
+    kind = str(payload.get("kind") or "").strip().lower()
+    if kind not in CASH_KIND_SIGN:
+        raise ValueError(f"kind must be one of: {', '.join(CASH_KIND_SIGN)}")
+    currency = str(payload.get("currency") or "").strip().upper()
+    if not _CCY_RE.match(currency):
+        raise ValueError("currency must be a three-letter ISO code, such as USD")
+    raw_date = str(payload.get("date") or "").strip()
+    try:
+        cash_day = _dt.date.fromisoformat(raw_date[:10]) if len(raw_date) == 10 else None
+    except ValueError:
+        cash_day = None
+    if cash_day is None:
+        raise ValueError("date is required as YYYY-MM-DD")
+    limit = _dt.date.fromisoformat(today) if today else _dt.datetime.now(_dt.timezone.utc).date()
+    if cash_day > limit:
+        raise ValueError("date cannot be in the future")
+    try:
+        amount = float(payload.get("amount"))
+    except (TypeError, ValueError):
+        raise ValueError("amount must be a number") from None
+    if not math.isfinite(amount) or amount <= 0:
+        raise ValueError("amount must be a positive, finite number (the kind sets the sign)")
+    notes = str(payload.get("notes") or "").strip()
+    if len(notes) > MAX_CASH_NOTES:
+        raise ValueError(f"notes must be {MAX_CASH_NOTES} characters or fewer")
+    return {
+        "date": cash_day.isoformat(), "currency": currency, "kind": kind,
+        "amount": amount, "signed_amount": amount * CASH_KIND_SIGN[kind], "notes": notes,
+    }
+
+
+def _cash_row(row: tuple) -> dict[str, Any]:
+    return {
+        "id": row[0], "date": row[1], "currency": row[2], "kind": row[3],
+        "amount": row[4], "signed_amount": row[4] * CASH_KIND_SIGN.get(row[3], 0),
+        "notes": row[5] or "", "created": row[6],
+    }
+
+
+def list_cash_entries(portfolio_id: str) -> list[dict[str, Any]]:
+    con = _db()
+    try:
+        rows = con.execute(
+            """SELECT id, cash_date, currency, kind, amount, notes, created
+               FROM np_cash WHERE portfolio_id = ? ORDER BY cash_date, id""",
+            [portfolio_id],
+        ).fetchall()
+    finally:
+        con.close()
+    return [_cash_row(r) for r in rows]
+
+
+def cash_balances(portfolio_id: str) -> dict[str, float]:
+    """Signed balance per currency. Empty when no cash entry was ever recorded (not zero)."""
+    out: dict[str, float] = {}
+    for entry in list_cash_entries(portfolio_id):
+        out[entry["currency"]] = out.get(entry["currency"], 0.0) + entry["signed_amount"]
+    return out
+
+
+def add_cash_entry(portfolio_id: str, payload: dict[str, Any], today: str | None = None) -> dict[str, Any] | None:
+    """Record one cash entry. None when the portfolio does not exist."""
+    clean = clean_cash_entry(payload, today=today)
+    con = _db()
+    try:
+        if con.execute("SELECT 1 FROM np_portfolios WHERE id = ?", [portfolio_id]).fetchone() is None:
+            return None
+        count = con.execute("SELECT COUNT(*) FROM np_cash WHERE portfolio_id = ?", [portfolio_id]).fetchone()[0]
+        if count >= MAX_CASH_ENTRIES:
+            raise ValueError(f"at most {MAX_CASH_ENTRIES} cash entries per portfolio")
+        cur = con.execute(
+            """INSERT INTO np_cash(portfolio_id, cash_date, currency, kind, amount, notes, created)
+               VALUES (?,?,?,?,?,?,?)""",
+            [portfolio_id, clean["date"], clean["currency"], clean["kind"], clean["amount"],
+             clean["notes"], _now_ms()],
+        )
+        con.commit()
+        new_id = cur.lastrowid
+    finally:
+        con.close()
+    return next((e for e in list_cash_entries(portfolio_id) if e["id"] == new_id), None)
+
+
+def delete_cash_entry(portfolio_id: str, entry_id: int) -> bool:
+    con = _db()
+    try:
+        cur = con.execute("DELETE FROM np_cash WHERE portfolio_id = ? AND id = ?", [portfolio_id, int(entry_id)])
+        con.commit()
+        return cur.rowcount > 0
+    finally:
+        con.close()
 
 
 # --------------------------------------------------------- CIDX definitions
