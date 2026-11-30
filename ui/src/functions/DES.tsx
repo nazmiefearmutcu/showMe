@@ -39,6 +39,7 @@ import {
   formatNumber,
   formatPercent,
   formatCompactNumber,
+  formatRowCurrency,
 } from "@/lib/format";
 import { safeHref } from "@/lib/safe-href";
 import { useChartTrading } from "./useChartTrading";
@@ -110,8 +111,10 @@ const isCryptoProfile = (data?: DESData) =>
 // previous ~6 bespoke local formatters were removed in the page-by-page pass.
 const fmtNum = (n?: number | null) => formatNumber(n, 2);
 
-const fmtMcap = (n?: number | null) =>
-  formatCurrency(n, { compact: true, fractionDigits: 2 });
+// A listing's market cap is in the listing currency. A non-USD code is shown in that code and
+// never converted; USD (or no code) follows the display currency.
+const fmtMcap = (n?: number | null, currency?: string | null) =>
+  formatRowCurrency(n, currency, { compact: true, fractionDigits: 2 });
 
 const fmtPct = (n?: number | null) => formatPercent(n, { digits: 2 });
 
@@ -977,7 +980,7 @@ function EquityMetrics({ data }: { data: DESData }) {
   // Missing-data density (owner, 2026-09-17): cells the provider left empty
   // are dropped, not rendered as "-" cards. All-missing -> no strip at all.
   const shown: MetricDef[] = filterMissing([
-    { label: "Market cap", value: fmtMcap(marketCap), tone: "accent" },
+    { label: "Market cap", value: fmtMcap(marketCap, data.currency), tone: "accent" },
     { label: "P/E (TTM)", value: fmtNum(data.trailingPE) },
     { label: "Forward P/E", value: fmtNum(data.forwardPE) },
     {

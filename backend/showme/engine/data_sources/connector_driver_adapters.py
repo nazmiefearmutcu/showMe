@@ -607,6 +607,8 @@ async def run(name: str, get: Getter) -> dict[str, Any] | None:
             "reason": f"The {module_name} driver is not installed in this build. showMe does not add packages; "
                       f"install it to use {name}.",
         }
+    except Exception as exc:  # noqa: BLE001 - a broken native driver is a status, never a crash
+        return _down(f"The {module_name} driver is installed but failed to load ({type(exc).__name__}).")
     secrets = tuple(get(env) for env in env_names)
     try:
         return await asyncio.to_thread(_call, probe, get, module, secrets)

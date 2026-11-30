@@ -27,7 +27,6 @@ import { RetrainPanel, retrainPropsFromBtfw } from "./backtest/RetrainPanel";
 import { normalizeReport } from "./backtest/report-model";
 import {
   formatCompactNumber,
-  formatCurrency,
   formatMissing,
   formatNumber,
   formatNumberFixed,
@@ -1738,7 +1737,9 @@ function formatSmart(key: string, value: unknown): string {
     k.includes("dollar") ||
     k.includes("cost")
   ) {
-    return formatCurrency(value, { compact: Math.abs(value) >= 100000 });
+    // A generic Hub payload names no currency for these amounts, so they are plain numbers:
+    // never converted to the display currency and never given a symbol they may not have.
+    return Math.abs(value) >= 100000 ? formatCompactNumber(value) : formatNumber(value, 2);
   }
   if (k.includes("price") || k === "entry" || k === "stop" || k === "target") return formatPrice(value);
   if (Math.abs(value) >= 1000000) return formatCompactNumber(value);

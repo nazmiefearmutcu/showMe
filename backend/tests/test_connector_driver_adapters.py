@@ -227,3 +227,20 @@ def test_mqtt_accepted_connack_is_ready(monkeypatch):
     monkeypatch.setitem(sys.modules, "paho.mqtt.client", _mqtt_module(0))
     result = asyncio.run(drv.run("mqtt", _getter({"SHOWME_MQTT_BROKER": "mqtt.example.test:1883"})))
     assert result["status"] == "ok", result
+
+
+def test_driver_that_fails_to_load_is_a_status_not_a_crash(monkeypatch):
+    """A native driver that raises OSError on import must not escape the catalogue or count as ready."""
+    real_import = drv.importlib.import_module
+
+    def broken(module_name, *args, **kwargs):
+        if module_name == "duckdb":
+            raise OSError("native library missing")
+        return real_import(module_name, *args, **kwargs)
+
+    monkeypatch.setattr(drv.importlib, "import_module", broken)
+    result = asyncio.run(drv.run("duckdb", _getter({})))
+    assert result is not None
+    assert result["status"] == "provider_unavailable"
+    assert "failed to load (OSError)" in result["reason"]
+    assert result["status"] != "ok"

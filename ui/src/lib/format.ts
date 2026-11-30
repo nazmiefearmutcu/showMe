@@ -28,6 +28,27 @@ export function isoCurrency(value: unknown): string | undefined {
   return typeof value === "string" && ISO_4217.test(value) ? value : undefined;
 }
 
+/**
+ * An amount in its row's own currency. A non-USD ISO code is shown in that code and never
+ * converted. USD, or no code, is a USD amount and follows the display currency.
+ */
+export function formatRowCurrency(
+  input: number | null | undefined,
+  ccy: string | null | undefined,
+  opts: FormatCurrencyOptions = {},
+): string {
+  const raw = (ccy ?? "").trim();
+  if (raw === "") return formatCurrency(input, opts);
+  const upper = raw.toUpperCase();
+  if (upper === "USD") return formatCurrency(input, opts);
+  // A code is used as written when it is a clean ISO code in one case. A mixed-case code such as
+  // the pence quote "GBp" is not GBP: it stays as written, so it is shown as a number with that
+  // code after it and is never converted or re-labelled as pounds.
+  const clean = raw === upper || raw === raw.toLowerCase();
+  const code = clean ? upper : raw;
+  return formatCurrency(input, { ...opts, currency: code });
+}
+
 const isFiniteNumber = (n: unknown): n is number =>
   typeof n === "number" && Number.isFinite(n);
 

@@ -34,6 +34,7 @@ import {
   formatPercent,
   formatPrice,
   isoCurrency,
+  formatRowCurrency,
 } from "@/lib/format";
 import { formatTime } from "@/lib/timezone";
 import { usePortfolioStore, type PortfolioGroup } from "@/lib/portfolio-store";
@@ -167,6 +168,10 @@ interface PortData {
 // Compact, sign-correct USD formatter. Sign comes BEFORE the symbol so
 // negatives render as "-$1.50B" not "$-1.50B". See ui/src/lib/format.ts.
 const fmt$ = (n?: number) => formatCurrency(n, { compact: true });
+
+/** A position's amount in the row's own ISO code (never converted). A row with no code is USD. */
+const fmtPositionMoney = (n: number | undefined, ccy: string | null | undefined) =>
+  formatRowCurrency(n, ccy, { compact: true });
 
 function PortfolioExchangeDeck({ hasAnyCredential }: { hasAnyCredential: boolean }) {
   const groups = usePortfolioStore((s) => s.groups);
@@ -1488,7 +1493,7 @@ function positionColumns({
           key={liveMotionKey(p, "market_value")}
           className={`${liveCellClass("neutral")} terminal-grid-numeric`}
         >
-          {fmt$(p.market_value)}
+          {fmtPositionMoney(p.market_value, p.currency)}
         </span>
       ),
     },
