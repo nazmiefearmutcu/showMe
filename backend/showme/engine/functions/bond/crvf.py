@@ -9,6 +9,7 @@ from typing import Any
 
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import Instrument
+from showme.engine.data_sources.macro import sovereign_curve_adapter as cv
 from showme.engine.functions._fred_csv import (
     _KeylessFredCSV,
     fetch_fred_csv_series,
@@ -23,8 +24,8 @@ from showme.engine.functions.bond._curve_surface import (
 LOG = logging.getLogger("showme.engine.functions.crvf")
 
 _NON_US_REASON = (
-    "No curve is wired for {country}: CRVF's only source is FRED's US Treasury "
-    "(DGS*) curve, so no live or reference {country} curve is returned."
+    "No curve is wired for {country}: CRVF's sources are FRED's US Treasury (DGS*) "
+    "curve and the keyless EA, JP and CA official curves, so no {country} curve is returned."
 )
 _NON_US_NEXT_ACTIONS = [
     "Use country=US for the FRED Treasury curve.",
@@ -353,6 +354,143 @@ def _snapshot_curves(
     return curves
 
 
+# Keyless non-US curves: the same official sources as the SOVR sovereign
+# monitor (sovereign_curve_adapter). Each entry: (display name, source label,
+# source key). The euro-area curve is the ECB AAA government curve, not a German
+# Bund curve, so it is labelled euro area and never shown as Germany.
+_SOVEREIGN_CURVES: dict[str, tuple[str, str, str]] = {
+    "EA": ("Euro area AAA (ECB)", "ECB AAA government spot curve (Svensson)", "ecb_aaa"),
+    "JP": ("Japan", "Ministry of Finance JGB yields", "mof_jgb"),
+    "CA": ("Canada", "Bank of Canada benchmark bond yields (Valet)", "boc_benchmark"),
+}
+# Curves that the overlay (``compare``) can draw next to the primary curve.
+_COMPARE_CODES: tuple[str, ...] = ("US", "EA", "JP", "CA")
+_SOVEREIGN_FETCH: dict[str, Any] = {
+    "EA": lambda: cv.fetch_ecb_aaa_curve(),
+    "JP": lambda: cv.fetch_jgb_curve(),
+    "CA": lambda: cv.fetch_boc_curve(),
+}
+_SOVEREIGN_NEXT_ACTIONS = [
+    "Use country=US for the FRED Treasury curve.",
+    "Use country=EA, JP or CA for another keyless official curve.",
+]
+_SOVEREIGN_METHODOLOGY = (
+    "Sovereign curves come from the official publisher of each country (no key): the ECB AAA "
+    "government spot curve for the euro area, the Ministry of Finance JGB yields for Japan and the "
+    "Bank of Canada benchmark yields for Canada. Each row is the latest published yield for a tenor, "
+    "with its own observation date; a tenor the publisher does not carry is absent, never zero. "
+    "Compare overlays other curves on the same tenor axis; spread and change tracks are measured "
+    "against the today curve."
+)
+
+
+def _requested_compare(raw: Any) -> list[str]:
+    """``compare`` codes (list or comma string) limited to the overlay-able curves."""
+    codes: list[str] = []
+    for code in _requested_tenors(raw) or []:
+        if code in _COMPARE_CODES and code not in codes:
+            codes.append(code)
+    return codes
+
+
+def _select_points(points: list[dict[str, Any]], tenor_filter: list[str] | None) -> list[dict[str, Any]]:
+    if tenor_filter is None:
+        return list(points)
+    wanted = set(tenor_filter)
+    return [p for p in points if p["tenor"] in wanted]
+
+
+def _points_as_of(points: list[dict[str, Any]]) -> str | None:
+    dates = [p["as_of"] for p in points if p.get("as_of")]
+    return max(dates) if dates else None
+
+
+def _curve_entry(curve_id: str, label: str, points: list[dict[str, Any]]) -> dict[str, Any]:
+    """One overlay curve in the same shape the snapshot overlay uses."""
+    return {
+        "id": curve_id,
+        "label": label,
+        "target_date": _points_as_of(points),
+        "available_tenors": sum(1 for p in points if p["yield"] is not None),
+        "points": points,
+    }
+
+
+async def _sovereign_all(code: str) -> tuple[list[dict[str, Any]], str]:
+    """Latest yield per tenor of a keyless non-US curve, by maturity, and the failure reason ("" on success)."""
+    try:
+        curve, error = await _SOVEREIGN_FETCH[code]()
+    except Exception as exc:  # noqa: BLE001 - the failure is reported, never hidden
+        LOG.warning("CRVF %s curve fetch failed: %s", code, exc)
+        return [], type(exc).__name__
+    if curve is None:
+        return [], error or "no observations"
+    points = [
+        {
+            "tenor": p["tenor"],
+            "tenor_years": p["years"],
+            "yield": p["yield_pct"],
+            "as_of": p["as_of"],
+        }
+        for p in cv.latest_points(curve)
+    ]
+    return points, ("" if points else "the source returned no usable yields")
+
+
+async def _us_today_points(fred: Any, client: Any) -> tuple[list[dict[str, Any]], str]:
+    """The US live FRED curve as overlay points (each with its own observation date)."""
+    curve, dates, detail = await _fetch_live_curve(fred, client)
+    if not curve:
+        return [], detail or "FRED returned no usable DGS* yields"
+    points = [
+        {
+            "tenor": tenor,
+            "tenor_years": _TENOR_YEARS[tenor],
+            "yield": float(value),
+            "as_of": dates.get(tenor),
+        }
+        for tenor, value in curve.items()
+        if tenor in _TENOR_YEARS
+    ]
+    points.sort(key=lambda p: float(p["tenor_years"]))
+    return points, ""
+
+
+async def _compare_curves(
+    codes: list[str],
+    primary: str,
+    tenor_filter: list[str] | None,
+    fred: Any,
+    client: Any,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Overlay curves for ``codes`` (never the primary) and a per-curve status.
+
+    A curve that cannot be fetched is reported in its status and left off the
+    chart: it is never drawn as zeros or copied from another curve.
+    """
+    curves: list[dict[str, Any]] = []
+    status: list[dict[str, Any]] = []
+    for code in codes:
+        if code == primary:
+            continue
+        if code == "US":
+            label = "United States latest"
+            all_points, error = await _us_today_points(fred, client)
+        else:
+            label = f"{_SOVEREIGN_CURVES[code][0]} latest"
+            all_points, error = await _sovereign_all(code)
+        if error:
+            status.append({"id": code, "status": "provider_unavailable", "reason": f"{label} unavailable ({error})"})
+            continue
+        points = _select_points(all_points, tenor_filter)
+        if not points:
+            status.append({"id": code, "status": "empty", "reason": "no tenor in the selection"})
+            continue
+        curves.append(_curve_entry(f"{code.lower()}-latest", label, points))
+        status.append({"id": code, "status": "ok", "tenors": len(points), "as_of": _points_as_of(points)})
+    return curves, status
+
+
 @FunctionRegistry.register
 class CRVFFunction(BaseFunction):
     code = "CRVF"
@@ -382,11 +520,82 @@ class CRVFFunction(BaseFunction):
                       "live": False, "data_mode": "unavailable"},
         )
 
+    async def _sovereign_result(
+        self, country: str, tenor_filter: list[str] | None, compare: list[str],
+    ) -> FunctionResult:
+        """Live keyless official curve (EA, JP, CA). Never the US levels under another label."""
+        label, source_label, source_key = _SOVEREIGN_CURVES[country]
+        all_points, error = await _sovereign_all(country)
+        if error:
+            reason = f"The {label} curve is unavailable ({error}). No curve is substituted."
+            return self._unavailable(country, tenor_filter, reason, next_actions=_SOVEREIGN_NEXT_ACTIONS)
+        points = _select_points(all_points, tenor_filter)
+        as_of = _points_as_of(points) or _points_as_of(all_points)
+        rows = [
+            {
+                "country": country,
+                "tenor": p["tenor"],
+                "tenor_years": p["tenor_years"],
+                "yield": p["yield"],
+                "as_of": p["as_of"],
+            }
+            for p in points
+        ]
+        client = getattr(self, "_http_client", None)
+        fred = fred_with_keyless_fallback(self.deps.fred, client=client)
+        compare_curves, compare_status = await _compare_curves(compare, country, tenor_filter, fred, client)
+        data: dict[str, Any] = {
+            "rows": rows,
+            "curve": rows,
+            "summary": {
+                "country": country,
+                "tenors": len(rows),
+                "source_mode": "sovereign_official",
+                "source_label": f"{label}: {source_label}",
+                "as_of": as_of,
+                "tenor_filter": list(tenor_filter) if tenor_filter else None,
+                "latest_10y": next((p["yield"] for p in points if p["tenor"] == "10Y"), None),
+                "snapshot_anchor": None,
+            },
+            "curves": [_curve_entry("today", f"{label} latest", points), *compare_curves],
+            "compare_status": compare_status,
+            "methodology": _SOVEREIGN_METHODOLOGY,
+            "field_dictionary": {
+                "tenor": "Curve maturity label.",
+                "tenor_years": "Numeric maturity used for the curve x-axis.",
+                "yield": "Latest published yield percentage for that tenor.",
+                "as_of": "Observation date of that tenor's yield, from the official publisher.",
+            },
+        }
+        data.update(_empty_selection(tenor_filter, {p["tenor"]: p["yield"] for p in points}))
+        return FunctionResult(
+            code=self.code,
+            instrument=None,
+            data=data,
+            sources=[source_key],
+            warnings=_no_match_warnings(tenor_filter, {p["tenor"]: p["yield"] for p in points}),
+            metadata={"country": country, "mode": "sovereign_official",
+                      "live": True, "data_mode": "live_official"},
+        )
+
     async def execute(self, instrument: Instrument | None = None, **params: Any) -> FunctionResult:
         country = (params.get("country") or "US").upper()
         tenor_filter = _requested_tenors(params.get("tenors"))
-        # Only the US Treasury curve is wired. A non-US request gets an
-        # explicit unavailable state, never the US levels under its label.
+        compare = _requested_compare(params.get("compare"))
+        # Keyless official curves (EA, JP, CA). The computed model is US-only, so
+        # a request for the model (reference / live_curve=false) is unavailable here.
+        if country in _SOVEREIGN_CURVES:
+            if not _live_requested(params):
+                label = _SOVEREIGN_CURVES[country][0]
+                reason = (
+                    f"The labelled computed model exists only for US; the {label} curve is live-only "
+                    "and is not replaced by a model."
+                )
+                return self._unavailable(country, tenor_filter, reason, next_actions=_SOVEREIGN_NEXT_ACTIONS)
+            return await self._sovereign_result(country, tenor_filter, compare)
+        # Only the US Treasury curve is wired for the rest. A request for any
+        # other country gets an explicit unavailable state, never the US levels
+        # under its label.
         if country != "US":
             return self._unavailable(country, tenor_filter, _NON_US_REASON.format(country=country))
 
@@ -433,6 +642,10 @@ class CRVFFunction(BaseFunction):
             history = await _history_by_tenor(fred)
         live_data["curves"] = _snapshot_curves(history, tenor_filter)
         live_data["summary"]["snapshot_anchor"] = latest_date(history.values())
+        # Overlay of other official curves (compare=EA,JP,CA) next to the US snapshots.
+        compare_curves, compare_status = await _compare_curves(compare, country, tenor_filter, fred, client)
+        live_data["curves"] = [*live_data["curves"], *compare_curves]
+        live_data["compare_status"] = compare_status
         return FunctionResult(
             code=self.code,
             instrument=None,
