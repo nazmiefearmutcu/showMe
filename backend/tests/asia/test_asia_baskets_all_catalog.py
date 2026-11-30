@@ -9,7 +9,10 @@ import pytest
 
 from showme.engine.core.base_function import FunctionRegistry
 from showme.engine.functions.screen import asia as asia_mod
-from showme.engine.functions.screen.asia import ASIAFunction, BASKETS
+from showme.engine.functions.screen.asia import INDEX_BASKETS, ASIAFunction, BASKETS
+
+# Index baskets (ICX rosters) are part of ``all`` and ``catalog`` alongside the regional lists.
+ALL_BASKETS = {**{k: (v[0], v[1]) for k, v in BASKETS.items()}, **{k: (v[0], v[1]) for k, v in INDEX_BASKETS.items()}}
 
 
 def _run(**params: Any) -> dict[str, Any]:
@@ -32,10 +35,11 @@ def test_catalog_lists_every_member_without_calling_the_quote_service(monkeypatc
     monkeypatch.setattr(asia_mod, "fetch_quote_snapshot", forbidden)
     data = _run(basket="catalog")
     assert data["status"] == "ok"
-    expected = [(key, symbol) for key, (_label, members) in BASKETS.items() for symbol, _name in members]
+    expected = [(key, symbol) for key, (_label, members) in ALL_BASKETS.items() for symbol, _name in members]
     assert [(row["basket"], row["symbol"]) for row in data["rows"]] == expected
     assert all(row["last"] is None for row in data["rows"])
     assert {row["country"] for row in data["rows"]} == {"IN", "CN", "JP", "KR", "HK", "US"}
+    assert {row["basket"] for row in data["rows"]} == set(ALL_BASKETS)
 
 
 def test_all_quotes_every_basket_and_summarises_each(monkeypatch) -> None:
@@ -48,13 +52,13 @@ def test_all_quotes_every_basket_and_summarises_each(monkeypatch) -> None:
 
     monkeypatch.setattr(asia_mod, "fetch_quote_snapshot", fake_quote)
     data = _run(basket="all")
-    total = sum(len(members) for _label, members in BASKETS.values())
+    total = sum(len(members) for _label, members in ALL_BASKETS.values())
     summary = data["summary"]
     assert data["status"] == "ok"
     assert len(data["rows"]) == total
     assert summary["listed"] == total
     assert summary["priced"] == total - 2
-    assert {b["basket"] for b in summary["baskets"]} == set(BASKETS)
+    assert {b["basket"] for b in summary["baskets"]} == set(ALL_BASKETS)
     india = next(b for b in summary["baskets"] if b["basket"] == "india")
     assert india["listed"] == len(BASKETS["india"][1])
     assert india["priced"] == india["listed"] - 1

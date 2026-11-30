@@ -46,8 +46,17 @@ TTL_FLOW_S = 3600
 TTL_BOARD_S = 300
 TTL_COMPANY_S = 6 * 3600
 TTL_HOT_S = 300
+# A board's member total changes slowly, so it is kept for a day in the local cache: each board is
+# asked once per day. A page load answers about BOARD_SIZE_BUDGET_S / MIN_GAP_S boards, so a sweep
+# fills in over several page loads (one per ~12 boards), then stays complete for the day.
+TTL_BOARD_SIZE_S = 24 * 3600
+# A board whose total could not be read is not asked again for this long, so a provider that is
+# down does not spend every page load's budget on the same failing boards.
+TTL_BOARD_SIZE_MISS_S = 600
 # Seconds one page load may spend on board member counts (push2 is paced at MIN_GAP_S per call).
 BOARD_SIZE_BUDGET_S = 12.0
+# Process-wide: board code -> monotonic time before which its failed count is not requested again.
+_size_miss_until: dict[str, float] = {}
 
 # Eastmoney market filters (fs). CN covers Shanghai, Shenzhen main, ChiNext, STAR and Beijing.
 CN_SPOT_FS = "m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23,m:0+t:81+s:2048"
@@ -617,6 +626,9 @@ class EastmoneyAsiaAdapter:
         if not _BOARD_CODE_RE.match(code):
             return None
         key = {"board": code}
+        now = time.monotonic()
+        if _size_miss_until.get(code, 0.0) > now:
+            return None
 
         async def fetch() -> list[dict[str, Any]]:
             payload = await self._call(
@@ -634,8 +646,9 @@ class EastmoneyAsiaAdapter:
             return [{"board": code, "count": int(total)}]
 
         try:
-            rows = await self._cached("board-size", key, TTL_BOARD_S, fetch)
+            rows = await self._cached("board-size", key, TTL_BOARD_SIZE_S, fetch)
         except common.ProviderError:
+            _size_miss_until[code] = now + TTL_BOARD_SIZE_MISS_S
             return None
         return int(rows[0]["count"]) if rows else None
 

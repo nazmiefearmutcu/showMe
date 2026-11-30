@@ -3,6 +3,7 @@ import {
   availableWeights,
   basketsToMapPayload,
   layoutMap,
+  medianChange,
   normalizeMapRows,
 } from "./market-map-model";
 
@@ -109,5 +110,23 @@ describe("basketsToMapPayload", () => {
       reason: "No basket names are listed.",
     });
     expect(basketsToMapPayload({ rows: [{ symbol: "" }, null] }).rows).toEqual([]);
+  });
+});
+
+describe("medianChange", () => {
+  const row = (change_pct: number | null) =>
+    ({ id: String(change_pct), symbol: "X", name: "X", country: "", sector: "S", last: null, change_pct,
+      change_pct_period: "1D", quote_type: "equity", market_cap: null, market_cap_currency: null,
+      currency: null, volume: null, dollar_volume: null, as_of: null, source: "test" }) as Parameters<typeof layoutMap>[0][number];
+
+  it("returns the middle change for an odd count and the mean of the two middle changes for an even count", () => {
+    expect(medianChange([row(1), row(-2), row(5)])).toBe(1);
+    expect(medianChange([row(1), row(-2), row(5), row(3)])).toBe(2);
+  });
+
+  it("ignores missing changes and returns null when no change is reported (never zero)", () => {
+    expect(medianChange([row(null), row(2)])).toBe(2);
+    expect(medianChange([row(null)])).toBeNull();
+    expect(medianChange([])).toBeNull();
   });
 });

@@ -101,8 +101,8 @@ def asia() -> FunctionManifest:
                 label="Basket",
                 control=ControlKind.SELECT,
                 required=False,
-                description="Regional basket for the baskets view; all quotes every basket, catalog lists members without quotes.",
-                options=["india", "china_adr", "japan", "korea", "hong_kong", "us_megacaps", "all", "catalog"],
+                description="Regional or index basket for the baskets view (djia = Dow 30 roster, ndx = Nasdaq-100 curated subset); all quotes every basket, catalog lists members without quotes.",
+                options=["india", "china_adr", "japan", "korea", "hong_kong", "us_megacaps", "djia", "ndx", "all", "catalog"],
             ),
             InputSpec(
                 name="endpoint",

@@ -2,7 +2,7 @@
  * ASIA pane — honest states, controls that stay reachable, no manual refresh.
  * useFunction and the chart kit are mocked so the suite never touches the sidecar or canvas.
  */
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mockReturn: { current: unknown } = { current: null };
@@ -16,6 +16,7 @@ vi.mock("@/lib/useFunction", () => ({
 }));
 
 const barProps: { current: Array<Record<string, unknown>> } = { current: [] };
+const treemapProps: { current: Array<Record<string, unknown>> } = { current: [] };
 
 vi.mock("@/viz", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/viz")>();
@@ -26,7 +27,10 @@ vi.mock("@/viz", async (importOriginal) => {
       return null;
     },
     TimeSeriesChart: () => null,
-    Treemap: () => null,
+    Treemap: (props: Record<string, unknown>) => {
+      treemapProps.current.push(props);
+      return null;
+    },
   };
 });
 
@@ -373,5 +377,85 @@ describe("ASIA pane", () => {
     );
     render(<ASIAPane code="ASIA" />);
     expect(screen.getByText(/1 of 2 names could not be resolved/)).toBeTruthy();
+  });
+
+  it("sizes board tiles by the member count, asks for totals, and drills a tile into its stocks", () => {
+    setState(
+      "ok",
+      okPayload({
+        view: "boards",
+        board_kind: "industry",
+        rows: [
+          { board_code: "BK0475", name: "Banks", change_pct: 1.25, up_count: 30, down_count: 10, constituents: 42 },
+          { board_code: "BK0477", name: "Liquor", change_pct: -0.8, up_count: 4, down_count: 16, constituents: null },
+        ],
+        summary: { sized: 1, unsized: 1 },
+      }),
+    );
+    window.localStorage.setItem("asia.view", "boards");
+    treemapProps.current = [];
+    render(<ASIAPane code="ASIA" />);
+    expect(mockArgs.current?.params).toMatchObject({ view: "boards", with_totals: true });
+    const tiles = treemapProps.current.at(-1)?.nodes as Array<{ id: string; value: number }>;
+    expect(tiles.map((t) => [t.id, t.value])).toEqual([["BK0475", 42]]);
+    expect(screen.getByRole("table", { name: "Board ranking" })).toBeTruthy();
+    act(() => {
+      (treemapProps.current.at(-1)?.onSelect as (id: string) => void)("BK0475");
+    });
+    expect(mockArgs.current?.params).toMatchObject({ view: "boards", board: "BK0475" });
+  });
+
+  it("says that no tile is drawn when no board has a member count yet", () => {
+    setState(
+      "ok",
+      okPayload({
+        view: "boards",
+        rows: [{ board_code: "BK0477", name: "Liquor", change_pct: -0.8, up_count: 4, down_count: 16, constituents: null }],
+        summary: { sized: 0, unsized: 1 },
+      }),
+    );
+    window.localStorage.setItem("asia.view", "boards");
+    render(<ASIAPane code="ASIA" />);
+    expect(screen.getByText(/No board has a member count yet/)).toBeTruthy();
+  });
+});
+
+describe("ASIA index baskets (market03)", () => {
+  it("offers the Dow 30 and Nasdaq-100 baskets beside the regional ones", () => {
+    setState("ok", okPayload({ view: "baskets", basket: "djia", rows: [], summary: {} }));
+    window.localStorage.setItem("asia.view", "baskets");
+    render(<ASIAPane code="ASIA" />);
+    expect(screen.getByText("Dow 30 (ICX roster)")).toBeTruthy();
+    expect(screen.getByText("Nasdaq-100 (subset)")).toBeTruthy();
+  });
+
+  it("states that a partial index basket is a curated subset", () => {
+    setState(
+      "ok",
+      okPayload({
+        view: "baskets",
+        basket: "ndx",
+        rows: [{ symbol: "AAPL", name: "Apple", last: 190, change_pct: 1 }],
+        summary: { partial: true, listed: 29, official_count: 100 },
+      }),
+    );
+    window.localStorage.setItem("asia.view", "baskets");
+    render(<ASIAPane code="ASIA" />);
+    expect(screen.getByRole("note").textContent).toContain("Curated subset: 29 of 100");
+  });
+
+  it("states no subset note for a full basket", () => {
+    setState(
+      "ok",
+      okPayload({
+        view: "baskets",
+        basket: "djia",
+        rows: [{ symbol: "AAPL", name: "Apple", last: 190, change_pct: 1 }],
+        summary: { partial: false, listed: 30, official_count: 30 },
+      }),
+    );
+    window.localStorage.setItem("asia.view", "baskets");
+    render(<ASIAPane code="ASIA" />);
+    expect(screen.queryByRole("note")).toBeNull();
   });
 });

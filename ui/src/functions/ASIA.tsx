@@ -33,7 +33,9 @@ import {
   asOfLabel,
   BASKET_OPTIONS,
   BOARD_KIND_OPTIONS,
+  basketPartialNote,
   basketStats,
+  boardsWithoutCount,
   boardTiles,
   cellText,
   DASH,
@@ -425,6 +427,7 @@ function BoardsView({
             textCol("name", "Board"),
             numCol("change_pct", "Chg %", fmtChangePct, true),
             numCol("turnover_rate", "Turnover %", (v) => fmtFixed(v, 2)),
+            numCol("constituents", "Stocks", (v) => fmtCompact(v, 0)),
             numCol("up_count", "Up", (v) => fmtCompact(v, 0)),
             numCol("down_count", "Down", (v) => fmtCompact(v, 0)),
             textCol("leader_name", "Leader"),
@@ -432,6 +435,7 @@ function BoardsView({
           ],
     [inDrill],
   );
+  const unsized = inDrill ? 0 : boardsWithoutCount(rows);
   return (
     <div className="u-grid-gap-14">
       <Toolbar>
@@ -460,7 +464,13 @@ function BoardsView({
           asOf={payload.as_of ?? null}
           exportName="asia-boards"
           emptyText="No board tiles."
+          onSelect={(code) => onDrill(code)}
+          note={`Tile area = stocks in the board (provider member count). Colour = board change. Select a board to list its stocks.${unsized > 0 ? ` ${unsized} ${unsized === 1 ? "board" : "boards"} without a member count yet ${unsized === 1 ? "is" : "are"} not drawn; ${unsized === 1 ? "it stays" : "they stay"} in the ranking below.` : ""}`}
         />
+      ) : !inDrill && rows.length > 0 ? (
+        <p role="status" style={{ color: "var(--text-mute)", fontSize: 12 }}>
+          No board has a member count yet, so no tiles are drawn. The ranking below is complete; tiles fill in as the provider answers.
+        </p>
       ) : null}
       <DataGrid
         columns={columns}
@@ -628,6 +638,7 @@ function BasketsView({
   const rows = useMemo(() => payload.rows ?? [], [payload.rows]);
   const stats = useMemo(() => basketStats(rows), [rows]);
   const label = BASKET_OPTIONS.find((b) => b.id === basket)?.label ?? basket;
+  const partialNote = basketPartialNote(payload.summary);
   return (
     <div className="u-grid-gap-14">
       <Toolbar>
@@ -658,6 +669,11 @@ function BasketsView({
           median {fmtChangePct(stats.medianChangePct)}
         </Pill>
       </div>
+      {partialNote ? (
+        <p role="note" style={{ color: "var(--text-mute)", fontSize: 12, margin: 0 }}>
+          {partialNote}
+        </p>
+      ) : null}
       <BarChart
         categories={rows.map((r) => textOrNull(r.symbol) ?? DASH)}
         series={[
@@ -992,7 +1008,7 @@ function paramsFor(
     case "boards":
       return c.drill
         ? { view, board_kind: c.boardKind, board: c.drill }
-        : { view, board_kind: c.boardKind };
+        : { view, board_kind: c.boardKind, with_totals: true };
     case "company":
       return { view, symbol: c.symbol };
     case "hot":

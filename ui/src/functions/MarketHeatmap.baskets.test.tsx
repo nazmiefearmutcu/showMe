@@ -152,4 +152,34 @@ describe("MAP baskets view", () => {
     fireEvent.click(screen.getByRole("button", { name: "Baskets" }));
     expect(screen.getByText("No market map data")).toBeTruthy();
   });
+
+  it("shows the median change of the priced names as a basket KPI, and a dash when none is priced", () => {
+    byCode.current = {
+      ASIA: {
+        state: "ok",
+        data: { data: { status: "ok", rows: ASIA_ROWS, summary: { listed: 3, priced: 2 }, warnings: [] }, warnings: [], metadata: {} },
+      },
+    };
+    render(<MarketHeatmapPane code="MAP" />);
+    fireEvent.click(screen.getByRole("button", { name: "Baskets" }));
+    // Priced changes are +1.25 and -0.5: the median is their mean, +0.375, shown to two places.
+    expect(screen.getByTestId("basket-median").textContent).toContain("+0.38%");
+    expect(screen.getByTestId("basket-median").textContent).toContain("2 of 3 names priced");
+  });
+
+  it("groups tiles by basket and filters the map to one basket from the Basket filter", () => {
+    byCode.current = {
+      ASIA: {
+        state: "ok",
+        data: { data: { status: "ok", rows: ASIA_ROWS, summary: { listed: 3, priced: 2 }, warnings: [] }, warnings: [], metadata: {} },
+      },
+    };
+    render(<MarketHeatmapPane code="MAP" />);
+    fireEvent.click(screen.getByRole("button", { name: "Baskets" }));
+    expect(screen.getByRole("button", { name: /\(RELIANCE\.NS\)/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /\(7203\.T\)/ })).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Basket filter"), { target: { value: "Japan TSE large caps" } });
+    expect(screen.queryByRole("button", { name: /\(RELIANCE\.NS\)/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /\(7203\.T\)/ })).toBeTruthy();
+  });
 });

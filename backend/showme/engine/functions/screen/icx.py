@@ -417,6 +417,20 @@ def _index_members(code: str) -> list[tuple[str, str]]:
     return members
 
 
+def index_roster(code: str) -> tuple[list[tuple[str, str]], int | None]:
+    """The bundled curated member table of an index, and that index's official member count.
+
+    Public accessor for other handlers (ASIA index baskets). The table is the same one ICX
+    shows, so a basket and ICX never disagree on who sits in an index. SPX is excluded (it
+    resolves a 503-name file, not a table). An unknown code returns ([], None): a gap, not a
+    guess. A table shorter than the official count is a curated subset.
+    """
+    canonical = _canonical_index(code)
+    if canonical is None or canonical == "SPX" or canonical not in _INDEX_CONSTITUENTS:
+        return [], None
+    return list(_INDEX_CONSTITUENTS[canonical]), _INDEX_OFFICIAL_COUNT.get(canonical)
+
+
 def _template_constituents(index: str) -> "Any":
     """Return a real curated constituents table for an INDEX code.
 
