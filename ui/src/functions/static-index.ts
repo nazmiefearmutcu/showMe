@@ -326,6 +326,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "description": ""
   },
   {
+    "code": "ECBS",
+    "name": "ECB Data Portal",
+    "category": "macro",
+    "description": "ECB Data Portal (SDMX) series browser: policy rates, euro-area HICP, GDP and unemployment presets, or any FLOW/KEY series, with the SDMX key shown and the policy-rate change history."
+  },
+  {
     "code": "ECFC",
     "name": "Economic Forecasts",
     "category": "macro",
@@ -378,6 +384,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "name": "ESG Scores",
     "category": "equity",
     "description": ""
+  },
+  {
+    "code": "EUST",
+    "name": "Eurostat Indicators",
+    "category": "macro",
+    "description": "Eurostat GDP growth, unemployment, HICP inflation and population by country, with frequency choice, up to five countries side by side and the dataset filter string."
   },
   {
     "code": "EVALRPT",
@@ -974,6 +986,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "description": ""
   },
   {
+    "code": "STCA",
+    "name": "Statistics Canada",
+    "category": "macro",
+    "description": "Canadian GDP, CPI, labour force and housing starts from Statistics Canada (keyless WDS), with table and vector ids and a dimension finder."
+  },
+  {
     "code": "STRS",
     "name": "Portfolio Stress Test",
     "category": "portfolio",
@@ -1122,6 +1140,12 @@ export const STATIC_FUNCTION_INDEX: FunctionEntry[] = [
     "name": "World Bonds",
     "category": "bond",
     "description": ""
+  },
+  {
+    "code": "WBDA",
+    "name": "World Bank Explorer",
+    "category": "macro",
+    "description": "Searchable World Bank country and indicator explorer with year presets, chart, table and multi-country comparison."
   },
   {
     "code": "WCRS",

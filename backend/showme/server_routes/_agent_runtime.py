@@ -1151,6 +1151,34 @@ def _function_usage(
             "inputs": ["returns: monthly returns in percent, separated by commas, spaces or new lines (1.5 = +1.5%), or a JSON list; at least 2, at most 600", "management_fee_pct: annual management fee in percent on opening NAV, accrued monthly (0 to 20, default 2)", "performance_fee_pct: performance fee in percent (0 to 100, default 20)", "high_water_mark: true charges the performance fee only above the previous peak (default true); false charges it on any gain over opening NAV", "risk_free_rate_pct: annual risk-free rate in percent for the Sharpe ratio (-10 to 50, default 0)"],
             "steps": ["Parse returns into decimals and validate fee and rate bounds; a bad token is named in an input_error response.", "Compute gross statistics, then apply the fee schedule monthly and compute net statistics with the shared return_stats module.", "Return status ok with table rows (cagr, volatility, sharpe, max_drawdown, ending_nav) carrying gross, net and drag, plus total management and performance fees, net_returns, short_history flag, as_of and methodology."],
         }
+    if upper == "ECBS":
+        return {
+            "purpose": "ECB Data Portal (SDMX, keyless) series with labelled presets or a typed FLOW/KEY, the SDMX key, value cards, and policy-rate level changes in basis points.",
+            "scope": "macro",
+            "inputs": ["preset (ecb-dfr | ecb-mro | ecb-hicp | ecb-gdp-growth | ecb-unemployment)", "series_id (FLOW/KEY, e.g. FM/B.U2.EUR.4F.KR.DFR.LEV; the key must select one series)", "date_range (1Y, 5Y, 10Y, 20Y, MAX)"],
+            "steps": ["Resolve preset to its series id, or use series_id as given; reject unknown presets and malformed keys before any call.", "Fetch the SDMX series; a key matching several series returns candidate keys and no series.", "Return series, cards, rate_changes (policy-rate presets and FM policy-rate series), sdmx_key, and wirp_pairing.available=false with the reason."],
+        }
+    if upper == "EUST":
+        return {
+            "purpose": "Eurostat indicators by country (keyless JSON-stat dissemination API): one indicator, one frequency, up to five geo codes, each country with its own dataset code and filter string.",
+            "scope": "macro",
+            "inputs": ["indicator (gdp_growth | unemployment | hicp | population)", "freq (A | Q | M; defaults to the indicator default when not published)", "geos (comma-separated Eurostat geo codes, max 5, default EU27_2020,DE)", "date_range (5Y, 10Y, 20Y, MAX etc.)"],
+            "steps": ["Pick the dataset and fixed filters for indicator and freq; append geo per country (HICP maps EA21 to EA20).", "Fetch each country concurrently; a failing or empty country keeps its named state and does not hide the others.", "Return series[] with observations (gaps null), dataset, filter_string, seasonal_adjustment, as_of, and the overall source."],
+        }
+    if upper == "STCA":
+        return {
+            "purpose": "Show Statistics Canada macro series (GDP, CPI, labour force, housing starts) by province, with the table and vector ids behind every value, and find vectors or table members.",
+            "scope": "global",
+            "inputs": ["mode", "preset", "province", "vector", "table", "filters", "date_range", "query"],
+            "steps": ["Choose a view: series for a preset or vector, find to search a table's members for vectors, cube to list a table's dimensions, presets for the starting points.", "Pick a preset and province, or enter a vector id such as v41690973, or a table number such as 14-10-0287 with member filters like 'Sex = Females; Age group = 25 to 54 years'.", "Use find with a table number and member words such as '36-10-0104 Ontario' to get the vector ids for those members.", "Read the latest value, change and year-over-year card. Gaps are shown as null, never zero, and the as-of date and table/vector ids are listed."],
+        }
+    if upper == "WBDA":
+        return {
+            "purpose": "Explore World Bank indicators and countries, showing a chart, table and latest value and rank for up to six countries, with the indicator id and source for every series.",
+            "scope": "global",
+            "inputs": ["mode", "indicator", "countries", "years", "start_year", "end_year", "query"],
+            "steps": ["Search indicators or countries by words in the query, or enter an indicator id such as NY.GDP.MKTP.CD.", "Enter up to six ISO country codes in countries and pick a year preset (5, 10, 20, 50) or a custom start_year and end_year.", "Read the series chart, the table and the latest value and rank card. Missing years are gaps, never zero, and the indicator id and source are shown."],
+        }
     if upper == "GEO":
         return {
             "purpose": "Geopolitical events on a world map: GDELT headlines by country, GDELT places with coordinates and optional ACLED conflict events, with country hotspots.",

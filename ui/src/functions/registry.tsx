@@ -357,6 +357,18 @@ const TEYCPane = lazy(() => import("./TEYC").then((m) => ({ default: m.TEYCPane 
 // Fincept parity
 const EVALRPTPane = lazy(() => import("./EVALRPT").then((m) => ({ default: m.EVALRPTPane })));
 
+// Fincept parity
+const ECBS = lazy(() => import("./ECBS").then((m) => ({ default: m.ECBS })));
+
+// Fincept parity
+const EUST = lazy(() => import("./EUST").then((m) => ({ default: m.EUST })));
+
+// Fincept parity
+const STCAPane = lazy(() => import("./STCA").then((m) => ({ default: m.STCAPane })));
+
+// Fincept parity
+const WBDAPane = lazy(() => import("./WBDA").then((m) => ({ default: m.WBDAPane })));
+
 const PANES: Record<string, PaneComponent> = {
   AGENT: AGENTPane,
   ANR: ANRPane,
@@ -578,6 +590,10 @@ const PANES: Record<string, PaneComponent> = {
   OECD: OECD,
   TEYC: TEYCPane,
   EVALRPT: EVALRPTPane,
+  ECBS: ECBS,
+  EUST: EUST,
+  STCA: STCAPane,
+  WBDA: WBDAPane,
 };
 
 const NATIVE_FUNCTION_ENTRIES: FunctionEntry[] = [

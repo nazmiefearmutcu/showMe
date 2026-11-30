@@ -170,7 +170,7 @@ describe("ECST recession shading", () => {
     setMockFn({ state: "ok", ...payload() });
     render(<ECSTPane code="ECST" />);
     expect(
-      screen.getByText(/recessions: FRED USREC through 2026-04-01/),
+      screen.getByText(/US recessions \(NBER dates, FRED USREC\) through 2026-04-01/),
     ).toBeInTheDocument();
   });
 

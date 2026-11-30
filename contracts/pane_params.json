@@ -533,6 +533,18 @@
         "ui/src/functions/DVD.tsx"
       ]
     },
+    "ECBS": {
+      "keys": [
+        "date_range",
+        "preset",
+        "series_id"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/ECBS.tsx"
+      ]
+    },
     "ECFC": {
       "keys": [
         "country",
@@ -2259,12 +2271,8 @@
       "why": "params expression not resolvable (ConditionalExpression)"
     },
     {
-      "where": "ui/src/functions/ECBS.tsx:116",
-      "why": "code not resolvable to a registry entry"
-    },
-    {
       "where": "ui/src/functions/EUST.tsx:114",
-      "why": "code not resolvable to a registry entry"
+      "why": "params expression not resolvable (Identifier)"
     },
     {
       "where": "ui/src/functions/EVALRPT.tsx:326",
@@ -2348,19 +2356,19 @@
     },
     {
       "where": "ui/src/functions/STCA.tsx:201",
-      "why": "code not resolvable to a registry entry"
+      "why": "params expression not resolvable (Identifier)"
     },
     {
       "where": "ui/src/functions/STCA.tsx:208",
-      "why": "code not resolvable to a registry entry"
+      "why": "params expression not resolvable (BinaryExpression)"
     },
     {
       "where": "ui/src/functions/STCA.tsx:215",
-      "why": "code not resolvable to a registry entry"
+      "why": "params expression not resolvable (BinaryExpression)"
     },
     {
       "where": "ui/src/functions/STCA.tsx:229",
-      "why": "code not resolvable to a registry entry"
+      "why": "params expression not resolvable (BinaryExpression)"
     },
     {
       "where": "ui/src/functions/SURF.tsx:184",
@@ -2372,15 +2380,15 @@
     },
     {
       "where": "ui/src/functions/WBDA.tsx:222",
-      "why": "code not resolvable to a registry entry"
+      "why": "params expression not resolvable (Identifier)"
     },
     {
       "where": "ui/src/functions/WBDA.tsx:232",
-      "why": "code not resolvable to a registry entry"
+      "why": "params expression not resolvable (Identifier)"
     },
     {
       "where": "ui/src/functions/WBDA.tsx:242",
-      "why": "code not resolvable to a registry entry"
+      "why": "params expression not resolvable (Identifier)"
     },
     {
       "where": "ui/src/lib/market-data.ts:1202",
