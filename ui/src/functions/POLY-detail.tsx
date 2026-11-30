@@ -1127,8 +1127,35 @@ function HoldersBody({
     },
   ];
   const rows = holders.map((h) => ({ ...h, share: total > 0 ? h.amount / total : 0 }));
+  // Both sides at once: each outcome's listed size and its share of the listed total.
+  const sides = outcomes.map((label, idx) => {
+    const sideRows = payload.holders?.[String(idx)] ?? [];
+    return {
+      key: String(idx),
+      label,
+      size: sideRows.reduce((acc, h) => acc + h.amount, 0),
+      listed: sideRows.length,
+    };
+  });
+  const sidesTotal = sides.reduce((acc, s) => acc + s.size, 0);
   return (
     <div>
+      {sides.length > 1 ? (
+        <div style={statGridStyle} data-testid="holders-side-split">
+          {sides.map((s) => (
+            <StatCard
+              key={s.key}
+              label={`${s.label} size`}
+              value={formatCompact(s.size, 2)}
+              caption={
+                sidesTotal > 0
+                  ? `${((s.size / sidesTotal) * 100).toFixed(1)}% of listed size · ${s.listed} holders`
+                  : "no listed size"
+              }
+            />
+          ))}
+        </div>
+      ) : null}
       {outcomes.length > 1 ? (
         <Segmented
           ariaLabel="Holder outcome"
