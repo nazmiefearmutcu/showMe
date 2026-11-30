@@ -24,6 +24,8 @@ import {
   StatusSection,
 } from "@/design-system";
 import { downloadCsv, fileSlug, TimeSeriesChart } from "@/viz";
+import { buildTsvRow, copyTextToClipboard } from "@/design-system/clipboard";
+import { withCellSource } from "./macro-panel-kit";
 import { useFunction } from "@/lib/useFunction";
 import { openFunctionTarget } from "@/lib/palette-actions";
 import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
@@ -392,7 +394,13 @@ export function ECSTPane({ code }: FunctionPaneProps) {
     source: `${sourceMode} · ${sourceIds.join(", ")}`,
     asOf: stats.latest?.date ?? null,
   };
+  const provenanceSource = provenance.source;
 
+  const copyTable = () => {
+    const { header, rows: tableRows } = exportTable(chartSeries);
+    const tsv = [header.join("\t"), ...tableRows.map((r) => buildTsvRow(r))].join("\n");
+    copyTextToClipboard(tsv);
+  };
   const exportCsv = () => {
     const { header, rows: tableRows } = exportTable(chartSeries);
     downloadCsv(fileSlug("ecst", seriesId, "table"), header, tableRows, {
@@ -413,7 +421,7 @@ export function ECSTPane({ code }: FunctionPaneProps) {
     sourceMode === "provider_unavailable";
 
   const COLS: DataGridColumn<EcstRow>[] = useMemo(
-    () => [
+    () => withCellSource<EcstRow>([
       {
         key: "date",
         header: "Date",
@@ -457,8 +465,8 @@ export function ECSTPane({ code }: FunctionPaneProps) {
           </Pill>
         ),
       },
-    ],
-    [unit],
+    ], (row) => ({ source: provenanceSource, asOf: row.date }), ["date"]),
+    [unit, provenanceSource],
   );
 
   return (
@@ -663,6 +671,14 @@ export function ECSTPane({ code }: FunctionPaneProps) {
                     disabled={sortedRows.length === 0}
                   >
                     Export CSV
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={copyTable}
+                    disabled={sortedRows.length === 0}
+                  >
+                    Copy table
                   </button>
                 </span>
               </div>

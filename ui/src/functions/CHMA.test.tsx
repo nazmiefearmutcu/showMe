@@ -235,3 +235,23 @@ describe("CHMA pane", () => {
     expect(screen.queryByRole("button", { name: /refresh/i })).toBeNull();
   });
 });
+
+describe("CHMA table export and cell sources", () => {
+  it("puts the source and as-of date in a title on every value cell", () => {
+    const { container } = render(<CHMAPane code="CHMA" />);
+    const titled = container.querySelectorAll(`[title^="National Bureau of Statistics"]`);
+    expect(titled.length).toBeGreaterThan(0);
+    expect(titled[0].getAttribute("title")).toContain("2026-");
+  });
+
+  it("offers CSV export and copy of the whole series table", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    render(<CHMAPane code="CHMA" />);
+    expect(screen.getByRole("button", { name: "Export CSV" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Copy table" }));
+    await Promise.resolve();
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(String(writeText.mock.calls[0][0])).toContain("2026-10");
+  });
+});

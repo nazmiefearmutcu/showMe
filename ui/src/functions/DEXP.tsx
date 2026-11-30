@@ -29,7 +29,7 @@ import {
 } from "@/design-system";
 import { useFunction } from "@/lib/useFunction";
 import { formatMissing } from "@/lib/format";
-import { TimeSeriesChart, Segmented, fileSlug, type TsSeries } from "@/viz";
+import { TimeSeriesChart, Segmented, downloadCsv, fileSlug, type TsSeries } from "@/viz";
 import { SegmentedControl } from "./function-controls";
 import { usePersistentOption, usePersistentString } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
@@ -66,6 +66,15 @@ import {
   withEurostatSelection,
 } from "./DEXP-math";
 import { chooseNormalize } from "./series-overlays";
+import {
+  recessionNote,
+  SELECTION_CSV_HEADER,
+  selectionCsvRows,
+  type DexpRecessions,
+  type SelectionSeries,
+} from "./DEXP-math";
+import { recessionBands } from "./ECST-model";
+import { buildTsvRow, copyTextToClipboard } from "@/design-system/clipboard";
 import "./DEXP.css";
 import {
   clearExplorerHandoff,
@@ -179,6 +188,7 @@ interface FetchPayload {
     observations: DexpObservation[];
   } | null;
   cards?: DexpCard[];
+  recessions?: DexpRecessions | null;
   dropped_rows?: number;
   next_actions?: string[];
 }
@@ -346,6 +356,12 @@ const DEXP_TABLE_HINT: Record<string, string> = {
   wto: "INDICATOR/REPORTER, for example HS_M_0010/840 (needs WTO_API_KEY)",
 };
 
+const RECESSION_OPTIONS = [
+  { value: "on", label: "On", title: "Shade US recession periods (FRED USREC)" },
+  { value: "off", label: "Off", title: "Hide recession shading" },
+];
+const RECESSION_IDS = RECESSION_OPTIONS.map((o) => o.value);
+
 export function DEXP({ code }: FunctionPaneProps) {
   const [range, setRange] = usePersistentOption<DexpRange>(
     "showme.dexp-range",
@@ -371,6 +387,11 @@ export function DEXP({ code }: FunctionPaneProps) {
   const [statRegion, setStatRegion] = usePersistentString("showme.dexp-statcan-region", "Canada");
   const presetSelection = { eurostatGeo: euGeo, eurostatFreq: euFreq, statcanRegion: statRegion };
 
+  const [recessionChoice, setRecessionChoice] = usePersistentOption<string>(
+    "showme.dexp-recessions",
+    RECESSION_IDS,
+    "on",
+  );
   const [slots, setSlots] = useState<DexpSeriesRef[]>(() =>
     applyExplorerHandoff(parseSelection(readStorage(SELECTION_KEY))),
   );
@@ -518,6 +539,57 @@ export function DEXP({ code }: FunctionPaneProps) {
   const allCache =
     okRefs.length > 0 &&
     okRefs.every((s) => loadOf(s.key).payload?.source_mode === "cache");
+
+  const recessionsOn = recessionChoice === "on";
+  const focusRecessions = focusPayload?.recessions ?? null;
+  const shadingBands =
+    recessionsOn && focusRecessions?.status === "ok" ? recessionBands(focusRecessions.periods) : [];
+  const selectionItems: SelectionSeries[] = okRefs.map((s) => {
+    const load = loadOf(s.key);
+    return {
+      label: s.label,
+      provider: s.provider,
+      seriesId: s.seriesId,
+      unit: load.payload?.series?.unit ?? s.unit ?? null,
+      source: load.payload?.source ?? load.payload?.series?.source ?? null,
+      asOf: load.payload?.as_of ?? null,
+      observations: load.payload?.series?.observations ?? [],
+    };
+  });
+  const selectionProvenance = {
+    source: sourceNames.join(" · ") || null,
+    asOf,
+    note: `window ${range}; one row per observation; a blank value is a gap, never zero`,
+  };
+  const exportSelection = () => {
+    downloadCsv(
+      fileSlug("dexp", "selection", range),
+      [...SELECTION_CSV_HEADER],
+      selectionCsvRows(selectionItems),
+      selectionProvenance,
+    );
+  };
+  const copySelection = () => {
+    const lines = [SELECTION_CSV_HEADER.join("\t"), ...selectionCsvRows(selectionItems).map((r) => buildTsvRow(r))];
+    copyTextToClipboard(lines.join("\n"));
+  };
+  const chartControls = (
+    <span style={{ display: "inline-flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+      <SegmentedControl
+        label="RECESSIONS"
+        value={recessionChoice}
+        options={RECESSION_OPTIONS}
+        onChange={(next) => setRecessionChoice(next)}
+        title="Recession shading"
+      />
+      <button type="button" className="btn" disabled={selectionItems.length === 0} onClick={exportSelection}>
+        Export selection CSV
+      </button>
+      <button type="button" className="btn" disabled={selectionItems.length === 0} onClick={copySelection}>
+        Copy selection
+      </button>
+    </span>
+  );
 
   const addRef = (ref: DexpSeriesRef | null) => {
     if (!ref) {
@@ -1408,9 +1480,11 @@ export function DEXP({ code }: FunctionPaneProps) {
                 source={sourceNames.join(" · ") || null}
                 asOf={asOf}
                 exportName={fileSlug("dexp", focusRef?.seriesId ?? "series", range)}
+                bands={shadingBands}
+                controls={chartControls}
                 testId="dexp-chart"
                 emptyText="No plottable values in this window"
-                note="Gaps are shown as breaks, never as zero. Source and as-of are in the footer."
+                note={`Gaps are shown as breaks, never as zero. Source and as-of are in the footer. ${recessionNote(focusRecessions, recessionsOn)}`}
               />
             </div>
 

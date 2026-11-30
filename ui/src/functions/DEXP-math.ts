@@ -1,3 +1,4 @@
+import { lastRecession } from "./ECST-model";
 /**
  * DEXP pure helpers: selection rules, series shaping, axis assignment,
  * change columns and saved-set parsing. No DOM, no network.
@@ -481,4 +482,74 @@ export function resolvePresetTarget(preset: PresetInput, selection: PresetSelect
   const country = preset.options?.country?.trim() || null;
   const filters = preset.options?.filters?.trim() || null;
   return { seriesId: preset.series_id, label: preset.label, country, filters };
+}
+
+/** Recession dates the DEXP fetch returns beside a series (FRED USREC, keyless). */
+export interface DexpRecessions {
+  status: string;
+  source?: string | null;
+  reason?: string | null;
+  as_of?: string | null;
+  periods?: { start: string; end: string }[];
+}
+
+/** One selected series with the observations the chart and CSV both read. */
+export interface SelectionSeries {
+  label: string;
+  provider: string;
+  seriesId: string;
+  unit: string | null;
+  source: string | null;
+  asOf: string | null;
+  observations: readonly DexpObservation[];
+}
+
+export const SELECTION_CSV_HEADER: readonly string[] = [
+  "series",
+  "provider",
+  "series_id",
+  "unit",
+  "date",
+  "value",
+  "source",
+  "as_of",
+];
+
+/**
+ * Long-format rows for every selected series: one row per observation, gaps kept as
+ * empty values (null), never zero. Series order is the selection order.
+ */
+export function selectionCsvRows(items: readonly SelectionSeries[]): (string | number | null)[][] {
+  const rows: (string | number | null)[][] = [];
+  for (const item of items) {
+    for (const obs of item.observations) {
+      rows.push([
+        item.label,
+        item.provider,
+        item.seriesId,
+        item.unit ?? "",
+        obs.date,
+        obs.value,
+        item.source ?? "",
+        item.asOf ?? "",
+      ]);
+    }
+  }
+  return rows;
+}
+
+/** One line stating what the recession shading means for this chart, or why it is absent. */
+export function recessionNote(recessions: DexpRecessions | null | undefined, shown: boolean): string {
+  if (!shown) return "Recession shading off.";
+  if (!recessions) return "Recession dates not loaded for this series.";
+  if (recessions.status !== "ok") {
+    return `Recession dates unavailable${recessions.reason ? `: ${recessions.reason}` : ""}.`;
+  }
+  const base = `Recessions: FRED USREC through ${recessions.as_of ?? "unknown"}.`;
+  const last = lastRecession(recessions.periods ?? [], recessions.as_of ?? null);
+  if (!last) return `${base} No recession period in the window.`;
+  const span = last.trough
+    ? `Last peak ${last.peak}, last trough ${last.trough}`
+    : `Recession since ${last.peak}, ongoing (no trough yet)`;
+  return `${base} ${span}. Peak and trough are the first and last USREC months, not NBER turning-point dates.`;
 }
