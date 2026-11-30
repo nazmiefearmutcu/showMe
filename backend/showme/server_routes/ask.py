@@ -14,7 +14,7 @@
 * DELETE /api/ask/tasks/{id}             delete a finished task
 * PUT  /api/ask/sessions/{id}/turns/{turn_id}/plan
                                          save the edited plan steps and run history of one answer
-* GET  /api/ask/tools/usage              calls per function code across saved conversations
+* GET  /api/ask/tools/usage              calls per function code across saved conversations (limit, offset)
 * GET  /api/ask/tools/{code}             one function's manifest parameters, provider and read-only flag
 """
 from __future__ import annotations
@@ -361,26 +361,39 @@ def register(app: FastAPI, deps: AppDeps) -> None:
         return {"deleted": True, "id": task_id}
 
     @router.get("/api/ask/tools/usage")
-    async def tool_usage() -> dict[str, Any]:
-        """Calls per function code, counted from saved answers' traces only."""
+    async def tool_usage(limit: int = Query(default=100, ge=1, le=500),
+                         offset: int = Query(default=0, ge=0, le=100000)) -> dict[str, Any]:
+        """Calls per function code, counted from saved answers' traces only. Paged; cached until answers change."""
         from datetime import datetime, timezone
 
         from showme.assistant.conversations import default_store
         from showme.assistant.tool_catalog import usage_payload
 
-        rows = await asyncio.to_thread(default_store().function_usage)
+        rows, cached = await asyncio.to_thread(default_store().usage_rows)
         as_of = datetime.now(tz=timezone.utc).isoformat(timespec="seconds")
-        return usage_payload(rows, as_of)
+        return usage_payload(rows, as_of, limit=limit, offset=offset, cached=cached)
 
     @router.get("/api/ask/tools/{code}")
     async def tool_detail(code: str) -> dict[str, Any]:
-        """Parameters, provider chain and read-only status for one function code. No provider call."""
+        """Parameters, provider chain, read-only status and saved usage for one function code. No provider call."""
+        from datetime import datetime, timezone
+
+        from showme.assistant.conversations import default_store
         from showme.assistant.tool_catalog import normalise_code, tool_detail as build_detail
 
         try:
             normalise_code(code)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        return await asyncio.to_thread(build_detail, code)
+
+        def build() -> dict[str, Any]:
+            try:
+                rows, _cached = default_store().usage_rows()
+            except Exception:  # noqa: BLE001 - a broken store means usage is unknown, not zero
+                rows = None
+            as_of = datetime.now(tz=timezone.utc).isoformat(timespec="seconds")
+            return build_detail(code, rows, as_of)
+
+        return await asyncio.to_thread(build)
 
     app.include_router(router)

@@ -14,7 +14,9 @@ import {
   listAskSessions,
   type AskSessionDetail,
   type AskSessionSummary,
+  type AskStoredMessage,
 } from "@/lib/ask";
+import type { AskTraceCall } from "@/lib/ask-stream";
 import {
   copyText,
   downloadText,
@@ -83,6 +85,114 @@ function formatWhen(iso: string): string {
     dateStyle: "medium",
     timeStyle: "short",
   });
+}
+
+/** The function calls recorded with one saved answer, in the order they ran. Never invents a call. */
+export function callsOfMessage(message: Pick<AskStoredMessage, "trace">): AskTraceCall[] {
+  const trace = message.trace;
+  if (!trace || typeof trace !== "object") return [];
+  const calls = (trace as { calls?: unknown }).calls;
+  if (!Array.isArray(calls)) return [];
+  return calls.filter(
+    (c): c is AskTraceCall => typeof c === "object" && c !== null && "code" in c,
+  );
+}
+
+/** Shows a missing value as a dash, never as zero. */
+function gap(value: unknown): string {
+  return value === null || value === undefined || value === "" ? "—" : String(value);
+}
+
+/**
+ * Expandable event rows for one answer: one row per function call (code, status,
+ * rows, elapsed). A row opens to its parameters, data mode, as-of, sources and
+ * warnings, and can be copied as JSON.
+ */
+function CallEvents({ message }: { message: AskStoredMessage }) {
+  const calls = callsOfMessage(message);
+  const [open, setOpen] = useState<Set<number>>(() => new Set());
+  const [copied, setCopied] = useState<string | null>(null);
+  if (calls.length === 0) return null;
+  const toggle = (index: number) =>
+    setOpen((prev) => {
+      const next = new Set(prev);
+      if (next.has(index)) next.delete(index);
+      else next.add(index);
+      return next;
+    });
+  return (
+    <ol
+      aria-label="Function calls"
+      style={{ listStyle: "none", margin: "4px 0 0", padding: 0, display: "grid", gap: 4 }}
+    >
+      {calls.map((call, index) => {
+        const isOpen = open.has(index);
+        const label = `${gap(call.code)} call ${index + 1}`;
+        return (
+          <li
+            key={`${message.id}-${index}`}
+            style={{ border: "1px solid var(--border-subtle)", borderRadius: 4, fontSize: 11 }}
+          >
+            <button
+              type="button"
+              aria-expanded={isOpen}
+              aria-label={label}
+              onClick={() => toggle(index)}
+              style={{
+                display: "flex",
+                width: "100%",
+                gap: 8,
+                padding: "4px 6px",
+                background: "transparent",
+                border: "none",
+                color: "var(--text-primary)",
+                cursor: "pointer",
+                textAlign: "left",
+                fontVariantNumeric: "tabular-nums",
+              }}
+            >
+              <span style={{ fontWeight: 600 }}>{gap(call.code)}</span>
+              <span style={{ color: "var(--text-mute)" }}>{gap(call.status)}</span>
+              <span style={{ marginLeft: "auto" }}>{gap(call.rows)} rows</span>
+              <span style={{ color: "var(--text-mute)" }}>{gap(call.elapsed_ms)} ms</span>
+            </button>
+            {isOpen ? (
+              <div style={{ padding: "2px 6px 6px", display: "grid", gap: 2 }}>
+                <span>Data mode: {gap(call.data_mode)}</span>
+                <span>As of: {gap(call.as_of)}</span>
+                <span>Sources: {call.sources && call.sources.length > 0 ? call.sources.join(", ") : "—"}</span>
+                <span>
+                  Warnings:{" "}
+                  {call.warnings && call.warnings.length > 0 ? call.warnings.join("; ") : "none"}
+                </span>
+                {call.params && Object.keys(call.params).length > 0 ? (
+                  <pre style={{ margin: 0, whiteSpace: "pre-wrap" }}>
+                    {JSON.stringify(call.params, null, 2)}
+                  </pre>
+                ) : null}
+                <button
+                  type="button"
+                  className="btn btn--ghost"
+                  style={{ justifySelf: "start" }}
+                  onClick={async () => {
+                    const ok = await copyText(JSON.stringify(call, null, 2));
+                    setCopied(ok ? label : null);
+                  }}
+                >
+                  Copy call as JSON
+                </button>
+              </div>
+            ) : null}
+          </li>
+        );
+      })}
+      {copied ? (
+        <li role="status" style={{ fontSize: 11, color: "var(--text-mute)", listStyle: "none" }}>
+          Copied {copied}
+        </li>
+      ) : null}
+    </ol>
+  );
 }
 
 export interface RunHistoryProps {
@@ -351,6 +461,9 @@ export function RunHistory({ onOpenSession }: RunHistoryProps) {
                       <div style={{ whiteSpace: "pre-wrap", fontSize: 12, marginTop: 4 }}>
                         {m.content}
                       </div>
+                    ) : null}
+                    {expanded.has(m.id) && m.role === "assistant" ? (
+                      <CallEvents message={m} />
                     ) : null}
                   </div>
                 ))}

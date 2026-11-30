@@ -218,11 +218,17 @@ export async function testStudioAgent(
 export const TEAM_MODES = ["parallel", "leader"] as const;
 export type TeamMode = (typeof TEAM_MODES)[number];
 
+/** Model tier a team's leader uses: "fast" = the router's cheapest model, "deep" = its stronger one (needs a key). */
+export const TEAM_LLM_PROFILES = ["fast", "deep"] as const;
+export type TeamLlmProfile = (typeof TEAM_LLM_PROFILES)[number];
+
 export interface StudioTeam {
   id: string;
   name: string;
   description: string;
   mode: TeamMode;
+  /** Absent on teams saved before profiles existed; those run as "fast". */
+  llm_profile?: TeamLlmProfile;
   members: string[];
   leader_id: string | null;
   created_at: string;
@@ -233,6 +239,7 @@ export interface StudioTeamInput {
   name: string;
   description?: string;
   mode: TeamMode;
+  llm_profile?: TeamLlmProfile;
   members: string[];
   leader_id?: string | null;
 }
@@ -279,6 +286,7 @@ export interface TeamRunResult {
     model: string | null;
     cost_usd: number;
     error: string | null;
+    profile?: TeamLlmProfile;
   };
   delegation: {
     source: "model" | "fallback";

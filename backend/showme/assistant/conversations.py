@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import threading
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -68,10 +69,56 @@ def _like_escape(text: str) -> str:
     return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
+_USAGE_FINGERPRINT_SQL = (
+    "SELECT COUNT(*) AS n, COALESCE(MAX(id), 0) AS max_id, "
+    "COALESCE(SUM(LENGTH(trace_json)), 0) AS size "
+    "FROM messages WHERE role = 'assistant' AND trace_json IS NOT NULL"
+)
+
+_USAGE_SQL = """
+WITH answers AS MATERIALIZED (
+    SELECT id, trace_json, created_at FROM messages
+    WHERE role = 'assistant' AND trace_json IS NOT NULL AND json_valid(trace_json)
+)
+SELECT UPPER(json_extract(c.value, '$.code')) AS code,
+       COUNT(*) AS calls,
+       MAX(a.created_at) AS last_used_at
+FROM answers AS a, json_each(a.trace_json, '$.calls') AS c
+WHERE c.type = 'object'
+  AND json_type(c.value, '$.code') = 'text'
+  AND json_extract(c.value, '$.code') <> ''
+GROUP BY code
+ORDER BY calls DESC, code
+"""
+
+
+def _scan_usage(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """Fallback when SQLite lacks JSON functions: count calls per answer in Python, row by row."""
+    totals: dict[str, dict[str, Any]] = {}
+    for row in conn.execute(
+        "SELECT trace_json, created_at FROM messages "
+        "WHERE role = 'assistant' AND trace_json IS NOT NULL ORDER BY id"
+    ):
+        trace = _loads(row["trace_json"])
+        calls = trace.get("calls") if isinstance(trace, dict) else None
+        for call in calls or []:
+            code = call.get("code") if isinstance(call, dict) else None
+            if not isinstance(code, str) or not code:
+                continue
+            key = code.upper()
+            entry = totals.setdefault(key, {"code": key, "calls": 0, "last_used_at": None})
+            entry["calls"] += 1
+            if entry["last_used_at"] is None or row["created_at"] > entry["last_used_at"]:
+                entry["last_used_at"] = row["created_at"]
+    return sorted(totals.values(), key=lambda r: (-r["calls"], r["code"]))
+
+
 class ConversationStore:
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._usage_lock = threading.Lock()
+        self._usage_cache: tuple[tuple[int, int, int], list[dict[str, Any]]] | None = None
         with self._connect() as conn:
             conn.executescript(_SCHEMA)
             _apply_migrations(conn)
@@ -291,27 +338,37 @@ class ConversationStore:
 
         Each row is ``{code, calls, last_used_at}``. ``last_used_at`` is the
         newest answer that called the code. Codes never called in a saved
-        answer are not listed.
+        answer are not listed. Sorted by calls (highest first), then code.
         """
-        totals: dict[str, dict[str, Any]] = {}
+        rows, _cached = self.usage_rows()
+        return rows
+
+    def usage_rows(self) -> tuple[list[dict[str, Any]], bool]:
+        """The aggregated usage list and whether it came from the cache.
+
+        Aggregation runs inside SQLite (``json_each`` over each answer's ``calls``),
+        so trace JSON is never loaded into Python. The result is cached under a
+        fingerprint of the saved answers (count, newest id, total trace size): a
+        new, deleted or changed answer changes the fingerprint and the next call
+        recomputes. Without the JSON1 functions the old per-answer scan is used.
+        """
         with self._connect() as conn:
-            rows = conn.execute(
-                "SELECT trace_json, created_at FROM messages "
-                "WHERE role = 'assistant' AND trace_json IS NOT NULL ORDER BY id"
-            ).fetchall()
-        for row in rows:
-            trace = _loads(row["trace_json"])
-            calls = trace.get("calls") if isinstance(trace, dict) else None
-            for call in calls or []:
-                code = call.get("code") if isinstance(call, dict) else None
-                if not isinstance(code, str) or not code:
-                    continue
-                key = code.upper()
-                entry = totals.setdefault(key, {"code": key, "calls": 0, "last_used_at": None})
-                entry["calls"] += 1
-                if entry["last_used_at"] is None or row["created_at"] > entry["last_used_at"]:
-                    entry["last_used_at"] = row["created_at"]
-        return sorted(totals.values(), key=lambda r: (-r["calls"], r["code"]))
+            fp = conn.execute(_USAGE_FINGERPRINT_SQL).fetchone()
+            fingerprint = (int(fp["n"]), int(fp["max_id"]), int(fp["size"]))
+            with self._usage_lock:
+                cached = self._usage_cache
+            if cached is not None and cached[0] == fingerprint:
+                return [dict(row) for row in cached[1]], True
+            try:
+                rows = [
+                    {"code": r["code"], "calls": int(r["calls"]), "last_used_at": r["last_used_at"]}
+                    for r in conn.execute(_USAGE_SQL).fetchall()
+                ]
+            except sqlite3.OperationalError:
+                rows = _scan_usage(conn)
+        with self._usage_lock:
+            self._usage_cache = (fingerprint, rows)
+        return [dict(row) for row in rows], False
 
     def export_markdown(self, session_id: str) -> str | None:
         session = self.get_session(session_id)

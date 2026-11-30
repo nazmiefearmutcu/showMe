@@ -35,6 +35,8 @@ export interface AskTraceCall {
   params?: Record<string, unknown>;
   /** Data mode the function reported for this call; null or absent means not reported. */
   data_mode?: string | null;
+  /** Warnings the function or the guard attached to this call (for example a timeout or a removed span). */
+  warnings?: string[];
   /** "running" while a call has started and not completed; absent or any other status once it has. */
   started_at?: string | null;
 }

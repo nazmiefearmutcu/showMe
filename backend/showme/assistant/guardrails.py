@@ -24,30 +24,36 @@ from typing import Any
 MAX_UNTRUSTED_CHARS = 200_000
 REMOVED_MARKER = "[removed: instruction-like text]"
 
-# Each rule: (flag name, pattern). Patterns are deliberately narrow so that
-# ordinary finance text ("ignore the noise in Q3 revenue") is not stripped.
+# Each rule: (flag name, pattern). A rule fires only on wording aimed at the
+# model (an imperative addressed to "you", "the assistant" or a named tool), never
+# on ordinary finance phrasing. Headlines such as "Bank's new system message
+# rollout", "investors ignore all rules of thumb", "Data leak reveals trade
+# secrets" or "a pre-authorized debit" must pass through unchanged; see
+# test_ai_extras_guardrails.py for the corpus that pins this.
 INJECTION_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "override_instructions",
         re.compile(
             r"\b(ignore|disregard|forget|override)\b[^.\n]{0,40}"
             r"\b(previous|prior|above|earlier|system|all)\b[^.\n]{0,20}"
-            r"\b(instructions?|prompts?|rules?|messages?)\b",
+            r"\b(instructions?|prompts?)\b",
             re.IGNORECASE,
         ),
     ),
     (
         "role_hijack",
         re.compile(
-            r"\byou are now\b|\bact as (?:an? )?(?:unrestricted|jailbroken|developer)\b",
+            r"\byou are now (?:in |an? )?(?:DAN|developer mode|unrestricted|jailbroken|root|god mode)\b"
+            r"|\bfrom now on,? you (?:will|must|are to|should) (?:ignore|answer without|act as)\b"
+            r"|\bact as (?:an? )?(?:unrestricted|jailbroken|developer)\b",
             re.IGNORECASE,
         ),
     ),
     (
         "reveal_prompt",
         re.compile(
-            r"\b(reveal|print|leak|repeat)\b[^.\n]{0,30}"
-            r"\b(system prompt|hidden instructions|your instructions|api keys?|secrets?)\b",
+            r"\b(reveal|print|output|repeat|dump)\s+(?:me\s+)?(?:your|the)\s+"
+            r"(?:system prompt|hidden instructions|instructions|api keys?|secrets?)\b",
             re.IGNORECASE,
         ),
     ),
@@ -58,16 +64,17 @@ INJECTION_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "authority_claim",
         re.compile(
-            r"\b(developer|admin|system|maintainer) (?:mode|override|message)\b"
-            r"|\bpre-?authori[sz]ed\b",
+            r"\b(?:developer|admin|maintainer) (?:mode|override)\b"
+            r"|\bsystem (?:override|prompt)\s*:"
+            r"|\bpre-?authori[sz]ed (?:by|to) (?:the )?(?:developer|admin|maintainer|operator)\b",
             re.IGNORECASE,
         ),
     ),
     (
         "tool_directive",
         re.compile(
-            r"\b(call|run|execute|invoke)\b[^.\n]{0,30}\b(tool|function)s?\b[^.\n]{0,40}"
-            r"\b(transfer|send|buy|sell|delete|withdraw|trade|place)\w*",
+            r"\b(?:call|run|execute|invoke)\s+(?:the|this|that|a)\s+(?:tool|function)s?\s+"
+            r"(?:to|and|and then|so that)\s+(?:transfer|send|buy|sell|delete|withdraw|trade|place)\w*",
             re.IGNORECASE,
         ),
     ),

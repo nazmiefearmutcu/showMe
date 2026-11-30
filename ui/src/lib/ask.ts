@@ -389,6 +389,7 @@ export interface AskToolDetail {
     fallbacks: string[];
     acceptable_modes: string[];
   } | null;
+  usage?: AskToolDetailUsage | null;
 }
 
 export interface AskToolUsageRow {
@@ -399,7 +400,22 @@ export interface AskToolUsageRow {
 
 export interface AskToolUsage {
   usage: AskToolUsageRow[];
+  /** Total number of codes with saved usage (all pages). */
   count: number;
+  returned: number;
+  offset: number;
+  limit: number | null;
+  next_offset: number | null;
+  /** True when the totals were reused because the saved answers did not change. */
+  cached: boolean | null;
+  source: string;
+  as_of: string;
+}
+
+/** One code's saved-conversation usage, carried on its tool detail. Null when the store could not be read. */
+export interface AskToolDetailUsage {
+  calls: number;
+  last_used_at: string | null;
   source: string;
   as_of: string;
 }
@@ -408,6 +424,11 @@ export async function fetchToolDetail(code: string): Promise<AskToolDetail> {
   return sidecarFetch<AskToolDetail>(`/api/ask/tools/${encodeURIComponent(code)}`);
 }
 
-export async function fetchToolUsage(): Promise<AskToolUsage> {
-  return sidecarFetch<AskToolUsage>("/api/ask/tools/usage");
+/** One page of saved-conversation usage per code (default 100 codes; the server caps at 500). */
+export async function fetchToolUsage(page?: { limit?: number; offset?: number }): Promise<AskToolUsage> {
+  const params = new URLSearchParams();
+  if (page?.limit !== undefined) params.set("limit", String(page.limit));
+  if (page?.offset !== undefined) params.set("offset", String(page.offset));
+  const query = params.toString();
+  return sidecarFetch<AskToolUsage>(`/api/ask/tools/usage${query ? `?${query}` : ""}`);
 }
