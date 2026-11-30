@@ -12,6 +12,7 @@ import re
 import time
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+from collections.abc import Awaitable, Callable
 from typing import Any
 from urllib.parse import quote
 from xml.etree import ElementTree as ET
@@ -50,6 +51,8 @@ _CRYPTO_FEEDS = [
     "https://www.theblock.co/rss.xml",
 ]
 _DEFAULT_FEEDS = list(dict.fromkeys([*_MARKET_FEEDS, *_CRYPTO_FEEDS]))
+# Redirect hops a guarded feed probe will follow (each hop is checked before it is requested).
+MAX_PROBE_REDIRECTS = 5
 
 # Default market RSS is a wire: require both an event and market/world context.
 _WORLD_WIRE_EVENT_RE = re.compile(
@@ -252,12 +255,41 @@ class RSSAdapter(BaseDataSource):
         rows.sort(key=lambda row: (not bool(row.get("ok")), float(row.get("latency_ms") or 0)))
         return rows
 
-    async def probe_url(self, url: str, *, timeout: float | None = None) -> dict[str, Any]:
+    async def _guarded_get(
+        self,
+        client: httpx.AsyncClient,
+        url: str,
+        timeout: float,
+        guard: Callable[[str], Awaitable[None]],
+    ) -> httpx.Response:
+        """GET one feed URL, following redirects one hop at a time so ``guard`` checks every hop first."""
+        current = url
+        for _ in range(MAX_PROBE_REDIRECTS + 1):
+            await guard(current)
+            resp = await client.get(current, timeout=timeout, follow_redirects=False)
+            location = resp.headers.get("location")
+            if resp.status_code in (301, 302, 303, 307, 308) and location:
+                current = str(httpx.URL(current).join(location))
+                continue
+            return resp
+        raise RuntimeError(f"too many redirects (more than {MAX_PROBE_REDIRECTS})")
+
+    async def probe_url(
+        self,
+        url: str,
+        *,
+        timeout: float | None = None,
+        guard: Callable[[str], Awaitable[None]] | None = None,
+    ) -> dict[str, Any]:
         """Fetch one feed URL through this adapter's client and report what it returned.
 
         A feed is ``ok`` only when the answer is well-formed XML with an RSS, Atom or RDF root and at
         least one item. The parsed entries are returned under ``entries`` for ingest; callers drop them
         when only the status is wanted. Failures keep their text in ``error``; nothing is guessed.
+
+        ``guard`` (optional) is awaited with the URL before every request, redirect hops included; an
+        exception it raises is reported as the probe error and nothing is requested. User-supplied
+        feeds pass the public-address guard here.
         """
         started = time.perf_counter()
         per_feed = timeout or self.per_feed_timeout_seconds
@@ -273,7 +305,10 @@ class RSSAdapter(BaseDataSource):
 
         try:
             client = await self._client_()
-            resp = await client.get(url, timeout=per_feed)
+            if guard is None:
+                resp = await client.get(url, timeout=per_feed)
+            else:
+                resp = await self._guarded_get(client, url, per_feed, guard)
         except Exception as exc:  # noqa: BLE001 - reported as the probe error text
             return failed(str(exc) or type(exc).__name__)
         if resp.status_code >= 400:

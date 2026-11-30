@@ -13,12 +13,17 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
+import threading
 from datetime import datetime, timezone
 from typing import Any
 
 from showme.app_paths import runtime_path
 from showme.engine.data_sources.news.rss_adapter import _CRYPTO_FEEDS, _MARKET_FEEDS
 from showme.persistence_helpers import open_sqlite
+
+# Serialises the connection open. The WAL switch in open_sqlite can fail with "database is locked"
+# when several threads open the file at once (the items route probes feeds in parallel).
+_OPEN_LOCK = threading.Lock()
 
 BUILTIN = "builtin"
 USER = "user"
@@ -55,7 +60,13 @@ class NewsSourceStore:
         self._path = path
 
     def _connect(self) -> sqlite3.Connection:
-        con = open_sqlite(self._path or _db_file())
+        with _OPEN_LOCK:
+            con = open_sqlite(self._path or _db_file())
+            self._create_table(con)
+        return con
+
+    @staticmethod
+    def _create_table(con: sqlite3.Connection) -> None:
         con.execute(
             """
             CREATE TABLE IF NOT EXISTS news_sources (
@@ -76,7 +87,6 @@ class NewsSourceStore:
             )
             """
         )
-        return con
 
     @staticmethod
     def _row(r: sqlite3.Row) -> dict[str, Any]:

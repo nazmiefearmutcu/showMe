@@ -1,5 +1,5 @@
 import { useFunction } from "@/lib/useFunction";
-import { BarChart } from "@/viz";
+import { BarChart, WorldMap, type MapMarker } from "@/viz";
 import type { NewsRow } from "./news-types";
 
 /** Radius used for the drawer lookup; the backend accepts up to 300 km. */
@@ -30,6 +30,8 @@ export interface NinfPayload {
   kinds_requested?: string[];
   cached?: boolean;
   geocode?: { name?: string | null; source?: string | null; query?: string } | null;
+  /** The point the lookup searched around (the story location or its geocode). */
+  center?: { lat: number; lon: number } | null;
 }
 
 const KIND_LABEL: Record<string, string> = {
@@ -45,6 +47,41 @@ const KIND_PLURAL: Record<string, string> = {
   power_plant: "Power plants",
   port: "Ports",
 };
+
+/**
+ * Markers for the infrastructure map: the story location first, then each item that carries usable
+ * coordinates. Items without coordinates stay in the table only. Exported for tests.
+ */
+export function infraMarkers(
+  items: readonly NinfItem[],
+  story: { lat: number; lon: number } | null,
+): MapMarker[] {
+  const out: MapMarker[] = [];
+  if (story) {
+    out.push({
+      id: "story",
+      lat: story.lat,
+      lon: story.lon,
+      label: "Story location",
+      category: "Story",
+      detail: ["Location the lookup searched around"],
+    });
+  }
+  items.forEach((it, idx) => {
+    if (typeof it.lat !== "number" || typeof it.lon !== "number") return;
+    if (!Number.isFinite(it.lat) || !Number.isFinite(it.lon)) return;
+    const kind = it.kind_label ?? KIND_LABEL[it.kind] ?? it.kind;
+    out.push({
+      id: `infra-${idx}`,
+      lat: it.lat,
+      lon: it.lon,
+      label: it.name,
+      category: kind,
+      detail: [kind, `${Number(it.distance_km).toFixed(1)} km from the story`],
+    });
+  });
+  return out;
+}
 
 /** A usable geocode on the row, or null. Rows without one get an explicit state, never a guess. */
 export function rowLocation(row: NewsRow): { lat: number; lon: number } | null {
@@ -95,13 +132,19 @@ export function NearbyInfra({ row, code = "NINF" }: { row: NewsRow; code?: strin
       ) : result.state === "error" ? (
         <p className="aw-drawer__empty">Nearby infrastructure could not be loaded.</p>
       ) : (
-        <NinfBody payload={result.data?.data ?? null} />
+        <NinfBody payload={result.data?.data ?? null} story={loc} />
       )}
     </section>
   );
 }
 
-function NinfBody({ payload }: { payload: NinfPayload | null }) {
+function NinfBody({
+  payload,
+  story,
+}: {
+  payload: NinfPayload | null;
+  story: { lat: number; lon: number } | null;
+}) {
   if (!payload) {
     return <p className="aw-drawer__empty">Nearby infrastructure returned no data.</p>;
   }
@@ -130,6 +173,9 @@ function NinfBody({ payload }: { payload: NinfPayload | null }) {
   const items = payload.items ?? [];
   const counts = payload.counts ?? {};
   const absent = (payload.kinds_requested ?? Object.keys(KIND_LABEL)).filter((k) => !counts[k]);
+  const mapPoint = payload.center ?? story;
+  const markers = infraMarkers(items, mapPoint ?? null);
+  const mapped = markers.filter((m) => m.id !== "story").length;
   return (
     <>
       {payload.geocode?.name ? (
@@ -163,16 +209,38 @@ function NinfBody({ payload }: { payload: NinfPayload | null }) {
             testId="ninf-distance-chart"
           />
           <table className="aw-why__table aw-infra__table">
-          <tbody>
-            {items.map((it, idx) => (
-              <tr key={`${it.kind}-${it.name}-${idx}`}>
-                <td>{it.kind_label ?? KIND_LABEL[it.kind] ?? it.kind}</td>
-                <td>{it.name}</td>
-                <td className="aw-why__pts">{Number(it.distance_km).toFixed(1)} km</td>
-              </tr>
-            ))}
-          </tbody>
+            <tbody>
+              {items.map((it, idx) => (
+                <tr key={`${it.kind}-${it.name}-${idx}`}>
+                  <td>{it.kind_label ?? KIND_LABEL[it.kind] ?? it.kind}</td>
+                  <td>{it.name}</td>
+                  <td className="aw-why__pts">{Number(it.distance_km).toFixed(1)} km</td>
+                </tr>
+              ))}
+            </tbody>
           </table>
+          {markers.length > 0 ? (
+            <details className="aw-infra__map">
+              <summary>
+                Map · {mapped} of {items.length} located
+              </summary>
+              <WorldMap
+                markers={markers}
+                height={260}
+                source="OpenStreetMap via Overpass API"
+                asOf={payload.as_of ?? null}
+                exportName="nearby-infrastructure-map"
+                emptyText="No located infrastructure to plot."
+                note={
+                  <>
+                    Points within {NEARBY_RADIUS_KM} km of a story sit close together at world scale.
+                    Zoom in on the map, or read the table above for exact distances.
+                  </>
+                }
+                testId="ninf-map"
+              />
+            </details>
+          ) : null}
         </>
       )}
       {items.length > 0 && absent.length > 0 ? (

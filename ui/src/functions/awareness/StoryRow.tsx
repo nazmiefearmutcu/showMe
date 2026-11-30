@@ -120,6 +120,8 @@ export function StoryRow({
     enabled: expanded && Boolean(row.story_id),
   });
   const detailItems: StoryItem[] = story.data?.data?.story?.items ?? [];
+  // Alternate headlines: the other publishers' items for this story. The lead is already the row itself.
+  const alternates: StoryItem[] = detailItems.filter((it) => it.id !== row.id);
 
   const label = `${row.publisher}, ${rel} ago: ${row.title}`;
   // Geo dot: only for a story the feed places (a country it names or its own coordinates).
@@ -329,13 +331,13 @@ export function StoryRow({
             <div className="aw-corro__loading">Loading sources</div>
           ) : story.state === "error" ? (
             <div className="aw-corro__loading">Could not load the other sources.</div>
-          ) : detailItems.length === 0 ? (
+          ) : alternates.length === 0 ? (
             <div className="aw-corro__loading">
               No other sources returned for this story.
             </div>
           ) : (
             <>
-              {(showAllSources ? detailItems : detailItems.slice(0, SOURCE_PREVIEW_COUNT)).map(
+              {(showAllSources ? alternates : alternates.slice(0, SOURCE_PREVIEW_COUNT)).map(
                 (it) => {
                   const itemUrl = safeArticleUrl(it.url);
                   return (
@@ -359,7 +361,7 @@ export function StoryRow({
                   );
                 },
               )}
-              {detailItems.length > SOURCE_PREVIEW_COUNT ? (
+              {alternates.length > SOURCE_PREVIEW_COUNT ? (
                 <button
                   type="button"
                   className="aw-link aw-linkbtn aw-corro__more"
@@ -368,7 +370,7 @@ export function StoryRow({
                 >
                   {showAllSources
                     ? "Show fewer sources"
-                    : `Show all ${detailItems.length} sources`}
+                    : `Show all ${alternates.length} sources`}
                 </button>
               ) : null}
             </>

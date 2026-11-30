@@ -15,8 +15,10 @@ import { useFunction, type UseFunctionResult } from "@/lib/useFunction";
 import { NewsFrame } from "./awareness/NewsFrame";
 import { NewsSidePanels } from "./awareness/NewsSidePanels";
 import { hourOption } from "./awareness/format";
-import type { NewsPayload, NewsRow } from "./awareness/news-types";
+import { newsMeta, type NewsPayload, type NewsRow } from "./awareness/news-types";
 import { useFeedChrome } from "./awareness/FeedChrome";
+import { FeedRefreshControls, NewStoriesChip, useNewStoryCounter } from "./awareness/FeedControls";
+import { REFRESH_OPTIONS, refreshMs } from "./awareness/feed-model";
 import { SignalList } from "./awareness/SignalList";
 import type { OpenRequest } from "./awareness/StoryList";
 import { TickerStrip, useCriticalTicker } from "./awareness/TickerStrip";
@@ -44,7 +46,8 @@ const NI_HOURS: readonly number[] = [24, 48, 168];
 /** Stories: one row per story (default). Wire: the raw wire, one row per article. */
 const NI_VIEWS: readonly ("stories" | "wire")[] = ["stories", "wire"];
 const CN_HOURS: readonly number[] = [24, 168, 720];
-const CN_REFRESH_MS = 60_000;
+/** Company news polls every minute unless the user picks another interval (the same options as NI and TOP). */
+const CN_REFRESH_DEFAULT = "60";
 
 export function NIPane({ code, symbol }: FunctionPaneProps) {
   const isCN = code === "CN";
@@ -179,14 +182,19 @@ function NIBody({ code }: { code: string }) {
 
 function CNBody({ code, symbol }: { code: string; symbol: string }) {
   const [hours, setHours] = usePersistentOption("aw.cn.hours", CN_HOURS, 168);
+  const [refresh, setRefresh] = usePersistentOption("aw.cn.refresh", REFRESH_OPTIONS, CN_REFRESH_DEFAULT);
   const params = useMemo(() => ({ hours, limit: 50 }), [hours]);
   const { state, data, error, refetch } = useFunction<NewsPayload>({
     code,
     symbol,
     params,
   });
-  useFeedRefresh(refetch, CN_REFRESH_MS);
-  const rows: NewsRow[] = data?.data?.rows ?? [];
+  // Auto-refresh at the chosen interval while visible; "0" pauses it. The tick is never a request param.
+  useFeedRefresh(refetch, refreshMs(refresh));
+  const rows: NewsRow[] = useMemo(() => data?.data?.rows ?? [], [data]);
+  const resetKey = `${symbol}|${hours}`;
+  const counter = useNewStoryCounter(rows, resetKey);
+  const providers = useMemo(() => newsMeta(data?.data, data?.metadata).providers, [data]);
 
   return (
     <NewsPaneFrame
@@ -208,6 +216,15 @@ function CNBody({ code, symbol }: { code: string; symbol: string }) {
           options={CN_HOURS.map(hourOption)}
           onChange={setHours}
         />
+      }
+      feedControls={
+        <div className="aw-toolbar__row aw-feed-row" role="group" aria-label="Feed controls">
+          <FeedRefreshControls refresh={refresh} onRefresh={setRefresh} providers={providers} />
+          <NewStoriesChip
+            newCount={counter.newCount}
+            onShowNew={(anchor) => counter.markSeen(anchor)}
+          />
+        </div>
       }
       ariaLabel={`Company news for ${symbol}`}
     />
