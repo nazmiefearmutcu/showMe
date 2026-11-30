@@ -37,7 +37,7 @@ import {
   MAX_GEOS,
   RANGE_IDS,
   buildEustParams,
-  formatChange,
+  formatChangeFor,
   formatPeriodValue,
   frequencyFor,
   geoLabel,
@@ -285,7 +285,7 @@ export function EUST({ code }: FunctionPaneProps) {
                           <td>{ok && latest ? latest.date : (item.reason ?? "—")}</td>
                           <td className="eust-num">
                             {ok && latest && previous
-                              ? formatChange(latest.value, previous.value)
+                              ? formatChangeFor(shown.indicator as IndicatorId, latest.value, previous.value)
                               : "—"}
                           </td>
                         </tr>

@@ -178,3 +178,43 @@ describe("ECBS pane", () => {
     expect(screen.getByText("Function error")).toBeTruthy();
   });
 });
+
+describe("ECBS change units", () => {
+  it("shows a change in a non-policy % series in percentage points, never basis points", () => {
+    mockFn.data = {
+      data: {
+        ...OK_PAYLOAD,
+        preset: "ecb-unemployment",
+        label: "Euro area unemployment rate",
+        rate_changes: [],
+        rate_changes_note: null,
+        cards: [
+          { key: "latest", label: "Latest", value: 6.4, unit: "%", as_of: "2025-06-13" },
+          { key: "change", label: "Change vs previous", value: 0.1, unit: "%", as_of: "2025-05-01" },
+          { key: "yoy", label: "Change vs year earlier", value: -0.3, unit: "%", as_of: "2024-06-01" },
+        ],
+      },
+      sources: [OK_PAYLOAD.source],
+    };
+    render(<ECBS code="ECBS" />);
+    expect(screen.getByText("+0.10 pp")).toBeTruthy();
+    expect(screen.getByText("-0.30 pp")).toBeTruthy();
+    expect(screen.queryByText(/bp$/)).toBeNull();
+  });
+
+  it("shows a policy-rate change in basis points", () => {
+    render(<ECBS code="ECBS" />);
+    expect(screen.getAllByText("-25 bp").length).toBeGreaterThan(0);
+  });
+});
+
+describe("ECBS policy-rate step line", () => {
+  it("says the level in force at the window start is carried, and draws the rate as a step", () => {
+    mockFn.data = {
+      data: { ...OK_PAYLOAD, chart_kind: "step", level_carried_from: "2025-06-11" },
+      sources: [OK_PAYLOAD.source],
+    };
+    render(<ECBS code="ECBS" />);
+    expect(screen.getAllByText(/carried from 2025-06-11/).length).toBeGreaterThan(0);
+  });
+});

@@ -7,6 +7,7 @@ so no test touches the network.
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import importlib
 import pkgutil
 from pathlib import Path
@@ -105,6 +106,19 @@ def test_deposit_rate_preset_returns_observations_moves_and_source(monkeypatch):
     assert result.sources == [sdmx_ecb.SOURCE]
 
 
+def test_typed_market_rate_is_not_flagged_as_a_policy_rate(monkeypatch):
+    async def fake(series_id: str) -> FetchResult:
+        return _result([("2025-01-01", 2.1), ("2025-02-01", 2.4)], series_id=series_id)
+
+    monkeypatch.setattr(sdmx_ecb, "fetch_series", fake)
+    euribor = asyncio.run(ECBSFunction().execute(series_id="FM/M.U2.EUR.RT.MM.EURIBOR3MD_.HSTA", date_range="MAX"))
+    assert euribor.data["rate_changes"] == []
+    assert euribor.data["rate_changes_note"] is None
+    typed_key_rate = asyncio.run(ECBSFunction().execute(series_id="FM/B.U2.EUR.4F.KR.MRR_FR.LEV", date_range="MAX"))
+    assert typed_key_rate.data["rate_changes_note"] is not None
+    assert typed_key_rate.data["rate_changes"] == [{"date": "2025-02-01", "from": 2.1, "to": 2.4, "change_bp": 30.0}]
+
+
 def test_non_policy_preset_has_no_rate_change_list(monkeypatch):
     async def fake(series_id: str) -> FetchResult:
         return _result([("2025-01-01", 2.1), ("2025-02-01", 2.4)], series_id="ICP/M.U2.N.000000.4.ANR")
@@ -159,12 +173,45 @@ def test_unreachable_ecb_is_provider_unavailable_with_no_values(monkeypatch):
 
 def test_window_without_numeric_values_is_empty(monkeypatch):
     async def fake(series_id: str) -> FetchResult:
-        return _result([("2001-01-01", 4.0)])
+        return _result([("2001-01-01", 2.1)], series_id="ICP/M.U2.N.000000.4.ANR")
+
+    monkeypatch.setattr(sdmx_ecb, "fetch_series", fake)
+    result = asyncio.run(ECBSFunction().execute(preset="ecb-hicp", date_range="1Y"))
+    assert result.data["status"] == "empty"
+    assert result.data["series"] is None
+
+
+def test_policy_rate_in_force_at_window_start_is_carried_and_held_to_today(monkeypatch):
+    """ECB publishes a rate only on move days: the level in force in a stable year is shown, not an empty window."""
+
+    async def fake(series_id: str) -> FetchResult:
+        return _result([("2001-01-01", 4.0), ("2025-06-11", 2.0)])
 
     monkeypatch.setattr(sdmx_ecb, "fetch_series", fake)
     result = asyncio.run(ECBSFunction().execute(preset="ecb-dfr", date_range="1Y"))
-    assert result.data["status"] == "empty"
-    assert result.data["series"] is None
+    data = result.data
+    today = dt.date.today()
+    window_start = today.replace(year=today.year - 1).isoformat()
+    assert data["status"] == "ok"
+    assert data["chart_kind"] == "step"
+    assert data["level_carried_from"] == "2025-06-11"
+    assert data["as_of"] == "2025-06-11"
+    assert data["rate_changes"] == []
+    chart = data["series"]["observations"]
+    assert chart[0] == {"date": window_start, "value": 2.0}
+    assert chart[-1] == {"date": today.isoformat(), "value": 2.0}
+    assert data["rows"] == []  # the move itself is before the window; the level is carried in the chart
+
+
+def test_chart_levels_of_a_full_window_are_not_extended_and_a_gap_stays_a_gap(monkeypatch):
+    async def fake(series_id: str) -> FetchResult:
+        return _result([("2025-06-01", 2.25), ("2025-06-11", 2.0), ("2025-06-12", None)])
+
+    monkeypatch.setattr(sdmx_ecb, "fetch_series", fake)
+    result = asyncio.run(ECBSFunction().execute(preset="ecb-dfr", date_range="MAX"))
+    chart = result.data["series"]["observations"]
+    assert chart[2] == {"date": "2025-06-12", "value": None}
+    assert result.data["level_carried_from"] is None
 
 
 @pytest.mark.parametrize(

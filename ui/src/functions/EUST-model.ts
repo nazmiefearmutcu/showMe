@@ -188,6 +188,13 @@ export function formatChange(latest: number | null, previous: number | null): st
   return `${delta >= 0 ? "+" : ""}${delta.toFixed(2)}`;
 }
 
+/** The change column: persons as a whole-number count, other indicators as a signed decimal. */
+export function formatChangeFor(indicator: IndicatorId, latest: number | null, previous: number | null): string {
+  if (indicator !== "population" || latest == null || previous == null) return formatChange(latest, previous);
+  const delta = Math.round(latest - previous);
+  return `${delta >= 0 ? "+" : ""}${delta.toLocaleString("en-US")}`;
+}
+
 export function formatPeriodValue(indicator: IndicatorId, value: number): string {
   if (indicator === "population") return Math.round(value).toLocaleString("en-US");
   return value.toFixed(2);

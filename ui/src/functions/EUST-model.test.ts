@@ -7,6 +7,7 @@ import {
   MAX_GEOS,
   buildEustParams,
   formatChange,
+  formatChangeFor,
   formatValue,
   frequencyFor,
   latestValue,
@@ -128,5 +129,17 @@ describe("formatting", () => {
     expect(formatChange(2, 1)).toBe("+1.00");
     expect(formatChange(1, 2)).toBe("-1.00");
     expect(formatChange(null, 2)).toBe("—");
+  });
+});
+
+describe("formatChangeFor", () => {
+  it("shows a population change as a whole-number count of persons", () => {
+    expect(formatChangeFor("population", 83_500_000.4, 83_200_000.1)).toBe("+300,000");
+    expect(formatChangeFor("population", 83_200_000, 83_500_000)).toBe("-300,000");
+  });
+
+  it("keeps a signed two-decimal change for rate indicators and a dash when a side is missing", () => {
+    expect(formatChangeFor("unemployment", 6.5, 6.4)).toBe("+0.10");
+    expect(formatChangeFor("population", null, 1)).toBe("—");
   });
 });

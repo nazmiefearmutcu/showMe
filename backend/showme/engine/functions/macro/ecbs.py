@@ -42,6 +42,34 @@ def ecb_presets() -> list[dict[str, Any]]:
     ]
 
 
+def _level_carried(full: list[dict[str, Any]], start: str | None) -> dict[str, Any] | None:
+    """The last numeric observation before ``start`` (the level in force at the window start), or None."""
+    if start is None:
+        return None
+    prior = [item for item in full if item["value"] is not None and item["date"] < start]
+    return prior[-1] if prior else None
+
+
+def held_levels(full: list[dict[str, Any]], start: str | None, today: str) -> list[dict[str, Any]]:
+    """Step points for a sparse policy-rate series: the level in force at the window start, then every move.
+
+    ECB publishes a policy rate only on the days it moves, so the level in force at the window
+    start is the last move before it, and the last level holds until the next move (none yet,
+    so it holds to today). Both anchors are real observed levels, never estimates. A gap inside
+    the window stays a gap.
+    """
+    in_window = [item for item in full if start is None or item["date"] >= start]
+    rows: list[dict[str, Any]] = []
+    carried = _level_carried(full, start)
+    if carried is not None and (not in_window or in_window[0]["date"] > start):
+        rows.append({"date": start, "value": carried["value"]})
+    rows.extend(in_window)
+    last = rows[-1] if rows else None
+    if last is not None and last["value"] is not None and last["date"] < today:
+        rows.append({"date": today, "value": last["value"]})
+    return rows
+
+
 def rate_changes(observations: list[dict[str, Any]], start: str | None) -> list[dict[str, Any]]:
     """Dates where the level moved between two consecutive numeric observations.
 
@@ -127,15 +155,19 @@ class ECBSFunction(BaseFunction):
         full = list(series["observations"])
         observations = [item for item in full if start is None or item["date"] >= start]
         present = [item for item in observations if item["value"] is not None]
-        if not present:
+        flow, _, key = series_id.partition("/")
+        # ECB key rates carry the KR dimension (FM/B.U2.EUR.4F.KR.*); Euribor and other market rates do not.
+        is_key_rate = flow == "FM" and "KR" in key.split(".") and series.get("unit") == "%"
+        is_policy_rate = bool(preset_key in POLICY_RATE_PRESETS or is_key_rate)
+        carried = _level_carried(full, start) if is_policy_rate else None
+        if not present and carried is None:
             return self._state(
                 "empty", "no numeric observations in this window", "Widen the date range.",
                 instrument=instrument, series_id=series_id,
             )
-        flow, _, key = series_id.partition("/")
-        is_policy_rate = bool(preset_key in POLICY_RATE_PRESETS or (flow == "FM" and series.get("unit") == "%"))
         changes = rate_changes(full, start) if is_policy_rate else []
-        latest = present[-1]
+        chart_rows = held_levels(full, start, _dt.date.today().isoformat()) if is_policy_rate else observations
+        latest = present[-1] if present else carried
         warnings = list(result.notes)
         if result.dropped_rows:
             warnings.append(f"{result.dropped_rows} row(s) had an unreadable date and were dropped")
@@ -150,7 +182,9 @@ class ECBSFunction(BaseFunction):
             "sdmx_key": key,
             "label": series.get("title"),
             "unit": series.get("unit"),
-            "series": dict(series, observations=observations),
+            "series": dict(series, observations=chart_rows),
+            "chart_kind": "step" if is_policy_rate else "line",
+            "level_carried_from": carried["date"] if carried is not None else None,
             "rows": list(reversed(observations)),
             "cards": _cards(full, series.get("unit") or None),
             "rate_changes": changes,

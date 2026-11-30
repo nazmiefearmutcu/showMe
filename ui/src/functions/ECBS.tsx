@@ -73,6 +73,8 @@ interface EcbsPayload {
     pct?: number | null;
   }[];
   rate_changes: RateChange[];
+  chart_kind?: "step" | "line";
+  level_carried_from?: string | null;
   rate_changes_note: string | null;
   seasonal_adjustment: string | null;
   wirp_pairing: { available: boolean; note: string };
@@ -123,6 +125,7 @@ export function ECBS({ code }: FunctionPaneProps) {
           id: shown.series_id ?? "ecb",
           label: shown.label ?? "ECB series",
           points: toPoints(shown.series.observations),
+          kind: shown.chart_kind === "step" ? "step" : "line",
         },
       ]
     : [];
@@ -148,6 +151,8 @@ export function ECBS({ code }: FunctionPaneProps) {
   const changeCard = card("change");
   const yoyCard = card("yoy");
   const unit = shown?.unit ?? null;
+  // Basis points only for policy-rate series; any other % series shows percentage points.
+  const inBasisPoints = shown?.rate_changes_note != null;
 
   return (
     <div className="ecbs-root">
@@ -260,14 +265,14 @@ export function ECBS({ code }: FunctionPaneProps) {
                 />
                 <StatCard
                   label="Change vs previous"
-                  value={formatChangeValue(changeCard?.value, unit)}
+                  value={formatChangeValue(changeCard?.value, unit, inBasisPoints)}
                   caption={
                     changeCard?.as_of ? `vs ${changeCard.as_of}` : "no previous value"
                   }
                 />
                 <StatCard
                   label="Change vs year earlier"
-                  value={formatChangeValue(yoyCard?.value, unit)}
+                  value={formatChangeValue(yoyCard?.value, unit, inBasisPoints)}
                   caption={
                     yoyCard?.as_of
                       ? `vs ${yoyCard.as_of}`
@@ -291,7 +296,7 @@ export function ECBS({ code }: FunctionPaneProps) {
                   )}
                   testId="ecbs-chart"
                   emptyText="No plottable values in this window"
-                  note={`SDMX key ${shown.flow}/${shown.sdmx_key}${unit ? ` · unit ${unit}` : ""} · seasonal adjustment: ${shown.seasonal_adjustment ?? "not stated"}. Gaps are breaks, never zero.`}
+                  note={`SDMX key ${shown.flow}/${shown.sdmx_key}${unit ? ` · unit ${unit}` : ""} · seasonal adjustment: ${shown.seasonal_adjustment ?? "not stated"}. Gaps are breaks, never zero.${shown.chart_kind === "step" ? ` A policy rate is a step line: each level holds until the next move${shown.level_carried_from ? `; the level in force at the window start is carried from ${shown.level_carried_from}` : ""}.` : ""}`}
                 />
               </div>
 
@@ -375,12 +380,17 @@ export function ECBS({ code }: FunctionPaneProps) {
   );
 }
 
-function formatChangeValue(value: number | null | undefined, unit: string | null): string {
+/** A change in a rate: basis points for a policy rate, percentage points for any other % series. */
+function formatChangeValue(
+  value: number | null | undefined,
+  unit: string | null,
+  inBasisPoints: boolean,
+): string {
   if (typeof value !== "number" || !Number.isFinite(value)) return "—";
   const sign = value >= 0 ? "+" : "";
-  return unit === "%"
-    ? `${sign}${(value * 100).toFixed(0)} bp`
-    : `${sign}${value.toFixed(3)}`;
+  if (unit === "%" && inBasisPoints) return `${sign}${(value * 100).toFixed(0)} bp`;
+  if (unit === "%") return `${sign}${value.toFixed(2)} pp`;
+  return `${sign}${value.toFixed(3)}`;
 }
 
 export default ECBS;
