@@ -268,6 +268,9 @@ DAPI_CURATED_ROUTES: list[dict[str, str]] = [
     {"method": "GET", "path": "/api/btfw/windows/preview", "purpose": "Preview the train and test windows a walk-forward configuration would produce, without running it.", "request_body": "-", "response_shape": "{ ... }", "mutates_state": "no", "example": "/api/btfw/windows/preview"},
     {"method": "GET", "path": "/api/trading/kill-switch/preview", "purpose": "What the kill switch would do now: positions to close, bots to stop, queued orders.", "request_body": "-", "response_shape": "{ ... }", "mutates_state": "no", "example": "/api/trading/kill-switch/preview"},
     {"method": "GET", "path": "/api/mcp/export/activity", "purpose": "Recent MCP tool calls made by connected agents: tool, caller label, time and outcome (local log).", "request_body": "-", "response_shape": "{ ... }", "mutates_state": "no", "example": "/api/mcp/export/activity"},
+    {"method": "GET", "path": "/api/fx/rates", "purpose": "Reference FX rates for the display-currency setting, with source and as-of (no conversion is invented when a rate is missing).", "request_body": "-", "response_shape": "{ ... }", "mutates_state": "no", "example": "/api/fx/rates"},
+    {"method": "GET", "path": "/api/voice/status", "purpose": "Which speech-to-text engines are available for gained dictation (local first) and what is missing.", "request_body": "-", "response_shape": "{ ... }", "mutates_state": "no", "example": "/api/voice/status"},
+    {"method": "POST", "path": "/api/voice/transcribe", "purpose": "Transcribe one recorded dictation clip with the local speech engine; the clip is deleted after the call.", "request_body": "-", "response_shape": "{ ... }", "mutates_state": "yes", "example": "/api/voice/transcribe"},
 ]
 
 
