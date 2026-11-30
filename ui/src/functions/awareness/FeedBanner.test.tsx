@@ -97,3 +97,28 @@ describe("FeedBanner loading and empty states", () => {
     expect(screen.queryByText(/No critical stories/)).toBeNull();
   });
 });
+
+describe("FeedBanner meta line", () => {
+  beforeEach(() => {
+    window.sessionStorage.clear();
+  });
+  afterEach(() => {
+    cleanup();
+    window.sessionStorage.clear();
+  });
+
+  it("shows no placeholder when the lead has no publisher or time", () => {
+    const rows = [row("lead", { importance: 92, publisher: undefined, published_at: undefined })];
+    const { container } = render(<FeedBanner rows={rows} windowLabel="24h" available />);
+    const meta = container.querySelector(".aw-banner__meta");
+    expect(meta).toBeNull();
+    expect(container.textContent).not.toContain("--:--");
+  });
+
+  it("names the publisher and the UTC time when both are known", () => {
+    const rows = [row("lead", { importance: 92, publisher: "Reuters", published_at: "2026-11-29T10:05:00Z" })];
+    const { container } = render(<FeedBanner rows={rows} windowLabel="24h" available />);
+    expect(container.querySelector(".aw-banner__meta")?.textContent).toMatch(/^Reuters, 10:05 UTC/);
+  });
+});
+

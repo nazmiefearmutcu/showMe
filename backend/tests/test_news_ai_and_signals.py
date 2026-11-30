@@ -467,6 +467,32 @@ def test_fetch_wire_page_budget_is_bounded() -> None:
     assert len(client.calls) == awareness_news.WIRE_MAX_PAGES
 
 
+def test_short_pages_with_a_cursor_are_not_taken_as_the_end_of_the_wire() -> None:
+    # The provider pages below WIRE_LIMIT and still offers a cursor; the second page then repeats
+    # the first, so the walk ends with the prior hour missing. Velocity must say so, not claim it.
+    first = [_wire_now("s1", 1 + i * 0.5, "a") for i in range(100)]  # 1 to 50.5 minutes old
+    second = [_wire_now("s1", 51 + i * 0.5, "b") for i in range(100)]  # 51 to 100.5 minutes old
+    client = _PagedWireClient({None: (first, "c1"), "c1": (second, "c1")})
+    snapshot = asyncio.run(wire_snapshot(client))
+    assert snapshot["exhausted"] is False
+    rows = [_row("r1", "Fed holds rates", 5, story_id="s1")]
+    _, block = apply_velocity(rows, snapshot)
+    assert block["velocity_available"] is False
+    assert rows[0]["velocity"] is None
+
+
+def test_a_short_wire_the_provider_ended_is_complete_and_keeps_velocity() -> None:
+    # One short page with no cursor is the whole wire: the empty prior hour is real, not missing.
+    page = [_wire_now("s1", 1 + i * 0.5, "a") for i in range(30)]
+    client = _PagedWireClient({None: (page, None)})
+    snapshot = asyncio.run(wire_snapshot(client))
+    assert snapshot["exhausted"] is True
+    rows = [_row("r1", "Fed holds rates", 5, story_id="s1")]
+    _, block = apply_velocity(rows, snapshot)
+    assert block["velocity_available"] is True
+    assert rows[0]["velocity"] is not None
+
+
 def test_analyze_router_exception_is_a_status_not_a_server_error(client, monkeypatch) -> None:
     async def boom(self, req):  # noqa: ARG001
         raise RuntimeError("provider exploded with a key sk-secret")

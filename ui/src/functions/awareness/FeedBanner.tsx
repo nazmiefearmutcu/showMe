@@ -74,6 +74,10 @@ export function FeedBanner({ rows, windowLabel, available, nowMs, onOpen }: Feed
 
   const url = safeArticleUrl(lead.url) ?? safeArticleUrl(lead.link);
   const rel = relativeTimeLabel(lead.published_at, nowMs);
+  // Only the parts the row really has: no publisher or time means no placeholder text.
+  const stamp = hhmmUtc(lead.published_at);
+  const timePart = stamp === "--:--" ? null : `${stamp} UTC${rel ? ` · ${rel} ago` : ""}`;
+  const leadMeta = [lead.publisher, timePart].filter(Boolean).join(", ");
   return (
     <div
       className="aw-banner aw-banner--critical"
@@ -87,9 +91,7 @@ export function FeedBanner({ rows, windowLabel, available, nowMs, onOpen }: Feed
       <span className="aw-banner__lead" title={lead.title}>
         {lead.title}
       </span>
-      <span className="aw-mono aw-banner__meta">
-        {lead.publisher}, {hhmmUtc(lead.published_at)} UTC{rel ? ` · ${rel} ago` : ""}
-      </span>
+      {leadMeta ? <span className="aw-mono aw-banner__meta">{leadMeta}</span> : null}
       <span className="aw-row__spacer" />
       {onOpen ? (
         <button type="button" className="aw-btn aw-btn--accent" onClick={() => onOpen(lead)}>

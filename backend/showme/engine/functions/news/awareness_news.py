@@ -328,9 +328,21 @@ async def fetch_wire(
             items.append(item)
             fresh += 1
         cursor = resp.meta.get("next_cursor") if isinstance(resp.meta, dict) else None
-        if not cursor or fresh == 0 or len(page) < WIRE_LIMIT or _wire_reaches_prior_hour(items, now):
+        # A short page is not the end of the wire while the provider still offers a cursor: a
+        # provider that pages below WIRE_LIMIT must not make the prior hour look covered.
+        if not cursor or fresh == 0 or _wire_reaches_prior_hour(items, now):
             break
     return responses, items
+
+
+def wire_exhausted(responses: list[AwarenessResponse]) -> bool:
+    """True when the provider said the wire has no further page: the last page carries no
+    ``next_cursor`` and is shorter than WIRE_LIMIT. Only then is a short wire complete by itself."""
+    if not responses:
+        return False
+    last = responses[-1]
+    cursor = last.meta.get("next_cursor") if isinstance(last.meta, dict) else None
+    return not cursor and len(last.data or []) < WIRE_LIMIT
 
 
 def attach_velocity(rows: list[dict[str, Any]], velocity: dict[str, dict[str, Any]]) -> None:
@@ -349,7 +361,12 @@ async def wire_snapshot(client: AwarenessClient) -> dict[str, Any]:
         responses, items = await fetch_wire(client)
     except AwarenessUnavailable as exc:
         return {"responses": [], "items": None, "reason": exc.reason}
-    return {"responses": responses, "items": items, "reason": None}
+    return {
+        "responses": responses,
+        "items": items,
+        "reason": None,
+        "exhausted": wire_exhausted(responses),
+    }
 
 
 def apply_velocity(
@@ -375,7 +392,14 @@ def apply_velocity(
             "wire_items": 0,
             "signals": detect_signals(rows, {}, clock),
         }
-    if not wire_covers_prior_hour(items, clock, WIRE_LIMIT):
+    exhausted = snapshot.get("exhausted")
+    if exhausted is None:
+        covered = wire_covers_prior_hour(items, clock, WIRE_LIMIT)
+    else:
+        # The provider's own end-of-wire signal decides a short wire; otherwise the oldest item must
+        # reach the prior hour, whatever the page size was.
+        covered = bool(exhausted) or _wire_reaches_prior_hour(items, clock)
+    if not covered:
         attach_velocity(rows, {})
         return list(snapshot.get("responses") or []), {
             "velocity_available": False,
