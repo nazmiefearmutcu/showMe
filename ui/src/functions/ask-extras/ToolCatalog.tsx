@@ -273,46 +273,46 @@ export function ToolCatalog({ entries: entriesProp, onUseInAsk, onAddToAgent }: 
                   data-testid="tool-catalog-row"
                   style={{ display: "flex", alignItems: "center", gap: 4, minWidth: 0 }}
                 >
-                <button
-                  type="button"
-                  aria-pressed={selected === item.code}
-                  onClick={() => {
-                    setSelected(item.code);
-                    setCopied(null);
-                    setCopyBlocked(false);
-                  }}
-                  style={{
-                    display: "flex",
-                    flex: 1,
-                    minWidth: 0,
-                    justifyContent: "space-between",
-                    gap: 8,
-                    padding: "4px 6px",
-                    fontSize: 12,
-                    background: selected === item.code ? "var(--surface-2)" : "transparent",
-                    color: "var(--text-primary)",
-                    border: "none",
-                    borderRadius: 4,
-                    textAlign: "left",
-                    cursor: "pointer",
-                  }}
-                >
-                  <span style={{ fontVariantNumeric: "tabular-nums" }}>{item.code}</span>
-                  <span
+                  <button
+                    type="button"
+                    aria-pressed={selected === item.code}
+                    onClick={() => {
+                      setSelected(item.code);
+                      setCopied(null);
+                      setCopyBlocked(false);
+                    }}
                     style={{
-                      color: "var(--text-mute)",
-                      overflow: "hidden",
-                      textOverflow: "ellipsis",
-                      whiteSpace: "nowrap",
+                      display: "flex",
+                      flex: 1,
+                      minWidth: 0,
+                      justifyContent: "space-between",
+                      gap: 8,
+                      padding: "4px 6px",
+                      fontSize: 12,
+                      background: selected === item.code ? "var(--surface-2)" : "transparent",
+                      color: "var(--text-primary)",
+                      border: "none",
+                      borderRadius: 4,
+                      textAlign: "left",
+                      cursor: "pointer",
                     }}
                   >
-                    {item.name}
-                  </span>
-                </button>
-                <ProvenanceButton
-                  subject={item.name}
-                  sources={[rowProvenance(item)]}
-                />
+                    <span style={{ fontVariantNumeric: "tabular-nums" }}>{item.code}</span>
+                    <span
+                      style={{
+                        color: "var(--text-mute)",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {item.name}
+                    </span>
+                  </button>
+                  <ProvenanceButton
+                    subject={item.name}
+                    sources={[rowProvenance(item)]}
+                  />
                 </div>
               ))}
             </div>
