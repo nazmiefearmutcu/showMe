@@ -24,9 +24,41 @@ from .base import (
     Position,
     TimeInForce,
 )
+from .public_master import MasterSymbolError, load_master
 from .rest_base import RestBroker, as_float, filter_status, position_from
 
 DEFAULT_BASE_URL = "https://tradeapi.samco.in"
+
+# Samco's public scrip master (no login), published by Samco under its developer docs. One CSV
+# row per instrument: ``exchange``, ``tradingSymbol`` (what an order names, e.g. SBIN-EQ) and
+# ``lotSize``. Orders are keyed by EXCHANGE:TRADINGSYMBOL, the same pair this index uses.
+SCRIP_MASTER_URL = "https://developers.stocknote.com/doc/ScripMaster.csv"
+_SCRIP_MASTER_KEY = "samco:scrip"
+_REQUIRED_COLUMNS = frozenset({"exchange", "tradingSymbol", "lotSize"})
+
+
+def _index_scrip_master(body: bytes) -> dict[tuple[str, str], dict[str, Any]]:
+    import csv
+    import io
+
+    try:
+        text = body.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise BrokerError("samco: instrument master is not readable text") from exc
+    reader = csv.DictReader(io.StringIO(text))
+    if not _REQUIRED_COLUMNS <= set(reader.fieldnames or []):
+        raise BrokerError("samco: instrument master has an unexpected layout")
+    index: dict[tuple[str, str], dict[str, Any]] = {}
+    for row in reader:
+        exchange = str(row.get("exchange") or "").strip().upper()
+        tsym = str(row.get("tradingSymbol") or "").strip().upper()
+        if not exchange or not tsym or (exchange, tsym) in index:
+            continue
+        index[(exchange, tsym)] = {
+            "lot_size": as_float(row.get("lotSize")),
+            "trading_symbol": tsym,
+        }
+    return index
 
 _STATUS: dict[str, OrderStatus] = {
     "COMPLETE": OrderStatus.FILLED,
@@ -100,6 +132,38 @@ class SamcoBroker(RestBroker):
             "used_margin": as_float(equity.get("marginUsed")),
             "collateral": as_float(equity.get("collateralMarginAgainstShares")),
             "currency": "INR",
+        }
+
+    async def instrument_meta(self, symbol: str) -> dict[str, Any]:
+        """Lot size for ``EXCHANGE:TRADINGSYMBOL`` from Samco's public scrip master.
+
+        A symbol the master does not list, or a row with no lot size, raises ``BrokerError``:
+        the order gate then refuses the quantity instead of passing it unchecked.
+        """
+        text = str(symbol or "").strip()
+        if ":" not in text:
+            raise MasterSymbolError("samco: symbol must be EXCHANGE:TRADINGSYMBOL, e.g. NSE:SBIN-EQ")
+        exchange, tsym = (part.strip().upper() for part in text.split(":", 1))
+        if not exchange or not tsym:
+            raise MasterSymbolError("samco: symbol must be EXCHANGE:TRADINGSYMBOL, e.g. NSE:SBIN-EQ")
+        index = await load_master(
+            _SCRIP_MASTER_KEY, SCRIP_MASTER_URL, _index_scrip_master,
+            label="samco", transport=self._transport,
+        )
+        record = index.get((exchange, tsym))
+        if record is None:
+            raise BrokerError(f"samco: {exchange}:{tsym} is not in the instrument master")
+        lot = record.get("lot_size")
+        if lot is None or lot <= 0:
+            raise BrokerError(f"samco: the instrument master has no lot size for {exchange}:{tsym}")
+        return {
+            "symbol": f"{exchange}:{tsym}",
+            "tradable": None,
+            "fractionable": None,
+            "lot_size": lot,
+            "min_order_size": None,
+            "trading_symbol": tsym,
+            "source": "samco public scrip master (lotSize)",
         }
 
     async def list_positions(self) -> list[Position]:
