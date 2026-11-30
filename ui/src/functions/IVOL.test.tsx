@@ -627,9 +627,14 @@ describe("IVOL pane — sparse local-vol 3D warning (surface-local-vol)", () => 
       ],
     };
     analytics.grids = {
-      local_vol: [
+      // The quoted IV grid is thin: 3 of 6 cells have no quote.
+      iv: [
         [0.3, null, null],
         [0.31, 0.32, null],
+      ],
+      local_vol: [
+        [0.3, 0.31, 0.32],
+        [0.31, 0.32, 0.33],
       ],
     };
     analytics.methods = { local_vol: "Dupire local vol note" };
@@ -644,7 +649,9 @@ describe("IVOL pane — sparse local-vol 3D warning (surface-local-vol)", () => 
     expect(badge.textContent).toMatch(/not extrapolated/);
   });
 
-  it("does not flag a dense local-vol grid", () => {
+  it("does not flag a dense quoted grid whose Dupire output has structural edge gaps", () => {
+    // Dupire leaves edge expiries and edge strikes null by construction. A fully quoted IV
+    // grid must not be called sparse because of those edge nulls.
     const base = livePayloadWithDelta();
     const analytics = (base.data as Record<string, unknown>).analytics as Record<string, unknown>;
     analytics.axes = {
@@ -655,9 +662,13 @@ describe("IVOL pane — sparse local-vol 3D warning (surface-local-vol)", () => 
       ],
     };
     analytics.grids = {
-      local_vol: [
+      iv: [
         [0.3, 0.31, 0.32],
         [0.31, 0.32, 0.33],
+      ],
+      local_vol: [
+        [null, null, null],
+        [null, 0.32, null],
       ],
     };
     analytics.methods = { local_vol: "Dupire local vol note" };
