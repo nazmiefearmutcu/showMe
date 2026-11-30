@@ -203,15 +203,22 @@ async def _enforce_venue_lot_size(broker: Any, symbol: str, quantity: float) -> 
         meta = await fetch(symbol)
     except NotSupported:
         return False
+    except ValueError as exc:
+        # A symbol the venue cannot address (for example a bad Dhan security id) is the caller's error.
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:  # noqa: BLE001 - an unverified lot size is a refusal, not a pass
         raise HTTPException(
             status_code=503,
             detail=f"instrument record unavailable; lot size cannot be verified: {exc}",
         ) from exc
-    reason = lot_size_error(quantity, meta.get("lot_size"), meta.get("min_order_size"))
+    lot = meta.get("lot_size")
+    minimum = meta.get("min_order_size")
+    reason = lot_size_error(quantity, lot, minimum)
     if reason:
         raise HTTPException(status_code=400, detail=reason)
-    return True
+    # Only a record that actually publishes an increment counts as checked; an empty record
+    # passes the quantity through unchecked, and the caller must report that, not "verified".
+    return bool((lot is not None and lot > 0) or (minimum is not None and minimum > 0))
 
 
 async def _equity_order_gate(

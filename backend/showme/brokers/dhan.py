@@ -39,9 +39,15 @@ _REQUIRED_MASTER_COLUMNS = frozenset({"SEM_EXM_EXCH_ID", "SEM_SEGMENT", "SEM_SMS
 _scrip_cache: dict[str, Any] = {"at": 0.0, "rows": None}
 
 
+class DhanSymbolError(BrokerError, ValueError):
+    """A symbol Dhan cannot address (not EXCHANGE_SEGMENT:SECURITY_ID). A broker error for
+    callers that expect one, and a ValueError so the order gate reports it as a bad request."""
+
+
 def _index_scrip_master(text: str) -> dict[tuple[str, str, str], dict[str, Any]]:
     """Index the master by (exchange, segment letter, security id). The first row wins."""
-    reader = csv.DictReader(io.StringIO(text))
+    # A UTF-8 byte-order mark would rename the first column and fail the layout check.
+    reader = csv.DictReader(io.StringIO(text.lstrip("﻿")))
     if not _REQUIRED_MASTER_COLUMNS.issubset(reader.fieldnames or []):
         raise BrokerError("dhan: instrument master has an unexpected layout")
     index: dict[tuple[str, str, str], dict[str, Any]] = {}
@@ -138,12 +144,12 @@ class DhanBroker(RestBroker):
         as checked).
         """
         if ":" not in symbol:
-            raise BrokerError("dhan: symbol must be EXCHANGE_SEGMENT:SECURITY_ID, e.g. NSE_EQ:1333")
+            raise DhanSymbolError("dhan: symbol must be EXCHANGE_SEGMENT:SECURITY_ID, e.g. NSE_EQ:1333")
         head, security_id = symbol.split(":", 1)
         exch, _, segment = head.partition("_")
         letter = _SEGMENT_LETTER.get(segment.strip().upper())
         if not exch or letter is None:
-            raise BrokerError(f"dhan: unknown exchange segment '{head}'")
+            raise DhanSymbolError(f"dhan: unknown exchange segment '{head}'")
         rows = await _scrip_master(self._transport)
         record = rows.get((exch.strip().upper(), letter, security_id.strip()))
         if record is None:

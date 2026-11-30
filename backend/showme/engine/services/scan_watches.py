@@ -349,6 +349,13 @@ def fire_events(watch: dict[str, Any], envelope: dict[str, Any], now: datetime) 
     newly = [] if not was_baselined else [m for m in matches if str(m["symbol"]) not in previous]
     resume_from = envelope.get("resume_from")
     cursor = all_symbols.index(str(resume_from)) if resume_from in all_symbols else 0
+    if all_symbols and resume_from is not None and len(unreached) >= len(all_symbols):
+        # Nothing was reached inside this window, so the pass would resume at the same symbols
+        # forever. Move one chunk on; the skipped block is tried again when the roster wraps.
+        from showme.strategies import scan_rules
+
+        step = int(scan_rules.SCAN_CHUNK_SIZE)
+        cursor = (int(watch.get("cursor") or 0) % len(all_symbols) + step) % len(all_symbols)
     _update(watch["id"], {
         "baseline_done": baselined,
         "covered": [] if baselined else sorted(covered),

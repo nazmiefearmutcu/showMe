@@ -158,3 +158,18 @@ def test_unreached_symbols_keep_their_previous_match_state(store):
     assert [m["symbol"] for m in events[0]["context"]["new_matches"]] == ["B"]
     assert stored["cursor"] == 2 and stored["last_coverage"]["reached"] == 2
     assert row["id"] == stored["id"]
+
+
+def test_a_pass_that_reaches_nothing_moves_the_cursor_one_chunk(store, monkeypatch):
+    symbols = ["A", "B", "C", "D", "E", "F"]
+    monkeypatch.setattr(bars_loader, "load_ohlcv", _loader({}, delay_for=set(symbols), delay=2.0))
+    monkeypatch.setattr(scan_rules, "SCAN_CHUNK_SIZE", 2)
+    monkeypatch.setattr(scan_rules, "FIRST_CHUNK_GRACE_S", 0.1)
+    monkeypatch.setattr(sw, "WATCH_PASS_BUDGET_S", 0.2)
+
+    row = sw.create_watch(_payload(symbols), now=NOW)
+    env = asyncio.run(sw.run_watch(row, now=NOW))
+    assert env["reached"] == 0 and env["resume_from"] == "A"
+    sw.fire_events(row, env, NOW)
+    # The same first chunk would be retried forever; the cursor moves one chunk on instead.
+    assert sw.list_watches()[0]["cursor"] == 2

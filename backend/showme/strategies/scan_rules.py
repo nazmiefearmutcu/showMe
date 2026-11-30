@@ -33,9 +33,9 @@ MAX_UNIVERSE_SYMBOLS = 520
 MAX_CONCURRENCY = 6
 # Symbols loaded per chunk; a budgeted scan stops between chunks.
 SCAN_CHUNK_SIZE = 60
-# Even the first chunk of a budgeted pass is bounded: it gets its share of the budget
-# plus this grace window, so a slow provider returns the symbols it reached (the rest are
-# unreached and resumed next pass) instead of holding the pass past the outer timeout.
+# Even the first chunk of a budgeted pass is bounded: it gets the rest of the budget, and
+# never less than this grace window, so a slow provider returns the symbols it reached (the
+# rest are unreached and resumed next pass) instead of holding the pass past the outer timeout.
 FIRST_CHUNK_GRACE_S = 20.0
 
 _KIND_TEXT = {

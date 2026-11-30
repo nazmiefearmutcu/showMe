@@ -113,3 +113,39 @@ def test_gate_fails_closed_when_the_master_cannot_be_read():
     with pytest.raises(HTTPException) as exc:
         asyncio.run(_enforce_venue_lot_size(broker, "NSE_EQ:1333", 1))
     assert exc.value.status_code == 503
+
+
+def test_a_byte_order_mark_on_the_master_still_indexes():
+    meta = asyncio.run(_broker(_transport(body="\ufeff" + MASTER)).instrument_meta("NSE_EQ:1333"))
+    assert meta["lot_size"] == 1.0
+
+
+def test_a_malformed_dhan_symbol_is_a_value_error_not_a_broker_outage():
+    with pytest.raises(ValueError):
+        asyncio.run(_broker(_transport()).instrument_meta("1333"))
+
+
+def test_gate_reports_a_malformed_dhan_symbol_as_a_bad_request():
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(_enforce_venue_lot_size(_broker(_transport()), "1333", 1))
+    assert exc.value.status_code == 400
+
+
+def test_gate_does_not_claim_verified_for_a_record_without_an_increment():
+    class EmptyRecord:
+        name = "fake"
+
+        async def instrument_meta(self, symbol):
+            return {"lot_size": None, "min_order_size": None}
+
+    assert asyncio.run(_enforce_venue_lot_size(EmptyRecord(), "X", 3)) is False
+
+
+def test_gate_reports_verified_for_a_published_increment():
+    class Published:
+        name = "fake"
+
+        async def instrument_meta(self, symbol):
+            return {"lot_size": 5.0, "min_order_size": None}
+
+    assert asyncio.run(_enforce_venue_lot_size(Published(), "X", 10)) is True
