@@ -2223,7 +2223,7 @@
       "why": "code not resolvable to a registry entry"
     },
     {
-      "where": "ui/src/functions/awareness/NearbyInfra.tsx:82",
+      "where": "ui/src/functions/awareness/NearbyInfra.tsx:119",
       "why": "code not resolvable to a registry entry"
     },
     {
