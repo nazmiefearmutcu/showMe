@@ -20,6 +20,14 @@ export const formatMissing = "—";
 /** A three-letter ISO 4217 code. Other codes (e.g. "USDT") cannot go to Intl.NumberFormat. */
 const ISO_4217 = /^[A-Z]{3}$/;
 
+/**
+ * The value as an ISO 4217 code, or undefined. Use it to pass a payload's own currency
+ * to formatCurrency: undefined keeps the USD-and-display-currency default.
+ */
+export function isoCurrency(value: unknown): string | undefined {
+  return typeof value === "string" && ISO_4217.test(value) ? value : undefined;
+}
+
 const isFiniteNumber = (n: unknown): n is number =>
   typeof n === "number" && Number.isFinite(n);
 

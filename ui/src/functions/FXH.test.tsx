@@ -248,7 +248,7 @@ describe("FXH pane — explicit exposure/rate inputs", () => {
       home_rate: 0.045,
     });
     const note = screen.getByRole("note", { name: /assumed defaults/i });
-    expect(note).toHaveTextContent(/exposure \$1\.00M/);
+    expect(note).toHaveTextContent(/exposure €1M/);
     expect(note).toHaveTextContent(/rates 3\.50% foreign \/ 4\.50% home/);
   });
 

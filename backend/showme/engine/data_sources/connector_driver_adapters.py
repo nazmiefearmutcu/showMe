@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import importlib
 import os
+import threading
 import time
 import uuid
 from collections.abc import Callable
@@ -412,6 +413,17 @@ def _rabbitmq_probe(get: Getter, mod: ModuleType) -> dict[str, Any]:
     return _ok("RabbitMQ", _elapsed(t0), {"connection_open": open_now})
 
 
+_MQTT_CONNACK_TIMEOUT = 10.0
+
+
+def _mqtt_reason_failed(reason_code: Any) -> bool:
+    # paho-mqtt 2.x passes a ReasonCode object; 1.x passes an int where 0 means accepted.
+    flag = getattr(reason_code, "is_failure", None)
+    if isinstance(flag, bool):
+        return flag
+    return reason_code != 0
+
+
 def _mqtt_probe(get: Getter, mod: ModuleType) -> dict[str, Any]:
     t0 = time.perf_counter()
     missing = _need(get, "SHOWME_MQTT_BROKER")
@@ -422,9 +434,27 @@ def _mqtt_probe(get: Getter, mod: ModuleType) -> dict[str, Any]:
         client = mod.Client(mod.CallbackAPIVersion.VERSION2)  # paho-mqtt 2.x
     except AttributeError:
         client = mod.Client()  # paho-mqtt 1.x
+    # A TCP connect alone does not prove a broker: only an accepted CONNACK counts as reachable.
+    connack = threading.Event()
+    refused: list[Any] = []
+
+    def on_connect(_client: Any, _userdata: Any, _flags: Any, reason_code: Any, *_rest: Any) -> None:
+        if _mqtt_reason_failed(reason_code):
+            refused.append(reason_code)
+        connack.set()
+
+    client.on_connect = on_connect
     client.connect(host, port, 10)
-    client.disconnect()
-    return _ok("MQTT broker", _elapsed(t0), {"host": host, "port": port})
+    client.loop_start()
+    try:
+        if not connack.wait(_MQTT_CONNACK_TIMEOUT):
+            raise TimeoutError("The MQTT broker did not acknowledge the connection in time.")
+    finally:
+        client.loop_stop()
+        client.disconnect()
+    if refused:
+        raise ConnectionError("The MQTT broker refused the connection.")
+    return _ok("MQTT broker", _elapsed(t0), {"host": host, "port": port, "connack": True})
 
 
 def _couchbase_probe(get: Getter, mod: ModuleType) -> dict[str, Any]:

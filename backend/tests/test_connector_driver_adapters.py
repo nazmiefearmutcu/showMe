@@ -42,6 +42,11 @@ def _duckdb_file(tmp_path) -> str:
 
 def _fake_module(name: str, overrides: dict | None = None) -> MagicMock:
     module = MagicMock(name=name)
+    if name == "paho.mqtt.client":
+        mqtt_client = MagicMock(name="mqtt_client")
+        # A broker accepts the connection: the CONNACK callback fires with success (reason code 0).
+        mqtt_client.connect.side_effect = lambda *_a, **_k: mqtt_client.on_connect(mqtt_client, None, {}, 0, None)
+        module.Client.return_value = mqtt_client
     if name == "nats":
         nc = MagicMock()
         nc.is_connected = True
@@ -174,3 +179,51 @@ def test_probe_names_cover_every_streaming_and_database_gap_from_the_audit():
         "db2", "sftp", "smb", "alibaba_oss", "couchbase", "nats", "sqs", "azure_eventhubs",
     }
     assert expected <= set(drv.PROBES)
+
+
+def test_real_duckdb_file_reaches_ready_without_any_fake(monkeypatch, tmp_path):
+    """The only driver in the dev venv is duckdb: this one call uses the real module, no fake."""
+    duckdb = pytest.importorskip("duckdb")
+    path = tmp_path / "real.duckdb"
+    con = duckdb.connect(str(path))
+    con.execute("CREATE TABLE t AS SELECT 1 AS x")
+    con.close()
+    monkeypatch.setenv("SHOWME_DUCKDB_PATH", str(path))
+    out = asyncio.run(cc.test_connector("database/duckdb"))
+    assert out["status"] == "ok", out
+    assert cc.connector_by_id("database/duckdb")["status"] == "ready"
+
+
+def _mqtt_module(reason_code, *, connack: bool = True) -> MagicMock:
+    fake = MagicMock(name="paho.mqtt.client")
+    client = MagicMock(name="mqtt_client")
+    fake.Client.return_value = client
+    fake.CallbackAPIVersion.VERSION2 = "v2"
+
+    def connect(*_a, **_k):
+        if connack:
+            client.on_connect(client, None, {}, reason_code, None)
+
+    client.connect.side_effect = connect
+    return fake
+
+
+def test_mqtt_tcp_connect_without_connack_is_not_ready(monkeypatch):
+    monkeypatch.setattr(drv, "_MQTT_CONNACK_TIMEOUT", 0.05)
+    monkeypatch.setitem(sys.modules, "paho.mqtt.client", _mqtt_module(0, connack=False))
+    result = asyncio.run(drv.run("mqtt", _getter({"SHOWME_MQTT_BROKER": "mqtt.example.test:1883"})))
+    assert result["status"] == "provider_unavailable"
+    assert "did not acknowledge" in result["reason"]
+
+
+def test_mqtt_refused_connack_is_not_ready(monkeypatch):
+    monkeypatch.setitem(sys.modules, "paho.mqtt.client", _mqtt_module(5))
+    result = asyncio.run(drv.run("mqtt", _getter({"SHOWME_MQTT_BROKER": "mqtt.example.test:1883"})))
+    assert result["status"] == "provider_unavailable"
+    assert "refused" in result["reason"]
+
+
+def test_mqtt_accepted_connack_is_ready(monkeypatch):
+    monkeypatch.setitem(sys.modules, "paho.mqtt.client", _mqtt_module(0))
+    result = asyncio.run(drv.run("mqtt", _getter({"SHOWME_MQTT_BROKER": "mqtt.example.test:1883"})))
+    assert result["status"] == "ok", result

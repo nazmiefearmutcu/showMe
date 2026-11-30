@@ -34,6 +34,7 @@ import { useTickTrend } from "@/lib/useTickTrend";
 import {
   formatCompactNumber,
   formatCurrency,
+  isoCurrency,
   formatMissing,
   formatPrice,
   formatSignedCurrency,
@@ -64,6 +65,8 @@ interface PortfolioPosition {
 }
 
 interface PortfolioData {
+  /** Base currency the portfolio totals and asset-class values are expressed in. */
+  ccy?: string;
   positions?: PortfolioPosition[];
   totals?: {
     market_value?: number;
@@ -746,7 +749,10 @@ export function Welcome() {
   const dateStamp = formatDateStamp(now, tz);
   const localTime = formatTime(now, { tz });
   const tzLabel = tz.split("/").pop()?.replace(/_/g, " ") ?? tz;
-  const totalMarketValue = formatCurrency(totals?.market_value, { compact: true });
+  // PORT expresses totals in its base currency (data.ccy). Without a valid code the
+  // amount is treated as USD and follows the display currency.
+  const portfolioCcy = isoCurrency(portfolio.data?.data?.ccy);
+  const totalMarketValue = formatCurrency(totals?.market_value, { compact: true, currency: portfolioCcy });
 
   return (
     <main className="terminal-home showme-home">
@@ -1247,6 +1253,7 @@ export function Welcome() {
                     key={label}
                     label={label}
                     value={value}
+                    currency={portfolioCcy}
                     total={totals?.market_value ?? 0}
                   />
                 ))}
@@ -1558,10 +1565,12 @@ function ExposureLine({
   label,
   value,
   total,
+  currency,
 }: {
   label: string;
   value: number;
   total: number;
+  currency?: string;
 }) {
   const pct = total > 0 ? Math.max(0, Math.min(100, (value / total) * 100)) : 0;
   return (
@@ -1569,7 +1578,7 @@ function ExposureLine({
       <div>
         <strong>{assetLabel(label)}</strong>
         <span>
-          {formatCurrency(value, { compact: true })} / {pct.toFixed(1)}%
+          {formatCurrency(value, { compact: true, currency })} / {pct.toFixed(1)}%
         </span>
       </div>
       <span className="terminal-exposure__track" aria-hidden>

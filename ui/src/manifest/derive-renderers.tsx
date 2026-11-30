@@ -18,7 +18,7 @@ import {
   type TableSchema,
   type ColumnKind,
 } from "./types";
-import { formatCompactNumber, formatCurrency, formatMissing, formatNumber, formatPercent } from "@/lib/format";
+import { formatCompactNumber, formatCurrency, formatMissing, formatNumber, formatPercent, isoCurrency } from "@/lib/format";
 
 type ManifestPayload = Record<string, unknown> | null | undefined;
 
@@ -604,9 +604,13 @@ function renderValueForKind(value: unknown, kind: ColumnKind, format: string | n
   }
   if (kind === "currency") {
     if (numberValue == null) return formatMissing;
+    // A column declares its own ISO code in unit (for example "EUR"): that amount is shown
+    // in that code and never converted. Without one it is USD and follows the display currency.
+    const declared = isoCurrency(unit);
     return formatCurrency(numberValue, {
       compact: Math.abs(numberValue) >= 1_000_000,
       fractionDigits: digits ?? 0,
+      ...(declared && declared !== "USD" ? { currency: declared } : {}),
     });
   }
   if (kind === "duration") return formatDuration(numberValue);

@@ -33,6 +33,7 @@ import {
   formatNumber,
   formatPercent,
   formatPrice,
+  isoCurrency,
 } from "@/lib/format";
 import { formatTime } from "@/lib/timezone";
 import { usePortfolioStore, type PortfolioGroup } from "@/lib/portfolio-store";
@@ -489,7 +490,7 @@ function CredentialGroup({ g }: { g: PortfolioGroup }) {
                 <td align="right" className="terminal-grid-numeric">
                   {current != null ? formatPrice(current) : formatMissing}
                 </td>
-                <td align="right" className="terminal-grid-numeric">{formatCurrency(notional, { compact: true })}</td>
+                <td align="right" className="terminal-grid-numeric">{formatCurrency(notional, { compact: true, currency: isoCurrency(g.account?.currency) })}</td>
                 <td
                   align="right"
                   className="terminal-grid-numeric"

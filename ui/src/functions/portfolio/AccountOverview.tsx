@@ -114,7 +114,7 @@ function buildAccountColumns(
       width: 110,
       align: "right",
       numeric: true,
-      render: (row) => <span className="portfolio-analytics-num">{fmtMoney(row.cash)}</span>,
+      render: (row) => <span className="portfolio-analytics-num">{fmtMoney(row.cash, false, rowCurrency(row))}</span>,
     });
   }
   if (hasMargin) {
@@ -124,7 +124,7 @@ function buildAccountColumns(
       width: 110,
       align: "right",
       numeric: true,
-      render: (row) => <span className="portfolio-analytics-num">{fmtMoney(row.margin)}</span>,
+      render: (row) => <span className="portfolio-analytics-num">{fmtMoney(row.margin, false, rowCurrency(row))}</span>,
     });
   }
   columns.push(
@@ -241,6 +241,17 @@ const POSITION_COLUMNS: DataGridColumn<Row>[] = [
   },
 ];
 
+/**
+ * Total market value over positions. Values are summed in each position's own currency:
+ * one currency is shown in that code; mixed currencies are a plain number with a "mixed" note.
+ */
+function accountTotalText(total: number | null, positions: Row[]): string {
+  if (total == null) return formatMissing;
+  const currencies = Array.from(new Set(positions.map((p) => rowCurrency(p) ?? "USD")));
+  if (currencies.length === 1) return formatCurrency(total, { currency: currencies[0] });
+  return `${formatNumber(total, 0)} mixed`;
+}
+
 export function AccountOverviewPane({ code }: FunctionPaneProps) {
   const { state, data, error, refetch } = useFunction<AcctPayload>({ code });
   // Live adoption (campaign 2026-09-11): marks roll server-side only, so the
@@ -330,6 +341,10 @@ export function AccountOverviewPane({ code }: FunctionPaneProps) {
     return null;
   }, [cross, summary]);
 
+  // Market values are summed in each position's own currency. One currency is shown
+  // in that currency; mixed currencies are shown as a plain number with a "mixed" note.
+  const totalMvText = accountTotalText(totalMv, positions);
+
   const totalUnrealized = useMemo(() => {
     let total = 0;
     let seen = false;
@@ -384,7 +399,7 @@ export function AccountOverviewPane({ code }: FunctionPaneProps) {
           <section className="portfolio-analytics-summary">
             <div className="portfolio-analytics-summary__hero">
               <span className="portfolio-analytics-label">Total market value</span>
-              <strong>{totalMv == null ? formatMissing : formatCurrency(totalMv)}</strong>
+              <strong>{totalMvText}</strong>
               <span>
                 {accounts.length} account(s) · {positions.length} position(s)
               </span>
