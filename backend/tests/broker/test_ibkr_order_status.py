@@ -1,4 +1,4 @@
-"""Order status by id: IBKR reads the gateway's order list; other adapters say NotSupported.
+"""Order status by id: IBKR reads the gateway order list; other adapters search their own listings.
 
 The gateway is an httpx MockTransport, so nothing reaches the network. An id the
 gateway does not list is None, never a guessed status.
@@ -11,7 +11,7 @@ from typing import Any
 import httpx
 import pytest
 
-from showme.brokers.base import BrokerError, NotSupported, OrderStatus
+from showme.brokers.base import BrokerError, OrderStatus
 from showme.brokers.ibkr import IBKRBroker
 from showme.brokers.paper import PaperBroker
 
@@ -66,7 +66,8 @@ def test_ibkr_blank_order_id_is_refused_before_any_call():
     assert calls == []
 
 
-def test_paper_broker_says_lookup_is_not_supported_instead_of_guessing():
+def test_paper_broker_looks_an_id_up_in_its_own_listings_and_never_guesses():
+    # The base default now searches the venue's own open and closed listings, so the
+    # PAPER book answers from its records. An id it does not list is None, not a guess.
     broker = PaperBroker()
-    with pytest.raises(NotSupported, match="not supported"):
-        _run(broker.get_order("anything"))
+    assert _run(broker.get_order("anything")) is None

@@ -31,6 +31,8 @@ MAX_SYMBOLS = 40
 # A named universe (index roster) may be scanned in full; a hand-typed list keeps MAX_SYMBOLS.
 MAX_UNIVERSE_SYMBOLS = 520
 MAX_CONCURRENCY = 6
+# Symbols loaded per chunk; a budgeted scan stops between chunks.
+SCAN_CHUNK_SIZE = 60
 
 _KIND_TEXT = {
     "crosses_above": "crosses above",
@@ -125,6 +127,7 @@ class ScanSummary:
     symbols: list[str]
     matches: list[dict[str, Any]] = field(default_factory=list)
     failures: list[dict[str, str]] = field(default_factory=list)
+    unreached: list[str] = field(default_factory=list)
     sources: list[str] = field(default_factory=list)
 
 
@@ -136,8 +139,16 @@ async def scan_symbols(
     rules: list[Rule],
     logic: str,
     loader: Any | None = None,
+    budget_s: float | None = None,
+    chunk_size: int | None = None,
 ) -> ScanSummary:
     """Load bars per symbol (bounded concurrency) and evaluate the rule set.
+
+    Symbols are loaded in chunks of ``chunk_size``. When ``budget_s`` is set no
+    new chunk starts after the budget is spent, and a chunk still loading when the
+    budget runs out is cancelled: those symbols are listed under ``unreached``
+    (not evaluated, never "no match") so a background watch can resume from there
+    on its next pass instead of losing a whole roster run to one timeout.
 
     ``loader`` defaults to ``bars_loader.load_ohlcv``; tests pass a fake so no
     network is touched.
@@ -147,6 +158,8 @@ async def scan_symbols(
 
     summary = ScanSummary(symbols=list(symbols))
     gate = asyncio.Semaphore(MAX_CONCURRENCY)
+    loop = asyncio.get_running_loop()
+    started = loop.time()
 
     async def one(sym: str) -> tuple[str, Any]:
         async with gate:
@@ -155,9 +168,32 @@ async def scan_symbols(
             except Exception as exc:  # noqa: BLE001 - provider failures are named, not raised
                 return sym, exc
 
-    results = await asyncio.gather(*(one(s) for s in symbols))
+    loaded: dict[str, Any] = {}
+    size = max(1, int(chunk_size if chunk_size is not None else SCAN_CHUNK_SIZE))
+    for offset in range(0, len(symbols), size):
+        if budget_s is not None and loaded and loop.time() - started >= budget_s:
+            break
+        chunk = symbols[offset:offset + size]
+        tasks = [asyncio.ensure_future(one(sym)) for sym in chunk]
+        # The first chunk always runs to completion, so every pass makes progress.
+        timeout = None if (budget_s is None or not loaded) else max(0.0, budget_s - (loop.time() - started))
+        done, pending = await asyncio.wait(tasks, timeout=timeout)
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+        for task in done:
+            sym, load = task.result()
+            loaded[sym] = load
+        if pending:
+            break
+
+    summary.unreached = [sym for sym in symbols if sym not in loaded]
     sources: dict[str, None] = {}
-    for sym, load in results:
+    for sym in symbols:
+        if sym not in loaded:
+            continue
+        load = loaded[sym]
         if isinstance(load, Exception):
             summary.failures.append({"symbol": sym, "reason": f"{type(load).__name__}: {load}"})
             continue
@@ -191,12 +227,14 @@ def scan_envelope(
 ) -> dict[str, Any]:
     """The JSON body the route returns. Status is ``partial`` when some symbols
     could not be loaded, so a reader never mistakes missing data for no match."""
-    scanned = len(summary.symbols) - len(summary.failures)
+    unreached = list(summary.unreached)
+    reached = len(summary.symbols) - len(unreached)
+    scanned = reached - len(summary.failures)
     if not summary.symbols:
         status = "empty"
-    elif summary.failures and scanned == 0:
+    elif reached > 0 and summary.failures and scanned == 0:
         status = "provider_unavailable"
-    elif summary.failures:
+    elif summary.failures or unreached:
         status = "partial"
     else:
         status = "ok"
@@ -207,7 +245,10 @@ def scan_envelope(
         "logic": logic,
         "rules": [describe_rule(r) for r in rules],
         "requested": len(summary.symbols),
+        "reached": reached,
         "scanned": scanned,
+        "unreached": unreached,
+        "resume_from": unreached[0] if unreached else None,
         "matched": len(summary.matches),
         "matches": summary.matches,
         "failures": summary.failures,

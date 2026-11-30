@@ -143,6 +143,26 @@ def _require_typed_confirmation(broker: Any, provided: str) -> None:
         )
 
 
+def _is_paper_broker(broker: Any) -> bool:
+    """PAPER books (single and portfolio) take every product type and are not venue-gated."""
+    from showme.brokers.paper import PaperBroker
+
+    name = str(getattr(broker, "name", "") or "")
+    return isinstance(broker, PaperBroker) or name == "paper" or name.startswith("paper:")
+
+
+def _venue_product_types(broker: Any) -> tuple[str, ...]:
+    """Product types a broker places. PAPER and Alpaca return the full set: Alpaca's
+    real offer depends on the account (see ``supported_product_types``)."""
+    from showme.brokers.alpaca import AlpacaPaperBroker
+    from showme.brokers.equity_order import PRODUCT_TYPES
+
+    if _is_paper_broker(broker) or isinstance(broker, AlpacaPaperBroker):
+        return PRODUCT_TYPES
+    declared = getattr(broker, "PRODUCT_TYPES", ("delivery",))
+    return tuple(str(item) for item in declared) or ("delivery",)
+
+
 async def _equity_order_gate(
     broker: Any,
     symbol: str,
@@ -167,7 +187,20 @@ async def _equity_order_gate(
         product_type = normalise_product_type(raw_product_type)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if _is_paper_broker(broker):
+        return product_type
     if not isinstance(broker, AlpacaPaperBroker):
+        # Every other venue: the adapter must place this product type, or the order
+        # would go out under a label the venue does not use.
+        offered_here = _venue_product_types(broker)
+        if product_type not in offered_here:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"product type '{product_type}' is not placed by {broker.name}; "
+                    f"this venue places: {', '.join(offered_here)}"
+                ),
+            )
         return product_type
     account: dict[str, Any] | None = None
     try:
@@ -305,6 +338,62 @@ def register(app: FastAPI, deps: AppDeps) -> None:
             }
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @router.get("/api/broker/product-types")
+    async def broker_product_types(name: str | None = None) -> dict[str, Any]:
+        """Equity product types this venue places, read from the adapter's own declaration.
+
+        Alpaca's real offer depends on its account; the order preview gives that answer.
+        """
+        from showme.brokers import get_broker
+        from showme.brokers.alpaca import AlpacaPaperBroker
+
+        try:
+            broker = get_broker(name)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        if isinstance(broker, AlpacaPaperBroker):
+            source = "Alpaca offers product types by account; see the order preview"
+        elif _is_paper_broker(broker):
+            source = "PAPER book: every product type is simulated"
+        else:
+            source = f"declared by the {broker.name} adapter from the product code it sends"
+        return {"broker": broker.name, "product_types": list(_venue_product_types(broker)), "source": source}
+
+    @router.get("/api/broker/orders/{order_id}")
+    async def broker_order_status(order_id: str, name: str | None = None) -> dict[str, Any]:
+        """Status of one order by its broker id, from the broker's own record.
+
+        Alpaca and IBKR answer with a by-id request; other venues are searched in
+        their open and closed listings. An id the venue no longer lists is a 404
+        with the reason, never a guessed status.
+        """
+        from showme.brokers import get_broker
+        from showme.brokers.base import BrokerError, NotSupported
+        from showme.brokers.order_meta import enrich_rows
+
+        try:
+            broker = get_broker(name)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        wanted = str(order_id or "").strip()
+        if not wanted:
+            raise HTTPException(status_code=400, detail="order id is required")
+        try:
+            order = await broker.get_order(wanted)
+        except NotSupported as exc:
+            raise HTTPException(status_code=501, detail=str(exc)) from exc
+        except BrokerError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        if order is None:
+            raise HTTPException(
+                status_code=404,
+                detail=f"{broker.name} no longer lists order {wanted}; its status is unknown",
+            )
+        row = enrich_rows(broker.name, [order.to_dict()])[0]
+        return {"broker": broker.name, "order": row, "source": f"{broker.name} order record"}
 
     @router.post("/api/broker/orders")
     async def broker_submit_order(payload: OrderRequest) -> dict[str, Any]:

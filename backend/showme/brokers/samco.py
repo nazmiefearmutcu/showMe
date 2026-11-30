@@ -71,6 +71,9 @@ def _ok(payload: Any, action: str) -> dict[str, Any]:
 
 class SamcoBroker(RestBroker):
     name = "samco"
+    # The request builder always sends productType MIS (intraday); a delivery order is refused
+    # by the route instead of being sent as intraday under a delivery label.
+    PRODUCT_TYPES = ("intraday",)
     base_url = DEFAULT_BASE_URL
     required_secrets = ("session_token",)
 

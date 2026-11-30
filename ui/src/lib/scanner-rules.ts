@@ -85,6 +85,13 @@ export interface ScanWatch {
   last_failures: number;
   matched: string[];
   armed: boolean;
+  /** Next position in the roster; a pass that ran out of time resumes here. */
+  cursor?: number;
+  /** Symbols attempted since the watch was saved, until the first full sweep completes. */
+  covered?: string[];
+  /** False until the first complete sweep of the roster; no match is logged before it. */
+  baseline_done?: boolean;
+  last_coverage?: { requested: number; reached: number; scanned: number; baseline_done: boolean } | null;
 }
 
 export interface ScanWatchList {

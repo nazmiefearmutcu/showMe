@@ -201,9 +201,13 @@ function _ticketToBody(t: TicketState): Record<string, unknown> {
   if (t.product) body.product = t.product;
   if (t.lotSize != null) body.lot_size = t.lotSize;
   if (t.orderType === "market" && t.referencePrice != null) body.limit_price = t.referencePrice;
-  // Every equity submit states its product type; the server checks it against
-  // the account and refuses one the account does not offer.
-  if (t.productType && isAlpacaBrokerName(t.brokerName)) body.product_type = t.productType;
+  // Alpaca tickets always state their product type. Other venues state it only when it
+  // is not the default: the server reads an absent product type as delivery and checks
+  // every type against the venue (the adapter's declared product types), so a delivery
+  // order keeps the exact body it always had and an intraday one is never sent unlabelled.
+  if (t.productType && (isAlpacaBrokerName(t.brokerName) || t.productType !== "delivery")) {
+    body.product_type = t.productType;
+  }
   return body;
 }
 

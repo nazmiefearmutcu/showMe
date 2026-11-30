@@ -33,6 +33,7 @@ import {
 import { useQuote } from "@/lib/market-data";
 import { formatPrice } from "@/lib/format";
 import { isAlpacaBrokerName } from "@/lib/equity-order-preview";
+import { useVenueProductTypes, type VenueProductType } from "@/lib/venue-product-types";
 import { EquityOrderPreview } from "./EquityOrderPreview";
 
 interface Props {
@@ -160,6 +161,20 @@ export function OrderTicket({ credentialId, brokerName, accountLabel }: Props) {
     setField("reduceOnly", false);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- reset once per scope change
   }, [isMyTicket, marginCapable]);
+
+  // Live non-Alpaca venues declare the product types they place (server-side). A venue
+  // that places one type gets that type automatically; one that places several shows a
+  // Product select. Alpaca keeps its own preview (account-dependent offer).
+  const venueTypes = useVenueProductTypes(
+    isMyTicket && ticket != null && !isAlpacaBrokerName(brokerName) ? brokerName : null,
+  );
+  const venueTypesKey = venueTypes.types.join(",");
+  useEffect(() => {
+    if (!isMyTicket || !ticket || venueTypes.status !== "ready") return;
+    if (venueTypes.types.includes(ticket.productType ?? "delivery")) return;
+    setField("productType", venueTypes.types[0]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by the declared list, not its identity
+  }, [isMyTicket, venueTypes.status, venueTypesKey, ticket?.productType]);
 
   if (!isMyTicket) {
     return (
@@ -398,6 +413,24 @@ export function OrderTicket({ credentialId, brokerName, accountLabel }: Props) {
         <div className="order-ticket__hint" data-testid="order-ticket-margin-note">
           Leverage, margin mode and reduce-only are PAPER-only. This live order is sent without them.
         </div>
+      )}
+
+      {!isAlpacaBrokerName(brokerName) && venueTypes.status === "ready" && venueTypes.types.length > 1 && (
+        <label className="order-ticket__field">
+          <span>Product</span>
+          <select
+            value={t.productType ?? "delivery"}
+            onChange={(e) => setField("productType", e.target.value as VenueProductType)}
+            data-testid="venue-product-type"
+            title={venueTypes.source ?? undefined}
+          >
+            {venueTypes.types.map((name) => (
+              <option key={name} value={name}>
+                {name}
+              </option>
+            ))}
+          </select>
+        </label>
       )}
 
       {isAlpacaBrokerName(brokerName) && (

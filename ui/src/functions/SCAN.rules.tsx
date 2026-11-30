@@ -740,6 +740,12 @@ export function ScanRulePanel({ universes }: { universes: UniverseSummary[] }) {
                       {describeSaved(s)} · every {s.interval_minutes} min · next run{" "}
                       {s.enabled ? whenText(s.next_run_at) : "paused"} · last run{" "}
                       {whenText(s.last_run_at)} · {s.matched.length} matched
+                      {s.baseline_done === false && s.symbols.length > 0
+                        ? ` · baseline ${(s.covered ?? []).length} of ${s.symbols.length} symbols (no alerts until complete)`
+                        : ""}
+                      {s.last_coverage && s.last_coverage.reached < s.last_coverage.requested
+                        ? ` · last pass reached ${s.last_coverage.reached} of ${s.last_coverage.requested}; resumes next pass`
+                        : ""}
                       {s.last_error ? ` · last run failed: ${s.last_error}` : ""}
                     </span>
                   </span>

@@ -298,6 +298,24 @@ describe("ScanRulePanel", () => {
     expect(await screen.findByText(/Watch not saved: at most 20 scan watches/)).toBeTruthy();
   });
 
+  it("shows baseline coverage and a resuming pass for a roster watch that is not complete yet", async () => {
+    mockedFetchWatches.mockResolvedValue({
+      ...WATCH_LIST_EMPTY,
+      rows: [
+        watchRow({
+          symbols: ["A", "B", "C", "D"],
+          baseline_done: false,
+          covered: ["A", "B"],
+          last_coverage: { requested: 4, reached: 2, scanned: 2, baseline_done: false },
+        }),
+      ],
+      count: 1,
+    });
+    render(<ScanRulePanel universes={UNIVERSES} />);
+    expect(await screen.findByText(/baseline 2 of 4 symbols \(no alerts until complete\)/)).toBeTruthy();
+    expect(screen.getByText(/last pass reached 2 of 4; resumes next pass/)).toBeTruthy();
+  });
+
   it("states that the background evaluator is off when no watch can run", async () => {
     mockedFetchWatches.mockResolvedValue({ ...WATCH_LIST_EMPTY, rows: [watchRow()], count: 1 });
     render(<ScanRulePanel universes={UNIVERSES} />);

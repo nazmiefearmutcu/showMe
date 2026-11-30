@@ -32,6 +32,10 @@ DEFAULT_INTERVAL_MINUTES = 60
 MAX_INTERVAL_MINUTES = 24 * 60
 MAX_WATCHES = 20
 WATCH_INTERVALS = ("1d", "1h")
+# Time a single background pass may spend loading bars. A roster larger than what
+# fits is continued on the next pass from ``cursor`` (see run_watch / fire_events),
+# so a slow provider never discards the symbols already loaded.
+WATCH_PASS_BUDGET_S = 100.0
 _LOGIC = ("all", "any")
 _NAME_MAX = 80
 
@@ -213,6 +217,10 @@ def create_watch(payload: dict[str, Any], now: datetime | None = None) -> dict[s
             "last_sources": [],
             "last_failures": 0,
             "matched": [],
+            "cursor": 0,
+            "covered": [],
+            "baseline_done": False,
+            "last_coverage": None,
         }
         rows.insert(0, row)
         _write(rows)
@@ -280,12 +288,15 @@ async def run_watch(watch: dict[str, Any], now: datetime | None = None) -> dict[
         raise ScanWatchError("the watch has no symbols to scan")
     indicators = [IndicatorRef.model_validate(x) for x in watch.get("indicators") or []]
     rules = [Rule.model_validate(x) for x in watch.get("rules") or []]
+    cursor = int(watch.get("cursor") or 0) % len(symbols)
+    ordered = symbols[cursor:] + symbols[:cursor]
     summary = await scan_symbols(
-        symbols,
+        ordered,
         interval=str(watch.get("interval") or "1d"),
         indicators=indicators,
         rules=rules,
         logic=str(watch.get("logic") or "all"),
+        budget_s=WATCH_PASS_BUDGET_S,
     )
     return scan_envelope(
         universe=watch.get("universe"),
@@ -321,13 +332,33 @@ def fire_events(watch: dict[str, Any], envelope: dict[str, Any], now: datetime) 
         })
         return []
     matches = [m for m in envelope.get("matches") or [] if isinstance(m, dict) and m.get("symbol")]
-    previous = set(watch.get("matched") or [])
-    # The first SUCCESSFUL run is the baseline: a failed run before it must not
-    # turn the first real run into a flood of "new" matches.
-    baseline = not watch.get("baseline_done")
-    newly = [] if baseline else [m for m in matches if str(m["symbol"]) not in previous]
+    all_symbols = [str(x) for x in watch.get("symbols") or []]
+    unreached = {str(x) for x in envelope.get("unreached") or []}
+    failed = {str(f.get("symbol")) for f in envelope.get("failures") or [] if isinstance(f, dict)}
+    matched_now = [str(m["symbol"]) for m in matches]
+    matched_set = set(matched_now)
+    previous_matched = [str(x) for x in watch.get("matched") or []]
+    # A symbol that was not evaluated this pass (not reached, or no bars) keeps its
+    # previous state: missing data is neither a new match nor a cleared one.
+    held = [sym for sym in previous_matched if sym in (unreached | failed) and sym not in matched_set]
+    previous = set(previous_matched)
+    # The first COMPLETE sweep of the roster is the baseline: its matches are stored, not logged.
+    was_baselined = bool(watch.get("baseline_done"))
+    covered = set(str(x) for x in watch.get("covered") or []) | (set(all_symbols) - unreached)
+    baselined = was_baselined or (bool(all_symbols) and set(all_symbols) <= covered)
+    newly = [] if not was_baselined else [m for m in matches if str(m["symbol"]) not in previous]
+    resume_from = envelope.get("resume_from")
+    cursor = all_symbols.index(str(resume_from)) if resume_from in all_symbols else 0
     _update(watch["id"], {
-        "baseline_done": True,
+        "baseline_done": baselined,
+        "covered": [] if baselined else sorted(covered),
+        "cursor": cursor,
+        "last_coverage": {
+            "requested": len(all_symbols),
+            "reached": len(all_symbols) - len(unreached),
+            "scanned": int(envelope.get("scanned") or 0),
+            "baseline_done": baselined,
+        },
         "last_run_at": _now_iso(now),
         "last_error": None,
         "last_error_at": None,
@@ -335,7 +366,7 @@ def fire_events(watch: dict[str, Any], envelope: dict[str, Any], now: datetime) 
         "last_as_of": envelope.get("as_of"),
         "last_sources": list(envelope.get("sources") or []),
         "last_failures": len(envelope.get("failures") or []),
-        "matched": [str(m["symbol"]) for m in matches],
+        "matched": matched_now + held,
     })
     if not newly:
         return []
