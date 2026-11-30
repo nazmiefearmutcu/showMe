@@ -10,6 +10,7 @@ import { useEffect, useState } from "react";
 import { Pill } from "@/design-system";
 import {
   fetchLlmConfig,
+  LLM_CONFIG_CHANGED_EVENT,
   type LlmConfigResponse,
   type LlmProvider,
 } from "@/lib/llm-config-api";
@@ -53,6 +54,15 @@ type LoadState =
 
 export function LlmStatusPill() {
   const [state, setState] = useState<LoadState>({ status: "loading" });
+  // Bumped when Preferences changes the provider, model or a key, so the pill re-reads.
+  const [revision, setRevision] = useState(0);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onChanged = () => setRevision((n) => n + 1);
+    window.addEventListener(LLM_CONFIG_CHANGED_EVENT, onChanged);
+    return () => window.removeEventListener(LLM_CONFIG_CHANGED_EVENT, onChanged);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -71,7 +81,7 @@ export function LlmStatusPill() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [revision]);
 
   if (state.status === "loading") return null;
   if (state.status === "error") {

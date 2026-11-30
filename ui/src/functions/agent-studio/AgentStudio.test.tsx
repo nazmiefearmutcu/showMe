@@ -33,6 +33,7 @@ const MEMORY: studio.StudioMemoryEntry = {
   type: "preference",
   text: "prefers EU banks",
   enabled: true,
+  source: "manual",
   created_at: "2026-11-01T00:00:00+00:00",
 };
 
@@ -192,6 +193,43 @@ describe("AgentStudio — memory", () => {
     expect(screen.getByRole("list", { name: "Memory entries" })).toHaveTextContent(
       "prefers EU banks",
     );
+  });
+
+  it("edits an entry's type and text in place and keeps the list in step", async () => {
+    const update = vi
+      .spyOn(studio, "updateStudioMemory")
+      .mockResolvedValue({ ...MEMORY, text: "prefers EU and UK banks", type: "fact" });
+    render(<AgentStudio hidden={false} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Memory" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Edit memory: prefers EU banks" }));
+    fireEvent.change(screen.getByLabelText("Entry type"), { target: { value: "fact" } });
+    fireEvent.change(screen.getByLabelText("Entry text"), {
+      target: { value: "prefers EU and UK banks" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(update).toHaveBeenCalledWith("m1", { type: "fact", text: "prefers EU and UK banks" }),
+    );
+  });
+
+  it("cancelling an edit leaves the entry untouched", async () => {
+    const update = vi.spyOn(studio, "updateStudioMemory");
+    render(<AgentStudio hidden={false} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Memory" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Edit memory: prefers EU banks" }));
+    fireEvent.change(screen.getByLabelText("Entry text"), { target: { value: "changed" } });
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(update).not.toHaveBeenCalled();
+    expect(screen.getByRole("list", { name: "Memory entries" })).toHaveTextContent("prefers EU banks");
+  });
+
+  it("shows where an entry came from", async () => {
+    vi.spyOn(studio, "listStudioMemory").mockResolvedValue([
+      { ...MEMORY, id: "m4", text: "saved answer", source: "ask" },
+    ]);
+    render(<AgentStudio hidden={false} />);
+    fireEvent.click(screen.getByRole("tab", { name: "Memory" }));
+    expect(await screen.findByText("from an answer")).toBeInTheDocument();
   });
 
   it("clears all only after confirmation", async () => {

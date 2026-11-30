@@ -11,6 +11,9 @@ export interface AgentSignal {
   score: number;
 }
 
+/** Where one evidence row's data came from. Null means the function reported no mode. */
+export type AgentDataMode = "live" | "cached" | "synthetic";
+
 export interface AgentFunctionEvidence {
   code: string;
   category: string;
@@ -22,6 +25,11 @@ export interface AgentFunctionEvidence {
   fallback: boolean;
   elapsed_ms: number;
   signals: AgentSignal[];
+  /** Live or cached real output, the synthetic probe, or null when the function reported no mode. */
+  data_mode?: AgentDataMode | null;
+  /** Live: when the output was fetched. Cached: when it was first fetched. Null when unknown. */
+  as_of?: string | null;
+  from_cache?: boolean;
 }
 
 /**

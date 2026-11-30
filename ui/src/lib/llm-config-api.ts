@@ -73,12 +73,25 @@ export function fetchLlmConfig(): Promise<LlmConfigResponse> {
   return sidecarFetch<LlmConfigResponse>("/api/llm/config");
 }
 
-export function saveLlmConfig(patch: Partial<LlmSettings>): Promise<LlmConfigResponse> {
-  return sidecarFetch<LlmConfigResponse>("/api/llm/config", {
+/**
+ * Fired on window after the active provider, model or a provider key changes, so
+ * the header pills (ASK, AGENT) re-read the configuration without a reload.
+ */
+export const LLM_CONFIG_CHANGED_EVENT = "showme:llm-config-changed";
+
+function announceLlmConfigChanged(): void {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(new Event(LLM_CONFIG_CHANGED_EVENT));
+}
+
+export async function saveLlmConfig(patch: Partial<LlmSettings>): Promise<LlmConfigResponse> {
+  const next = await sidecarFetch<LlmConfigResponse>("/api/llm/config", {
     method: "PUT",
     headers: JSON_HEADERS,
     body: JSON.stringify(patch),
   });
+  announceLlmConfigChanged();
+  return next;
 }
 
 export function fetchLlmModels(
@@ -106,19 +119,23 @@ export function fetchKeys(): Promise<KeysResponse> {
   return sidecarFetch<KeysResponse>("/api/keys");
 }
 
-export function saveKey(id: string, value: string): Promise<KeyStatus> {
-  return sidecarFetch<KeyStatus>(`/api/keys/${encodeURIComponent(id)}`, {
+export async function saveKey(id: string, value: string): Promise<KeyStatus> {
+  const status = await sidecarFetch<KeyStatus>(`/api/keys/${encodeURIComponent(id)}`, {
     method: "PUT",
     headers: JSON_HEADERS,
     body: JSON.stringify({ value }),
   });
+  announceLlmConfigChanged();
+  return status;
 }
 
-export function deleteKey(id: string): Promise<{ deleted: boolean; status: KeyStatus }> {
-  return sidecarFetch<{ deleted: boolean; status: KeyStatus }>(
+export async function deleteKey(id: string): Promise<{ deleted: boolean; status: KeyStatus }> {
+  const res = await sidecarFetch<{ deleted: boolean; status: KeyStatus }>(
     `/api/keys/${encodeURIComponent(id)}`,
     { method: "DELETE" },
   );
+  announceLlmConfigChanged();
+  return res;
 }
 
 export interface KeyTestResult {

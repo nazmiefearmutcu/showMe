@@ -41,6 +41,8 @@ _PLACEHOLDER_RE = re.compile(r"\{([A-Z][A-Z0-9_]{1,19})\}")
 MIN_SCHEDULE_MINUTES = 5
 MAX_SCHEDULE_MINUTES = 7 * 24 * 60
 MEMORY_TYPES = ("preference", "fact", "note")
+# Where an entry came from: typed by the user (default), saved from an ASK answer, or noted from an agent run.
+MEMORY_SOURCES = ("manual", "ask", "agent_run")
 MODELS = ("none", "claude-haiku", "gpt-4o-mini")
 # parallel: every member runs at once and keeps its own trace.
 # leader: a leader model delegates to members and synthesises (deterministic fallback without a key).
@@ -565,33 +567,70 @@ class StudioStore:
     # -- memory ------------------------------------------------------------
     def list_memory(self) -> list[dict[str, Any]]:
         with self._lock:
-            return list(self._load()["memory"])
+            rows = list(self._load()["memory"])
+        # Rows written before the source field existed read as typed by the user.
+        return [{**row, "source": row.get("source") or "manual"} for row in rows]
+
+    @staticmethod
+    def _clean_memory_fields(payload: dict[str, Any], *, partial: bool) -> dict[str, str]:
+        """Validated ``type``/``text`` from a payload. A partial update only checks the fields it carries."""
+        clean: dict[str, str] = {}
+        if not partial or "type" in payload:
+            mtype = str(payload.get("type") or "note").strip().lower()
+            if mtype not in MEMORY_TYPES:
+                raise StudioError(f"memory type must be one of: {', '.join(MEMORY_TYPES)}")
+            clean["type"] = mtype
+        if not partial or "text" in payload:
+            text = str(payload.get("text") or "").strip()
+            if not text:
+                raise StudioError("memory text is required")
+            if len(text) > MAX_MEMORY_TEXT_CHARS:
+                raise StudioError(f"memory text must be at most {MAX_MEMORY_TEXT_CHARS} characters")
+            clean["text"] = text
+        return clean
 
     def add_memory(self, payload: Any) -> dict[str, Any]:
         if not isinstance(payload, dict):
             raise StudioError("memory entry must be a JSON object")
-        mtype = str(payload.get("type") or "note").strip().lower()
-        if mtype not in MEMORY_TYPES:
-            raise StudioError(f"memory type must be one of: {', '.join(MEMORY_TYPES)}")
-        text = str(payload.get("text") or "").strip()
-        if not text:
-            raise StudioError("memory text is required")
-        if len(text) > MAX_MEMORY_TEXT_CHARS:
-            raise StudioError(f"memory text must be at most {MAX_MEMORY_TEXT_CHARS} characters")
+        clean = self._clean_memory_fields(payload, partial=False)
+        source = str(payload.get("source") or "manual").strip().lower()
+        if source not in MEMORY_SOURCES:
+            raise StudioError(f"memory source must be one of: {', '.join(MEMORY_SOURCES)}")
         with self._lock:
             data = self._load()
             if len(data["memory"]) >= MAX_MEMORY_ENTRIES:
                 raise StudioError(f"memory is full ({MAX_MEMORY_ENTRIES} entries)")
+            stamp = now_iso()
             row = {
                 "id": _new_id(),
-                "type": mtype,
-                "text": text,
+                **clean,
+                "source": source,
                 "enabled": bool(payload.get("enabled", True)),
-                "created_at": now_iso(),
+                "created_at": stamp,
+                "updated_at": stamp,
             }
             data["memory"].append(row)
             self._save(data)
         return row
+
+    def update_memory(self, entry_id: str, payload: Any) -> dict[str, Any]:
+        """Edit an entry's type and/or text in place. The source and creation time never change."""
+        _check_id(entry_id)
+        if not isinstance(payload, dict):
+            raise StudioError("memory entry must be a JSON object")
+        clean = self._clean_memory_fields(payload, partial=True)
+        if not clean:
+            raise StudioError("nothing to change: send type and/or text")
+        with self._lock:
+            data = self._load()
+            for row in data["memory"]:
+                if row["id"] == entry_id:
+                    row.update(clean)
+                    row["source"] = row.get("source") or "manual"
+                    row["updated_at"] = now_iso()
+                    self._save(data)
+                    return dict(row)
+        raise NotFound(entry_id)
 
     def delete_memory(self, entry_id: str) -> None:
         _check_id(entry_id)

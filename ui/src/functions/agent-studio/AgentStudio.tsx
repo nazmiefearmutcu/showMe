@@ -48,6 +48,7 @@ import {
   saveStudioAgent,
   setStudioMemoryEnabled,
   setStudioScheduleEnabled,
+  updateStudioMemory,
   testStudioAgent,
   type AgentModel,
   type AgentTestResult,
@@ -674,6 +675,12 @@ const TRACE_COLUMNS: DataGridColumn<AgentTraceRow>[] = [
 
 // ── Memory ──────────────────────────────────────────────────────────────
 
+const MEMORY_SOURCE_LABEL: Record<string, string> = {
+  manual: "typed",
+  ask: "from an answer",
+  agent_run: "from an agent run",
+};
+
 function MemoryView({
   memory,
   onChanged,
@@ -691,6 +698,10 @@ function MemoryView({
   // Null means "no search": the list is the full memory from the parent.
   const [matches, setMatches] = useState<StudioMemoryEntry[] | null>(null);
   const [searchError, setSearchError] = useState<string | null>(null);
+  // Inline edit of one entry (type and text), one at a time.
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editType, setEditType] = useState<MemoryType>("note");
+  const [editText, setEditText] = useState("");
 
   useEffect(() => {
     const q = query.trim();
@@ -734,6 +745,23 @@ function MemoryView({
   const toggle = async (entry: StudioMemoryEntry) => {
     try {
       await setStudioMemoryEnabled(entry.id, !entry.enabled);
+      await onChanged();
+    } catch (err) {
+      setError(errorText(err));
+    }
+  };
+
+  const startEdit = (entry: StudioMemoryEntry) => {
+    setError(null);
+    setEditingId(entry.id);
+    setEditType(entry.type);
+    setEditText(entry.text);
+  };
+
+  const saveEdit = async (entry: StudioMemoryEntry) => {
+    try {
+      await updateStudioMemory(entry.id, { type: editType, text: editText.trim() });
+      setEditingId(null);
       await onChanged();
     } catch (err) {
       setError(errorText(err));
@@ -858,6 +886,54 @@ function MemoryView({
                   />
                   <span style={{ opacity: entry.enabled ? 1 : 0.5 }}>{entry.text}</span>
                 </label>
+                <span className="u-text-11 u-text-mute" title="Where this entry came from">
+                  {MEMORY_SOURCE_LABEL[entry.source] ?? entry.source}
+                </span>
+                {editingId === entry.id ? (
+                  <form
+                    aria-label={`Edit memory ${entry.text}`}
+                    className="u-flex u-gap-6 u-items-center"
+                    style={{ flexWrap: "wrap", flex: "1 1 260px" }}
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void saveEdit(entry);
+                    }}
+                  >
+                    <select
+                      aria-label="Entry type"
+                      value={editType}
+                      onChange={(e) => setEditType(e.target.value as MemoryType)}
+                    >
+                      {MEMORY_TYPES.map((t) => (
+                        <option key={t} value={t}>
+                          {t}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      aria-label="Entry text"
+                      value={editText}
+                      maxLength={500}
+                      onChange={(e) => setEditText(e.target.value)}
+                      style={{ flex: "1 1 200px" }}
+                    />
+                    <button type="submit" className="btn btn--accent u-btn-26" disabled={!editText.trim()}>
+                      Save
+                    </button>
+                    <button type="button" className="btn u-btn-26" onClick={() => setEditingId(null)}>
+                      Cancel
+                    </button>
+                  </form>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn u-btn-26"
+                    aria-label={`Edit memory: ${entry.text}`}
+                    onClick={() => startEdit(entry)}
+                  >
+                    Edit
+                  </button>
+                )}
                 <button
                   type="button"
                   className="btn u-btn-26"

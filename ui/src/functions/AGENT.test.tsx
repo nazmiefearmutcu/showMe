@@ -427,6 +427,30 @@ describe("AGENT pane — evidence counts by data mode", () => {
     expect(cells.slice(-3)).toEqual(["—", "—", "1"]);
   });
 
+  it("labels each evidence row with its data mode and the time it was fetched", async () => {
+    const candidate = makeCandidate({
+      symbol: "AAPL",
+      top_evidence: [
+        makeEvidence({ code: "QUOT", data_mode: "live", as_of: "2026-11-30T10:00:00+00:00" }),
+        makeEvidence({ code: "DES", data_mode: "cached", as_of: "2026-11-30T09:30:00+00:00", from_cache: true }),
+        makeEvidence({ code: "FA", data_mode: null }),
+      ],
+    });
+    vi.spyOn(agent, "runBestSymbolAgent").mockResolvedValue(
+      makeResult({ best: candidate, ranked: [candidate] }),
+    );
+    render(<AGENTPane code="AGENT" />);
+    fireEvent.click(screen.getByRole("button", { name: /run ranking/i }));
+    const grid = await screen.findByRole("table", { name: /function evidence/i });
+    expect(within(grid).getByRole("row", { name: /QUOT/ })).toHaveTextContent(
+      "live · 2026-11-30 10:00 UTC",
+    );
+    expect(within(grid).getByRole("row", { name: /DES/ })).toHaveTextContent(
+      "cached · as of 2026-11-30 09:30 UTC",
+    );
+    expect(within(grid).getByRole("row", { name: /FA/ })).toHaveTextContent("no mode reported");
+  });
+
   it("summarises the run's evidence by mode and names the oldest cached timestamp", async () => {
     const first = makeCandidate({ symbol: "AAPL", modes: modes({ live: 2, cached: 1, failed: 0, synthetic: 1, cached_as_of: "2026-06-06T08:00:00Z" }) });
     const second = makeCandidate({ symbol: "MSFT", modes: modes({ live: 3, cached: 0, failed: 2, synthetic: 0, cached_as_of: null }) });

@@ -8,6 +8,7 @@ from fastapi import APIRouter, FastAPI, HTTPException
 
 from . import AppDeps
 from .agent_evidence import attach_mode_counts
+from .agent_live import run_live_best_symbol_blocking
 
 # HNT-06: route-level budget for the agent run. Live mode walks
 # candidates x catalog functions serially; without a cap the worst case
@@ -59,9 +60,13 @@ def register(app: FastAPI, deps: AppDeps) -> None:
         # the rows themselves go back to the caller only when it asked for them.
         wants_functions = bool(body.get("include_functions"))
         run_body = {**body, "include_functions": True}
+        # Live runs (the Symbol Agent's default) call the real functions and label each evidence row with
+        # its data mode and time; the dry run keeps the transparent synthetic probe.
+        live = bool(body.get("execute_functions") or body.get("live_functions"))
+        runner = run_live_best_symbol_blocking if live else _run_best_symbol_agent_blocking
         try:
             report = await asyncio.wait_for(
-                asyncio.to_thread(_run_best_symbol_agent_blocking, run_body),
+                asyncio.to_thread(runner, run_body),
                 timeout=_AGENT_ROUTE_BUDGET_S,
             )
             return attach_mode_counts(report, include_functions=wants_functions)

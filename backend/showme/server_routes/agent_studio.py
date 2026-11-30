@@ -149,9 +149,16 @@ def register(app: FastAPI, deps: AppDeps) -> None:
             raise _studio_error(exc) from exc
 
     @router.patch("/memory/{entry_id}")
-    async def toggle_memory(entry_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    async def edit_memory(entry_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Edit an entry: ``type`` and/or ``text`` rewrite it in place; ``enabled`` switches its use in runs."""
+        body = payload or {}
         try:
-            return {"entry": store().set_memory_enabled(entry_id, bool((payload or {}).get("enabled", True)))}
+            entry: dict[str, Any] | None = None
+            if "type" in body or "text" in body:
+                entry = store().update_memory(entry_id, body)
+            if "enabled" in body or entry is None:
+                entry = store().set_memory_enabled(entry_id, bool(body.get("enabled", True)))
+            return {"entry": entry}
         except studio.NotFound as exc:
             raise _not_found(exc) from exc
         except studio.StudioError as exc:

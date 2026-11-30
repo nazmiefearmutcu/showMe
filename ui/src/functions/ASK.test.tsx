@@ -33,6 +33,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ASKPane } from "./ASK";
 import * as askLib from "@/lib/ask";
+import * as agentStudio from "@/lib/agent-studio";
 import * as router from "@/lib/router";
 import type { AskResponse } from "@/lib/ask";
 
@@ -417,6 +418,31 @@ describe("ASK pane - session thread + multi-turn history (G4 OPP wave)", () => {
         content: "Deterministic narrative built from real function outputs.",
       },
     ]);
+  });
+
+  it("saves an answer to agent memory only when the user presses Remember", async () => {
+    vi.spyOn(askLib, "ask").mockResolvedValue(makeResponse());
+    const add = vi.spyOn(agentStudio, "addStudioMemory").mockResolvedValue({
+      id: "m1",
+      type: "note",
+      text: "",
+      enabled: true,
+      source: "ask",
+      created_at: "2026-11-30T00:00:00+00:00",
+    });
+    render(<ASKPane code="ASK" />);
+    await submitQuery("remember this");
+    await screen.findByText(/deterministic narrative/i);
+    expect(add).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Remember answer" }));
+    await waitFor(() =>
+      expect(add).toHaveBeenCalledWith(
+        "note",
+        expect.stringContaining("Q: remember this"),
+        "ask",
+      ),
+    );
+    expect(await screen.findByText(/saved to agent memory/i)).toBeInTheDocument();
   });
 
   it("clears the session thread (and the persisted copy) on Clear", async () => {
