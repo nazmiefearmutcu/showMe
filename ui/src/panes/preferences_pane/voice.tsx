@@ -11,6 +11,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Card, CardBody, CardHeader } from "@/design-system";
 import {
+  defaultRecorderFactory,
   getLastTranscribeTiming,
   probeVoiceStatus,
   subscribeTranscribeTiming,
@@ -69,8 +70,14 @@ function timingLine(timing: TranscribeTiming): string {
 
 function wakeMessage(status: string, detail: string | null, phrase: string): string {
   switch (status) {
+    case "checking":
+      return detail ?? "Checking the local speech engine…";
     case "listening":
-      return `Listening for "${phrase}" while showMe is open.`;
+      return `Listening for "${phrase}" while showMe is open.${detail ? ` ${detail}` : ""}`;
+    case "local":
+      return `Listening for "${phrase}" through the local speech engine while showMe is open.${
+        detail ? ` ${detail}` : ""
+      }`;
     case "unsupported":
       return detail ?? "Wake phrases are not available in this browser.";
     case "blocked":
@@ -99,6 +106,9 @@ export function VoiceSection() {
 
   const dictation = isDictationSupported();
   const speech = isSpeechOutputSupported();
+  // Wake listening needs the browser recogniser or a recorder for the local engine.
+  const [recordable] = useState<boolean>(() => defaultRecorderFactory() !== null);
+  const wakeCapable = dictation || recordable;
   const [engine, setEngine] = useState<VoiceStatus | null>(null);
   const [engineChecked, setEngineChecked] = useState(false);
   const timing = useSyncExternalStore(
@@ -207,7 +217,7 @@ export function VoiceSection() {
               role="switch"
               aria-checked={wakeOn}
               checked={wakeOn}
-              disabled={!dictation}
+              disabled={!wakeCapable}
               onChange={(e) => toggleWake(e.target.checked)}
             />
             <span>Listen for the wake phrase</span>
@@ -242,14 +252,16 @@ export function VoiceSection() {
             role="status"
             style={{ fontSize: 12, color: "var(--text-mute)", margin: "8px 0 0" }}
           >
-            {dictation
+            {wakeCapable
               ? wakeMessage(wake.status, wake.detail, phrase)
-              : "Not available: this browser has no speech recogniser."}
+              : "Not available: this browser has no speech recogniser and cannot record the microphone."}
           </p>
           <p style={{ fontSize: 11, color: "var(--text-mute)", margin: "4px 0 0" }}>
             When the phrase is heard, showMe starts one dictation in ASK. It never sends a
-            message on its own. Wake listening uses the browser recogniser, which reads the
-            microphone directly, so the microphone gain does not apply to it.
+            message on its own. At microphone gain 1 the browser recogniser listens. At any other
+            gain the gained microphone is recorded in short clips and transcribed by the local
+            speech engine; the browser recogniser cannot hear the gain. Without a ready engine,
+            the browser recogniser is used and the status says the gain is not applied.
           </p>
         </CardBody>
       </Card>

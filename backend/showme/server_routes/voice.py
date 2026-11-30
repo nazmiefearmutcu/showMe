@@ -26,6 +26,7 @@ from fastapi import APIRouter, FastAPI, HTTPException, Query, Request
 
 from showme.app_paths import runtime_path
 from showme.engine.services import transcription as transcription_service
+from showme.whisper_analyzer import WHISPER_MODEL
 
 from . import AppDeps
 
@@ -90,7 +91,9 @@ def _now_iso() -> str:
 def engine_status() -> dict[str, Any]:
     """Which speech engines this install can use, with the reason when none can."""
     engines = [label for label, module in _LOCAL_ENGINES if _module_available(module)]
-    if _module_available("transformers") and _whisper_weights_cached():
+    transformers_ready = _module_available("transformers")
+    weights_cached = _whisper_weights_cached()
+    if transformers_ready and weights_cached:
         engines.append(TRANSFORMERS_ENGINE)
     if os.environ.get("OPENAI_API_KEY", "").strip():
         engines.append("openai-whisper-api")
@@ -100,11 +103,20 @@ def engine_status() -> dict[str, Any]:
             # Disclosed here so the panel can state where the clip goes.
             detail += " The OpenAI tier sends the recorded clip to OpenAI."
     else:
+        # Names the model, the cache folder and the one-time command that fetches the
+        # weights, so the panel states exactly what is missing and how to obtain it.
+        missing: list[str] = []
+        if not transformers_ready:
+            missing.append("the transformers package is not installed")
+        if not weights_cached:
+            missing.append(
+                f"the {WHISPER_MODEL} weights are not in the Hugging Face cache "
+                f"({_hf_hub_root() / _WHISPER_REPO_DIR})"
+            )
         detail = (
-            "No local speech engine is installed. Install the openai-whisper or "
-            "faster-whisper package, or keep the whisper-large-v3 weights in the "
-            "Hugging Face cache with transformers installed, to transcribe gained "
-            "microphone input; until then the browser recogniser reads the microphone directly."
+            "No local speech engine is ready: " + "; ".join(missing) + ". "
+            f"To fetch the weights once (about 3 GB), run: huggingface-cli download {WHISPER_MODEL}. "
+            "Until then the browser recogniser reads the microphone directly."
         )
     return {
         "available": bool(engines),

@@ -204,9 +204,14 @@ describe("startWakeListener", () => {
 });
 
 describe("module wake state", () => {
-  it("reports unsupported when the browser has no recogniser", () => {
-    setWakeListening(true);
+  it("reports unsupported when the browser has no recogniser and no local engine is ready", async () => {
+    // No recogniser: the local engine is the only listener. The probe answers "no engine",
+    // so the state says so. (Before the probe settles the state is "checking".)
+    setWakeListening(true, { probe: async () => null });
+    expect(getWakeState().status).toBe("checking");
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
     expect(getWakeState().status).toBe("unsupported");
+    expect(getWakeState().detail).toContain("local speech engine");
     expect(readWakeEnabledPref()).toBe(true);
   });
 
