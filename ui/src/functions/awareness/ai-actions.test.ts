@@ -34,8 +34,19 @@ describe("ai-actions client", () => {
       title: "Wirtschaft wächst",
       summary: "Kurz",
       language: "de",
+      url: null,
       refresh: false,
     });
+  });
+
+  it("sends the public article link so the server can read the lead article", async () => {
+    await analyzeStory({ ...ROW, url: "https://news.example.com/a/1" } as unknown as NewsRow);
+    expect(JSON.parse(sidecarFetch.mock.calls[0][1].body).url).toBe("https://news.example.com/a/1");
+  });
+
+  it("never sends a non-http link to the analysis route", async () => {
+    await analyzeStory({ ...ROW, url: "file:///etc/passwd", link: "javascript:alert(1)" } as unknown as NewsRow);
+    expect(JSON.parse(sidecarFetch.mock.calls[0][1].body).url).toBeNull();
   });
 
   it("asks for a refresh when re-running an analysis", async () => {

@@ -29,7 +29,8 @@ export interface AnalyzeResponse {
   reason?: string;
   fetch_note?: string;
   generated_utc?: string;
-  input_basis?: string;
+  /** "full_article" when the publisher page text was analysed, "headline_and_summary" otherwise. */
+  input_basis?: "full_article" | "headline_and_summary";
   cached: boolean;
 }
 
@@ -61,8 +62,22 @@ function storyText(row: NewsRow) {
   };
 }
 
+/** The story's own public article link, or null. Only http(s) links are sent to the server. */
+function articleLink(row: NewsRow): string | null {
+  for (const candidate of [row.url, row.link]) {
+    if (typeof candidate === "string" && /^https?:\/\//i.test(candidate.trim())) {
+      return candidate.trim();
+    }
+  }
+  return null;
+}
+
 export function analyzeStory(row: NewsRow, refresh = false): Promise<AnalyzeResponse> {
-  return post<AnalyzeResponse>("/api/news/analyze", { ...storyText(row), refresh });
+  return post<AnalyzeResponse>("/api/news/analyze", {
+    ...storyText(row),
+    url: articleLink(row),
+    refresh,
+  });
 }
 
 export function translateStory(row: NewsRow): Promise<TranslateResponse> {
