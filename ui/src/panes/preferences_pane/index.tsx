@@ -28,6 +28,8 @@ import { LlmSection } from "./llm";
 import { LoggingSection } from "./logging";
 import { KeysSection } from "./keys";
 import { StorageSection } from "./storage";
+import { GeneralSection } from "./general";
+import { VoiceSection } from "./voice";
 
 export function Preferences({ section }: { section?: string }) {
   const route = useRoute();
@@ -106,6 +108,10 @@ export function Preferences({ section }: { section?: string }) {
         data-testid="prefs-native-sections"
         data-section={active}
       >
+        {active === "general" && <GeneralSection />}
+
+        {active === "voice" && <VoiceSection />}
+
         {active === "appearance" && (
           <AppearanceSection
             state={themeState}

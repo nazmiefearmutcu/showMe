@@ -117,6 +117,11 @@ pub fn install(app: &App) -> tauri::Result<()> {
         })
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click { .. } = event {
+                // Brings back a main window hidden by the hide-to-tray close mode.
+                if let Some(w) = tray.app_handle().get_webview_window("main") {
+                    let _ = w.show();
+                    let _ = w.set_focus();
+                }
                 let _ = Emitter::emit(tray.app_handle(), "tray:click", ());
             }
         });

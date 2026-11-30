@@ -3,9 +3,11 @@ import type { Preset } from "@/lib/theme";
 import type { Locale } from "@/i18n";
 
 export const SECTIONS = [
+  "general",
   "appearance",
   "data",
   "streams",
+  "voice",
   "secrets",
   "migration",
   "llm",

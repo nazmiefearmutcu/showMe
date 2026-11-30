@@ -3,6 +3,13 @@
  * again to stop; the recogniser also stops on its own after a pause. Recognised
  * text goes to the caller, which inserts it into the draft for review. Nothing
  * is sent. The control is not rendered where the webview has no recogniser.
+ *
+ * Microphone gain: when the saved gain is not 1, dictation also opens the gain
+ * chain (mic-gain.ts) and shows its level while listening. The recogniser reads
+ * the microphone itself, so the gain shapes the meter, not the recognition.
+ *
+ * Wake phrase: when the wake listener hears its phrase (voice.ts), the button
+ * starts one dictation, the same as a press. It never sends anything.
  */
 import { useEffect, useRef, useState } from "react";
 import {
@@ -10,34 +17,67 @@ import {
   speechRecognitionCtor,
   type SpeechRecognitionLike,
 } from "@/lib/ask-dictation";
+import { openMicGain, readMicGainPref, type MicGainChain, type MicGainDeps } from "@/lib/mic-gain";
+import { WAKE_EVENT } from "@/lib/voice";
 
 export interface DictateButtonProps {
   onText: (spoken: string) => void;
   disabled?: boolean;
   /** Test seam: a scope that carries SpeechRecognition. Defaults to window. */
   scope?: Record<string, unknown>;
+  /** Test seam for the microphone and audio context used by the gain chain. */
+  micDeps?: MicGainDeps;
+  /** Test seam: the saved microphone gain (defaults to the Preferences value). */
+  micGain?: number;
 }
 
-export function DictateButton({ onText, disabled = false, scope }: DictateButtonProps) {
+const METER_INTERVAL_MS = 100;
+
+export function DictateButton({
+  onText,
+  disabled = false,
+  scope,
+  micDeps,
+  micGain,
+}: DictateButtonProps) {
   const [supported] = useState(() => speechRecognitionCtor(scope) !== null);
   const [listening, setListening] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [level, setLevel] = useState(0);
   const recognizerRef = useRef<SpeechRecognitionLike | null>(null);
+  const chainRef = useRef<MicGainChain | null>(null);
+  const meterRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const sessionRef = useRef(0);
   const onTextRef = useRef(onText);
   onTextRef.current = onText;
 
+  const stopMeter = () => {
+    if (meterRef.current) clearInterval(meterRef.current);
+    meterRef.current = null;
+    setLevel(0);
+  };
+
+  const releaseChain = () => {
+    stopMeter();
+    chainRef.current?.dispose();
+    chainRef.current = null;
+  };
+
   useEffect(() => {
     return () => {
+      sessionRef.current += 1;
       recognizerRef.current?.abort();
       recognizerRef.current = null;
+      releaseChain();
     };
+    // Cleanup runs once, on unmount only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  if (!supported) return null;
 
   const start = () => {
     const Ctor = speechRecognitionCtor(scope);
     if (!Ctor) return;
+    const session = (sessionRef.current += 1);
     const recognizer = new Ctor();
     recognizer.lang =
       typeof navigator !== "undefined" && navigator.language ? navigator.language : "en-US";
@@ -58,7 +98,9 @@ export function DictateButton({ onText, disabled = false, scope }: DictateButton
       setListening(false);
     };
     recognizer.onend = () => {
+      if (sessionRef.current !== session) return;
       recognizerRef.current = null;
+      releaseChain();
       setListening(false);
     };
     recognizerRef.current = recognizer;
@@ -70,8 +112,43 @@ export function DictateButton({ onText, disabled = false, scope }: DictateButton
       recognizerRef.current = null;
       setListening(false);
       setError("Dictation could not start in this window.");
+      return;
+    }
+
+    const gain = micGain ?? readMicGainPref();
+    if (gain !== 1) {
+      void openMicGain(gain, micDeps).then((chain) => {
+        if (!chain) return;
+        if (sessionRef.current !== session || !recognizerRef.current) {
+          chain.dispose();
+          return;
+        }
+        chainRef.current = chain;
+        meterRef.current = setInterval(() => {
+          setLevel(chainRef.current?.level() ?? 0);
+        }, METER_INTERVAL_MS);
+      });
     }
   };
+
+  const startRef = useRef(start);
+  startRef.current = start;
+  const listeningRef = useRef(listening);
+  listeningRef.current = listening;
+  const disabledRef = useRef(disabled);
+  disabledRef.current = disabled;
+
+  // A heard wake phrase starts one dictation, unless one is already running.
+  useEffect(() => {
+    const onWake = () => {
+      if (listeningRef.current || disabledRef.current) return;
+      startRef.current();
+    };
+    window.addEventListener(WAKE_EVENT, onWake);
+    return () => window.removeEventListener(WAKE_EVENT, onWake);
+  }, []);
+
+  if (!supported) return null;
 
   const toggle = () => {
     if (listening) {
@@ -95,6 +172,33 @@ export function DictateButton({ onText, disabled = false, scope }: DictateButton
       >
         {listening ? "Listening…" : "Dictate"}
       </button>
+      {listening && chainRef.current ? (
+        <span
+          role="meter"
+          aria-label="Microphone input level"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={Math.round(level * 100)}
+          data-testid="ask-dictate-level"
+          style={{
+            display: "inline-block",
+            width: 48,
+            height: 6,
+            borderRadius: 3,
+            background: "var(--surface-2)",
+            overflow: "hidden",
+          }}
+        >
+          <span
+            style={{
+              display: "block",
+              height: "100%",
+              width: `${Math.round(level * 100)}%`,
+              background: "var(--positive)",
+            }}
+          />
+        </span>
+      ) : null}
       {error ? (
         <span role="status" style={{ fontSize: 11, color: "var(--text-mute)" }}>
           {error}
