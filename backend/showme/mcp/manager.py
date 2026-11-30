@@ -233,9 +233,15 @@ class McpManager:
         with self._lock:
             if self._autostarted:
                 return []
+        # Read the registry before latching the flag: a transient read failure
+        # must leave autostart retryable, not silently disabled for this manager.
+        records = self.registry.list()
+        with self._lock:
+            if self._autostarted:
+                return []
             self._autostarted = True
         started: list[str] = []
-        for rec in self.registry.list():
+        for rec in records:
             if rec.auto_start and rec.enabled:
                 self.start(rec.id)
                 started.append(rec.id)

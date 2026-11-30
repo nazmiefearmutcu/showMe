@@ -8,7 +8,7 @@
  * timer while this section is mounted, so no refresh control is needed. Secret
  * values are never shown here, only where they are stored.
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Card, CardBody, CardHeader, Empty, Pill } from "@/design-system";
 import { navigate } from "@/lib/router";
 import { errorMessage, mcpApi, statusLabel, statusTone, type McpServer } from "@/lib/mcp";
@@ -36,13 +36,20 @@ export function McpSection() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
 
+  // Only the newest read may write state: an older poll that resolves after a
+  // save's re-read must not put back the auto-start value the user just changed.
+  const readSeq = useRef(0);
+
   const load = useCallback(async () => {
+    const mine = ++readSeq.current;
     try {
       const list = await mcpApi.listServers();
+      if (mine !== readSeq.current) return;
       setServers(list.servers);
       setLoadError(null);
       setCheckedAt(new Date());
     } catch (err) {
+      if (mine !== readSeq.current) return;
       setLoadError(
         `The sidecar did not answer, so MCP servers cannot be read (${errorMessage(err)}).`,
       );
@@ -167,7 +174,13 @@ export function McpSection() {
 
         <p className="mcp-prefs-note" data-testid="mcp-prefs-source">
           Source: local MCP registry.{" "}
-          {checkedAt ? `Checked ${clock(checkedAt)}.` : "Waiting for the first reading."}
+          {loadError
+            ? checkedAt
+              ? `The statuses above are from the last reading at ${clock(checkedAt)}.`
+              : "No reading yet."
+            : checkedAt
+              ? `Checked ${clock(checkedAt)}.`
+              : "Waiting for the first reading."}
         </p>
 
         <button type="button" onClick={() => navigate("#/fn/MCP")}>

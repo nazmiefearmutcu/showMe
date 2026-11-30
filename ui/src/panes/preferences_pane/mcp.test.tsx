@@ -202,4 +202,41 @@ describe("McpSection", () => {
     expect(sidecarMock.mock.calls.length).toBeGreaterThanOrEqual(2);
     expect(screen.queryByRole("button", { name: /refresh/i })).toBeNull();
   });
+
+  it("ignores an older status read that lands after a save", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let resolvePoll: (value: unknown) => void = () => {};
+    sidecarMock
+      .mockResolvedValueOnce(listResponse([makeServer({ auto_start: false })]))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolvePoll = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce(listResponse([makeServer({ auto_start: true })]));
+    render(<McpSection />);
+    const box = await screen.findByRole("checkbox", { name: /Start when showMe opens/ });
+    await vi.advanceTimersByTimeAsync(5_000); // the poll starts and stays in flight
+    fireEvent.click(box);
+    await waitFor(() => expect(box).toBeChecked());
+    resolvePoll(listResponse([makeServer({ auto_start: false })]));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(box).toBeChecked();
+  });
+
+  it("says the statuses are from the last good reading when a later read fails", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    sidecarMock
+      .mockResolvedValueOnce(listResponse([makeServer()]))
+      .mockRejectedValue(new Error("connection refused"));
+    render(<McpSection />);
+    await screen.findByTestId("mcp-prefs-list");
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await screen.findByTestId("mcp-prefs-error")).toBeInTheDocument();
+    expect(screen.getByTestId("mcp-prefs-source")).toHaveTextContent(
+      "The statuses above are from the last reading at",
+    );
+  });
 });
