@@ -290,6 +290,27 @@ export function filterConnectors(
   });
 }
 
+const CATEGORY_LABELS: Record<string, string> = {
+  markets: "Markets",
+  crypto: "Crypto",
+  macro: "Macro",
+  news: "News",
+  alternative: "Alternative",
+  reference: "Reference",
+  database: "Databases",
+  cloud_storage: "Cloud storage",
+  streaming: "Streaming",
+  providers: "Providers",
+  custom: "Custom",
+  core: "Providers",
+};
+
+/** Reader-facing name of a catalogue category. Unknown keys read as written, never dropped. */
+export function categoryLabel(category: string | null | undefined): string {
+  if (!category) return "Other";
+  return CATEGORY_LABELS[category] ?? category.replace(/_/g, " ");
+}
+
 export function categoriesOf(rows: readonly ConnectorRow[]): string[] {
   return Array.from(new Set(rows.map((r) => r.category))).sort();
 }

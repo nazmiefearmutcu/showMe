@@ -452,3 +452,16 @@ def test_built_in_probe_without_its_variables_names_the_variable_and_calls_nothi
     assert out["status"] == "key_missing"
     assert out["key_env"] == "DROPBOX_ACCESS_TOKEN"
     assert calls == []
+
+
+def test_dropbox_rpc_without_arguments_sends_the_json_null_body():
+    seen: dict[str, object] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = request.content
+        seen["type"] = request.headers.get("Content-Type")
+        return httpx.Response(200, json={"account_id": "dbid:x"})
+
+    out = _run(da.run("dropbox", _getter({"DROPBOX_ACCESS_TOKEN": "dbx"}), _client(handler)))
+    assert out["status"] == "ok"
+    assert seen == {"body": b"null", "type": "application/json"}

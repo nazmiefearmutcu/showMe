@@ -321,10 +321,14 @@ async def _bearer_probe(
     method: str,
     label: str,
     detail_key: str | None,
+    body: bytes | None = None,
 ) -> dict[str, Any]:
     token = get(token_env)
     headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
-    response, ms, err = await _request(client, method, url, headers=headers, secrets=(token,))
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+    response, ms, err = await _request(client, method, url, headers=headers, content=body,
+                                       secrets=(token,))
     if err:
         return _down(err, ms)
     if response.status_code != 200:
@@ -336,9 +340,10 @@ async def _bearer_probe(
 
 
 async def _dropbox(get: Getter, client: httpx.AsyncClient | None) -> dict[str, Any]:
+    # Dropbox RPC routes without arguments take the JSON body "null"; an empty body is refused.
     return await _bearer_probe(get, client, token_env="DROPBOX_ACCESS_TOKEN",
                                url="https://api.dropboxapi.com/2/users/get_current_account", method="POST",
-                               label="Dropbox API", detail_key=None)
+                               label="Dropbox API", detail_key=None, body=b"null")
 
 
 async def _box(get: Getter, client: httpx.AsyncClient | None) -> dict[str, Any]:

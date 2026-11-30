@@ -36,6 +36,7 @@ import type { FunctionPaneProps } from "./registry-types";
 import {
   canClone,
   categoriesOf,
+  categoryLabel,
   csvTable,
   defaultParamsText,
   draftsFromFields,
@@ -459,8 +460,8 @@ export function CONXPane({ code }: FunctionPaneProps) {
     {
       key: "category",
       header: "Category",
-      render: (r) => r.category,
-      sortValue: (r) => r.category,
+      render: (r) => categoryLabel(r.category),
+      sortValue: (r) => categoryLabel(r.category),
     },
     {
       key: "key",
@@ -687,7 +688,7 @@ export function CONXPane({ code }: FunctionPaneProps) {
                 <option value="all">All categories</option>
                 {categoryOptions.map((c) => (
                   <option key={c} value={c}>
-                    {c}
+                    {categoryLabel(c)}
                   </option>
                 ))}
               </select>
@@ -764,7 +765,7 @@ export function CONXPane({ code }: FunctionPaneProps) {
               <option value="">Choose a connector</option>
               {probeConnectors.map((c) => (
                 <option key={c.id} value={c.id}>
-                  {c.name} ({c.category})
+                  {c.name} ({categoryLabel(c.category)})
                 </option>
               ))}
             </select>

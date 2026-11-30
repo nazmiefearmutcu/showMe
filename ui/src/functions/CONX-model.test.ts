@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   categoriesOf,
+  categoryLabel,
   columnFromPath,
   csvTable,
   defaultParamsText,
@@ -323,5 +324,19 @@ describe("declared connectors", () => {
 
   it("never offers a clone for a declared connector (it has no probe to copy)", () => {
     expect(canClone(rowFor({ probe: false, origin: "declared" }))).toBe(false);
+  });
+});
+
+describe("categoryLabel", () => {
+  it("names the catalogue categories for readers", () => {
+    expect(categoryLabel("cloud_storage")).toBe("Cloud storage");
+    expect(categoryLabel("database")).toBe("Databases");
+    expect(categoryLabel("core")).toBe("Providers");
+  });
+
+  it("never drops an unknown key and never shows a blank", () => {
+    expect(categoryLabel("future_group")).toBe("future group");
+    expect(categoryLabel("")).toBe("Other");
+    expect(categoryLabel(null)).toBe("Other");
   });
 });
