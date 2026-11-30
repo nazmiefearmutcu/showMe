@@ -63,6 +63,207 @@ pub fn open_data_folder(state: State<'_, AppState>) -> Result<(), String> {
     open_folder_in_finder(p.to_string_lossy().as_ref())
 }
 
+/// Largest file the native Save As and Save a copy paths write. Matches the managed store cap in files.py.
+const MAX_SAVE_BYTES: usize = 20 * 1024 * 1024;
+
+/// A failed native save. `category` uses the same names as files.py (folder_missing, permission_denied,
+/// file_locked, disk_full, incomplete_write, write_failed) so the renderer maps them to one set of causes.
+#[derive(Serialize, Clone, Debug)]
+pub struct FileWriteFailure {
+    pub category: &'static str,
+    pub reason: String,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct FileWriteResult {
+    pub path: String,
+    pub size_bytes: usize,
+}
+
+fn write_failure(category: &'static str, detail: &str) -> FileWriteFailure {
+    let text = match category {
+        "folder_missing" => "the folder does not exist; choose another folder",
+        "permission_denied" => "the folder is not writable; choose another folder or fix its permissions",
+        "file_locked" => "the file is open in another program; close it there and retry",
+        "disk_full" => "the disk is full; free some space and retry",
+        "incomplete_write" => "the write did not finish; the existing file was left unchanged",
+        _ => "the file could not be written",
+    };
+    FileWriteFailure { category, reason: format!("{text} ({detail})") }
+}
+
+/// Map one I/O error from a save step to a category. Mirrors classify_write_error in files.py.
+fn classify_save_error(err: &std::io::Error, stage: &str) -> &'static str {
+    if err.kind() == std::io::ErrorKind::NotFound {
+        return "folder_missing";
+    }
+    match err.raw_os_error() {
+        Some(32) | Some(33) => return "file_locked", // Windows sharing or lock violation
+        Some(28) | Some(112) => return "disk_full",  // ENOSPC on Unix, ERROR_DISK_FULL on Windows
+        _ => {}
+    }
+    if err.kind() == std::io::ErrorKind::PermissionDenied {
+        // On replace, a denied rename means the target is held open by another program.
+        return if stage == "replace" { "file_locked" } else { "permission_denied" };
+    }
+    if stage == "write" || stage == "sync" {
+        "incomplete_write"
+    } else {
+        "write_failed"
+    }
+}
+
+/// Write `bytes` to `target` through a temporary sibling file and a rename, so an interrupted write never
+/// leaves a half-written file under the chosen name. The existing target is replaced only at the end.
+fn write_file_atomically(target: &Path, bytes: &[u8]) -> Result<(), FileWriteFailure> {
+    use std::io::Write as _;
+    let dir = match target.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    if !dir.is_dir() {
+        return Err(write_failure("folder_missing", &format!("open: {}", dir.display())));
+    }
+    let base = target
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".to_string());
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = dir.join(format!(".{base}.{}.{nonce}.part", std::process::id()));
+
+    let staged = (|| -> Result<(), (&'static str, std::io::Error)> {
+        let mut file = fs::File::create(&tmp).map_err(|e| ("open", e))?;
+        file.write_all(bytes).map_err(|e| ("write", e))?;
+        file.sync_all().map_err(|e| ("sync", e))?;
+        Ok(())
+    })();
+    if let Err((stage, err)) = staged {
+        let _ = fs::remove_file(&tmp);
+        return Err(write_failure(classify_save_error(&err, stage), &format!("{stage}: {err}")));
+    }
+    if let Err(err) = fs::rename(&tmp, target) {
+        let _ = fs::remove_file(&tmp);
+        return Err(write_failure(classify_save_error(&err, "replace"), &format!("replace: {err}")));
+    }
+    Ok(())
+}
+
+/// The renderer names a save target only through the native save dialog, which returns an absolute path.
+fn validated_save_target(path: &str) -> Result<PathBuf, FileWriteFailure> {
+    let candidate = PathBuf::from(path);
+    if path.trim().is_empty() || !candidate.is_absolute() {
+        return Err(write_failure("write_failed", "no absolute file path was given"));
+    }
+    Ok(candidate)
+}
+
+/// Resolve a path the renderer names to a file inside the managed store, or refuse it. Open and reveal
+/// only ever run on files showMe itself stored, never on an arbitrary path from the renderer.
+fn managed_file(state: &AppState, raw: &str) -> Result<PathBuf, String> {
+    let root = state.data_root.read().clone().ok_or("data root not initialized")?;
+    let store = root
+        .join("state")
+        .join("files")
+        .canonicalize()
+        .map_err(|e| format!("managed store unavailable: {e}"))?;
+    let file = PathBuf::from(raw)
+        .canonicalize()
+        .map_err(|_| "file is not in the managed store".to_string())?;
+    if !file.starts_with(&store) || !file.is_file() {
+        return Err("file is not in the managed store".into());
+    }
+    Ok(file)
+}
+
+/// Save bytes to a path the user chose in the native save dialog. Writes through a temp file and a rename.
+#[tauri::command]
+pub fn write_file_to_path(path: String, bytes: Vec<u8>) -> Result<FileWriteResult, FileWriteFailure> {
+    ipc::check("write_file_to_path").map_err(|e| write_failure("write_failed", &e))?;
+    if bytes.len() > MAX_SAVE_BYTES {
+        return Err(write_failure("write_failed", "the file is larger than the 20 MB save limit"));
+    }
+    let target = validated_save_target(&path)?;
+    write_file_atomically(&target, &bytes)?;
+    Ok(FileWriteResult { path, size_bytes: bytes.len() })
+}
+
+/// Copy a managed file, byte for byte, to a path chosen in the native save dialog.
+#[tauri::command]
+pub fn copy_managed_file_to_path(
+    state: State<'_, AppState>,
+    source: String,
+    path: String,
+) -> Result<FileWriteResult, FileWriteFailure> {
+    ipc::check("copy_managed_file_to_path").map_err(|e| write_failure("write_failed", &e))?;
+    let from = managed_file(&state, &source).map_err(|e| write_failure("write_failed", &e))?;
+    let bytes = fs::read(&from)
+        .map_err(|e| write_failure("write_failed", &format!("could not read the stored file: {e}")))?;
+    if bytes.len() > MAX_SAVE_BYTES {
+        return Err(write_failure("write_failed", "the file is larger than the 20 MB save limit"));
+    }
+    let target = validated_save_target(&path)?;
+    write_file_atomically(&target, &bytes)?;
+    Ok(FileWriteResult { path, size_bytes: bytes.len() })
+}
+
+/// Open a managed file with its default application.
+#[tauri::command]
+pub fn open_path(state: State<'_, AppState>, path: String) -> Result<(), String> {
+    ipc::check("open_path")?;
+    let file = managed_file(&state, &path)?;
+    open_with_default_app(&file)
+}
+
+/// Show a managed file selected in its folder.
+#[tauri::command]
+pub fn reveal_path(state: State<'_, AppState>, path: String) -> Result<(), String> {
+    ipc::check("reveal_path")?;
+    let file = managed_file(&state, &path)?;
+    reveal_in_folder(&file)
+}
+
+fn open_with_default_app(file: &Path) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        // explorer opens a file with the application associated with its type.
+        std::process::Command::new("explorer").arg(file).spawn().map_err(|e| e.to_string())?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open").arg(file).spawn().map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open").arg(file).spawn().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn reveal_in_folder(file: &Path) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        // explorer needs "/select," and the quoted path as one exact argument, so raw_arg keeps the quoting.
+        std::process::Command::new("explorer")
+            .raw_arg(format!("/select,\"{}\"", file.display()))
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open").arg("-R").arg(file).spawn().map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let parent = file.parent().unwrap_or(file);
+        std::process::Command::new("xdg-open").arg(parent).spawn().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 #[derive(Serialize, Clone, Debug)]
 pub struct InstallResult {
     pub ok: bool,

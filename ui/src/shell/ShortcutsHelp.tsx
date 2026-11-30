@@ -105,6 +105,47 @@ function buildGroups(): Group[] {
       ],
     },
     {
+      title: t("shell.shortcuts.files_group", "Files pane"),
+      rows: [
+        {
+          keys: "F2",
+          label: t("shell.shortcuts.files_rename", "Rename the selected file"),
+        },
+        {
+          keys: "Del",
+          label: t(
+            "shell.shortcuts.files_trash",
+            "Move the selected files to the trash (restorable)",
+          ),
+        },
+        {
+          keys: "Enter",
+          label: t("shell.shortcuts.files_preview", "Preview the focused file"),
+        },
+        {
+          keys: "O",
+          label: t(
+            "shell.shortcuts.files_open",
+            "Open the previewed file with its default app (desktop)",
+          ),
+        },
+        {
+          keys: "L",
+          label: t(
+            "shell.shortcuts.files_reveal",
+            "Show the previewed file in its folder (desktop)",
+          ),
+        },
+        {
+          keys: "C",
+          label: t(
+            "shell.shortcuts.files_copy",
+            "Save a copy of the previewed file (desktop)",
+          ),
+        },
+      ],
+    },
+    {
       title: t("shell.shortcuts.palette_group", "Command palette"),
       rows: [
         {

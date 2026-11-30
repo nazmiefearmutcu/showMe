@@ -365,3 +365,27 @@ async def test_sheet_export_duplicate_name_is_suffixed(home: Path) -> None:
     again = await _run(action="sheet_export", name="book.xlsx", content=content, encoding="base64")
     assert again.data["saved_as"] == "book (2).xlsx"
     assert again.data["source"] == "SHEET"
+
+
+@pytest.mark.asyncio
+async def test_resolve_returns_the_on_disk_path_of_a_managed_file(home: Path) -> None:
+    await _run(action="upload", name="report.txt", content="hi")
+    out = await _run(action="resolve", name="report.txt")
+    assert out.data["status"] == "ok"
+    assert Path(out.data["path"]) == (managed_root() / "report.txt").resolve()
+    assert out.data["size_bytes"] == 2
+
+
+@pytest.mark.asyncio
+async def test_resolve_refuses_path_like_and_missing_names(home: Path) -> None:
+    traversal = await _run(action="resolve", name="../secret.txt")
+    assert traversal.data["status"] == "input_error"
+    missing = await _run(action="resolve", name="ghost.txt")
+    assert missing.data["status"] == "input_error"
+    assert "may have been moved" in missing.data["reason"]
+
+
+def test_files_handler_is_registered_for_dispatch() -> None:
+    from showme.engine.core.base_function import FunctionRegistry
+
+    assert FunctionRegistry.get("FILES") is not None

@@ -28,6 +28,13 @@ import {
 import { useFunction } from "@/lib/useFunction";
 import { useUtcStamp } from "@/lib/useUtcStamp";
 import { publishModelOutputs } from "@/sheet/model-outputs";
+import {
+  SheetLinkRow,
+  isLinked,
+  linkedOrTyped,
+  useSheetCellReading,
+} from "./sheet-link-field";
+import { usePersistentString } from "./function-control-state";
 import { defaultSymbolForFunction } from "@/lib/symbols";
 import { maxOf, minOf } from "@/lib/maxOf";
 import {
@@ -96,15 +103,31 @@ export function WACCPane({ code, symbol }: FunctionPaneProps) {
   const [rd, setRd] = useState<number | null>(null);
   const [taxOverride, setTaxOverride] = useState<number | null>(null);
 
+  // Sheet cell links (ui/src/sheet/cell-links.ts). A bound input reads its SHEET cell in the field's
+  // display unit (ERP, rf and Rd in percent, beta as is); the pane then sends the decimal. Only the
+  // link text is kept per viewer, never the linked value.
+  const [ermLink, setErmLink] = usePersistentString("showme.wacc.link.erp_pct", "");
+  const [betaCellLink, setBetaCellLink] = usePersistentString("showme.wacc.link.beta", "");
+  const [rfLink, setRfLink] = usePersistentString("showme.wacc.link.rf_pct", "");
+  const [rdLink, setRdLink] = usePersistentString("showme.wacc.link.rd_pct", "");
+  const ermReading = useSheetCellReading(ermLink);
+  const betaCellReading = useSheetCellReading(betaCellLink);
+  const rfReading = useSheetCellReading(rfLink);
+  const rdReading = useSheetCellReading(rdLink);
+  const ermEff = linkedOrTyped(marketPremium, ermReading, 100);
+  const betaEff = linkedOrTyped(betaInput, betaCellReading);
+  const rfEff = linkedOrTyped(rf, rfReading, 100);
+  const rdEff = linkedOrTyped(rd, rdReading, 100);
+
   const { state, data, error } = useFunction<unknown>({
     code,
     symbol: resolvedSymbol,
     params: {
-      market_premium: marketPremium ?? undefined,
+      market_premium: ermEff ?? undefined,
       beta_window: betaWindow || undefined,
-      beta: betaInput ?? undefined,
-      rf: rf ?? undefined,
-      rd: rd ?? undefined,
+      beta: betaEff ?? undefined,
+      rf: rfEff ?? undefined,
+      rd: rdEff ?? undefined,
       tax_rate_override: taxOverride ?? undefined,
     },
   });
@@ -260,7 +283,8 @@ export function WACCPane({ code, symbol }: FunctionPaneProps) {
             <OptionalNumberField
               label="ERP %"
               ariaLabel="Equity risk premium (ERP) %"
-              value={marketPremium}
+              value={ermEff}
+              disabled={isLinked(ermReading)}
               scale={100}
               min={2}
               max={12}
@@ -284,7 +308,8 @@ export function WACCPane({ code, symbol }: FunctionPaneProps) {
             <OptionalNumberField
               label="β"
               ariaLabel="Beta (β)"
-              value={betaInput}
+              value={betaEff}
+              disabled={isLinked(betaCellReading)}
               min={0}
               max={5}
               step={0.01}
@@ -294,7 +319,8 @@ export function WACCPane({ code, symbol }: FunctionPaneProps) {
             <OptionalNumberField
               label="rf %"
               ariaLabel="Risk-free rate (rf) %"
-              value={rf}
+              value={rfEff}
+              disabled={isLinked(rfReading)}
               scale={100}
               min={0}
               max={20}
@@ -305,7 +331,8 @@ export function WACCPane({ code, symbol }: FunctionPaneProps) {
             <OptionalNumberField
               label="Rd %"
               ariaLabel="Pre-tax cost of debt (Rd) %"
-              value={rd}
+              value={rdEff}
+              disabled={isLinked(rdReading)}
               scale={100}
               min={0}
               max={30}
@@ -325,6 +352,39 @@ export function WACCPane({ code, symbol }: FunctionPaneProps) {
               onCommit={setTaxOverride}
             />
           </section>
+          <details style={linkDetailsStyle}>
+            <summary style={linkSummaryStyle}>Link inputs to SHEET cells</summary>
+            <div style={linkListStyle} role="group" aria-label="Sheet cell links for WACC inputs">
+              <SheetLinkRow
+                field="ERP %"
+                linkRef={ermLink}
+                onLinkRef={setErmLink}
+                reading={ermReading}
+                fallbackText={marketPremium == null ? "Damodaran" : `${(marketPremium * 100).toFixed(2)}%`}
+              />
+              <SheetLinkRow
+                field="β"
+                linkRef={betaCellLink}
+                onLinkRef={setBetaCellLink}
+                reading={betaCellReading}
+                fallbackText={betaInput == null ? "BetaFunction" : String(betaInput)}
+              />
+              <SheetLinkRow
+                field="rf %"
+                linkRef={rfLink}
+                onLinkRef={setRfLink}
+                reading={rfReading}
+                fallbackText={rf == null ? "FRED DGS10" : `${(rf * 100).toFixed(2)}%`}
+              />
+              <SheetLinkRow
+                field="Rd %"
+                linkRef={rdLink}
+                onLinkRef={setRdLink}
+                reading={rdReading}
+                fallbackText={rd == null ? "issuer / FRED" : `${(rd * 100).toFixed(2)}%`}
+              />
+            </div>
+          </details>
           {state === "loading" || state === "idle" ? (
             <Skeleton height={300} />
           ) : state === "error" ? (
@@ -482,6 +542,7 @@ function OptionalNumberField({
   step,
   placeholder,
   onCommit,
+  disabled = false,
 }: {
   label: string;
   ariaLabel: string;
@@ -492,6 +553,8 @@ function OptionalNumberField({
   step: number;
   placeholder: string;
   onCommit: (next: number | null) => void;
+  /** True while the field is bound to a SHEET cell, which supplies the value. */
+  disabled?: boolean;
 }) {
   const shown = value == null ? "" : String(Number((value * scale).toFixed(6)));
   const [draft, setDraft] = useState(shown);
@@ -530,6 +593,7 @@ function OptionalNumberField({
         max={max}
         step={step}
         placeholder={placeholder}
+        disabled={disabled}
         onChange={(e) => setDraft(e.target.value)}
         onBlur={commit}
         onKeyDown={(e) => {
@@ -646,6 +710,24 @@ const surfaceCellLabel: CSSProperties = {
   fontFamily: "JetBrains Mono, monospace",
   fontSize: "var(--font-size-xs)",
   color: "var(--text-mute)",
+};
+
+const linkDetailsStyle: CSSProperties = {
+  fontSize: "var(--font-size-xs, 12px)",
+  color: "var(--text-mute)",
+  padding: "0 4px",
+};
+
+const linkSummaryStyle: CSSProperties = {
+  cursor: "pointer",
+  color: "var(--text-mute)",
+  padding: "4px 0",
+};
+
+const linkListStyle: CSSProperties = {
+  display: "grid",
+  gap: 8,
+  padding: "4px 0 6px",
 };
 
 const inputGrid: CSSProperties = {

@@ -8,6 +8,12 @@ import {
   subscribeModelOutputs,
 } from "./model-outputs";
 import { Workbook } from "./workbook";
+import {
+  parseSheetCellRef,
+  publishSheetSource,
+  readSheetCell,
+  resetSheetLinksForTests,
+} from "./cell-links";
 
 function put(wb: Workbook, addr: string, input: string | number | null): void {
   const p = parseCellPart(addr);
@@ -22,7 +28,10 @@ function valueAt(wb: Workbook, addr: string): unknown {
   return typeof v === "object" && v !== null ? v.code : v;
 }
 
-beforeEach(() => resetModelOutputsForTests());
+beforeEach(() => {
+  resetModelOutputsForTests();
+  resetSheetLinksForTests();
+});
 
 describe("model output registry", () => {
   it("stores only finite numbers and keeps the as-of time", () => {
@@ -95,5 +104,74 @@ describe("MODEL() in the sheet", () => {
     put(wb, "A1", 5);
     expect(() => wb.refreshModelOutputs()).not.toThrow();
     expect(valueAt(wb, "A1")).toBe(5);
+  });
+});
+
+describe("cell links (sheet to model)", () => {
+  it("binds an input to a sheet cell and reads the value the workbook holds now", () => {
+    const wb = new Workbook();
+    put(wb, "B3", 8.5);
+    publishSheetSource(wb, "2026-11-30T09:00:00Z");
+    const reading = readSheetCell("Sheet1!B3");
+    expect(reading).toMatchObject({ status: "linked", value: 8.5, sheet: "Sheet1", address: "B3" });
+    // A recalculation republishes the same workbook; the next read sees the new number.
+    put(wb, "B3", 9.25);
+    publishSheetSource(wb, "2026-11-30T09:05:00Z");
+    expect(readSheetCell("Sheet1!B3")).toMatchObject({ status: "linked", value: 9.25 });
+  });
+
+  it("reads a formula result and an absolute reference, and quoted sheet names", () => {
+    const wb = new Workbook();
+    wb.addSheet("My Sheet");
+    put(wb, "A1", "=2*21");
+    wb.setCell("My Sheet", 0, 0, 3);
+    publishSheetSource(wb, null);
+    expect(readSheetCell("Sheet1!$A$1")).toMatchObject({ status: "linked", value: 42 });
+    expect(readSheetCell("'My Sheet'!A1")).toMatchObject({ status: "linked", value: 3 });
+  });
+
+  it("keeps the typed value when the link is unset", () => {
+    publishSheetSource(new Workbook(), null);
+    expect(readSheetCell("")).toEqual({ status: "unlinked" });
+    expect(readSheetCell("   ")).toEqual({ status: "unlinked" });
+  });
+
+  it("gives an honest message for a missing sheet, never a value", () => {
+    publishSheetSource(new Workbook(), null);
+    expect(readSheetCell("Budget!B3")).toEqual({
+      status: "missing_sheet",
+      ref: "Budget!B3",
+      sheet: "Budget",
+    });
+  });
+
+  it("says when no workbook is open instead of reading a stale one", () => {
+    const wb = new Workbook();
+    put(wb, "B3", 4);
+    publishSheetSource(wb, null);
+    publishSheetSource(null, null);
+    expect(readSheetCell("Sheet1!B3")).toEqual({ status: "no_workbook", ref: "Sheet1!B3" });
+  });
+
+  it("never reads an empty, text or error cell as a number", () => {
+    const wb = new Workbook();
+    put(wb, "A1", "hello");
+    put(wb, "A2", "=1/0");
+    publishSheetSource(wb, null);
+    const empty = readSheetCell("Sheet1!C9");
+    expect(empty).toMatchObject({ status: "not_numeric", reason: expect.stringMatching(/is empty/) });
+    const text = readSheetCell("Sheet1!A1");
+    expect(text).toMatchObject({ status: "not_numeric", reason: expect.stringMatching(/not a number/) });
+    const err = readSheetCell("Sheet1!A2");
+    expect(err).toMatchObject({ status: "not_numeric", reason: expect.stringMatching(/shows #/) });
+  });
+
+  it("refuses a bare address that does not name a sheet", () => {
+    expect(parseSheetCellRef("B3")).toMatchObject({ ok: false });
+    expect(readSheetCell("B3")).toMatchObject({
+      status: "invalid_ref",
+      reason: expect.stringMatching(/needs a sheet name/),
+    });
+    expect(readSheetCell("Sheet1!nonsense")).toMatchObject({ status: "invalid_ref" });
   });
 });

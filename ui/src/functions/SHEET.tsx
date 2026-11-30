@@ -66,6 +66,7 @@ import {
 import { storeXlsxInFiles } from "@/sheet/io-files";
 import { planSheetRefresh, sentTableCode } from "@/sheet/refresh";
 import { subscribeModelOutputs } from "@/sheet/model-outputs";
+import { publishSheetSource } from "@/sheet/cell-links";
 import { SHEET_IMPORT_EVENT, takeQueuedSheetImports } from "@/sheet/bridge";
 import { draftOf, toEngineRows, uniqueSheetName } from "@/sheet/rows";
 import { SheetGrid } from "@/sheet/ui/SheetGrid";
@@ -543,6 +544,15 @@ export function SHEETPane({ code }: FunctionPaneProps) {
       setVersion((v) => v + 1);
     });
   }, []);
+
+  // Cell links: model panes (DCF, WACC) read sheet cells through the open workbook. Publish it
+  // after every recalculation, and withdraw it when SHEET closes, so a linked input never reads a
+  // workbook that is no longer on screen.
+  useEffect(() => {
+    const s = sessionRef.current;
+    publishSheetSource(s ? s.wb : null, new Date().toISOString());
+  }, [version]);
+  useEffect(() => () => publishSheetSource(null, null), []);
 
   // ---- clipboard ----------------------------------------------------------------------------------
   const onCopy = (e: ClipboardEvent<HTMLDivElement>) => {
