@@ -67,6 +67,28 @@ describe("moveMktColumn", () => {
     const hidden = { ...moved, hidden: ["name" as const] };
     expect(visibleMktColumns(hidden)).toEqual(["symbol", "chg", "last"]);
   });
+
+  it("moves past a hidden neighbour so the visible order really changes", () => {
+    // Name is hidden and sits between Symbol and Last: Last moves left past it to Symbol.
+    const settings = { ...DEFAULT_MKT_TABLE_SETTINGS, hidden: ["name" as const] };
+    const moved = moveMktColumn(settings, "last", -1);
+    expect(moved.order).toEqual(["last", "symbol", "name", "chg"]);
+    expect(visibleMktColumns(moved)).toEqual(["last", "symbol", "chg"]);
+  });
+
+  it("moves a column right past a hidden neighbour to the next visible one", () => {
+    const settings = { ...DEFAULT_MKT_TABLE_SETTINGS, hidden: ["name" as const] };
+    const moved = moveMktColumn(settings, "symbol", 1);
+    expect(moved.order).toEqual(["name", "last", "symbol", "chg"]);
+    expect(visibleMktColumns(moved)).toEqual(["last", "symbol", "chg"]);
+  });
+
+  it("returns the same settings object when no visible neighbour exists in that direction", () => {
+    const settings = { ...DEFAULT_MKT_TABLE_SETTINGS, hidden: ["name" as const, "chg" as const] };
+    // Chg is hidden and last, so right from Last has no visible neighbour; Symbol is first.
+    expect(moveMktColumn(settings, "last", 1)).toBe(settings);
+    expect(moveMktColumn(settings, "symbol", -1)).toBe(settings);
+  });
 });
 
 describe("resizeMktColumn and clampMktColumnWidth", () => {

@@ -279,7 +279,7 @@ export function MKTPane(_props: FunctionPaneProps) {
               type="button"
               className="mkt-btn mkt-btn--ghost"
               aria-expanded={columnsOpen}
-              aria-controls="mkt-columns-menu"
+              aria-controls={columnsOpen ? "mkt-columns-menu" : undefined}
               onClick={() => setColumnsOpen((open) => !open)}
             >
               Columns
@@ -504,8 +504,9 @@ export function MKTPane(_props: FunctionPaneProps) {
       <PaneFooter>
         <span>Quotes: {sourceLabel}</span>
         <span>
-          Sorted by {sortLabel} · gaps last · {board.panels.reduce((n, p) => n + p.symbols.length, 0)}{" "}
-          symbol slots · layout saved in this browser
+          {table.sort ? `Sorted by ${sortLabel}, gaps last` : "Board order"} ·{" "}
+          {board.panels.reduce((n, p) => n + p.symbols.length, 0)} symbol slots · layout saved
+          in this browser
         </span>
       </PaneFooter>
     </Pane>
@@ -630,6 +631,8 @@ function ColumnResizeHandle(props: {
       className="mkt-colresize"
       title="Drag, or use the left and right arrow keys, to resize"
       onPointerDown={(e) => {
+        // Only the primary button drags; a right-click opens the header menu instead.
+        if (e.button !== 0) return;
         drag.current = { startX: e.clientX, startWidth: measure(e.currentTarget) };
         if (typeof e.currentTarget.setPointerCapture === "function") {
           e.currentTarget.setPointerCapture(e.pointerId);
@@ -967,7 +970,7 @@ function ColumnsMenu({
     >
       <strong className="mkt-editor__heading">Table columns</strong>
       <ol className="mkt-colmenu__items" aria-label="Column order and visibility">
-        {order.map((column, index) => {
+        {order.map((column) => {
           const label = MKT_COLUMN_LABELS[column];
           const hideable = (MKT_HIDEABLE_COLUMNS as readonly string[]).includes(column);
           return (
@@ -992,7 +995,7 @@ function ColumnsMenu({
                   type="button"
                   className="mkt-btn mkt-btn--ghost mkt-btn--tiny"
                   aria-label={`Move ${label} left`}
-                  disabled={index === 0}
+                  disabled={moveMktColumn(table, column, -1) === table}
                   onClick={() => onMove(column, -1)}
                 >
                   ◀
@@ -1001,7 +1004,7 @@ function ColumnsMenu({
                   type="button"
                   className="mkt-btn mkt-btn--ghost mkt-btn--tiny"
                   aria-label={`Move ${label} right`}
-                  disabled={index === order.length - 1}
+                  disabled={moveMktColumn(table, column, 1) === table}
                   onClick={() => onMove(column, 1)}
                 >
                   ▶

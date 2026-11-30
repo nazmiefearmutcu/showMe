@@ -140,7 +140,15 @@ export function sanitizeMktTableSettings(raw: unknown): MktTableSettings {
       }
     }
   }
-  return { sort, hidden, order: sanitizeOrder(obj.order), widths: sanitizeWidths(obj.widths) };
+  // A sort on a hidden column cannot be seen, so the board falls back to board order.
+  const shownSort =
+    sort && hidden.includes(sort.key as MktHideableColumn) ? null : sort;
+  return {
+    sort: shownSort,
+    hidden,
+    order: sanitizeOrder(obj.order),
+    widths: sanitizeWidths(obj.widths),
+  };
 }
 
 function cloneDefaults(): MktTableSettings {
@@ -248,8 +256,11 @@ export function toggleMktHidden(
 }
 
 /**
- * Moves a column one place left (-1) or right (+1) in the table order. A move past
- * either end changes nothing. The sort, hidden set and widths are kept.
+ * Moves a column past its nearest neighbour in direction step (-1 left, +1 right).
+ * Hidden columns are skipped, so the move always changes the visible order. A move
+ * with no visible neighbour in that direction returns the same settings object, so
+ * callers can detect a no-op with reference equality. The sort, hidden set and
+ * widths are kept.
  */
 export function moveMktColumn(
   settings: MktTableSettings,
@@ -257,10 +268,19 @@ export function moveMktColumn(
   step: -1 | 1,
 ): MktTableSettings {
   const from = settings.order.indexOf(column);
-  const to = from + step;
-  if (from < 0 || to < 0 || to >= settings.order.length) return settings;
+  if (from < 0) return settings;
+  const isHiddenKey = (key: MktSortKey) =>
+    (MKT_HIDEABLE_COLUMNS as readonly string[]).includes(key) &&
+    settings.hidden.includes(key as MktHideableColumn);
+  let to = from + step;
+  while (to >= 0 && to < settings.order.length && isHiddenKey(settings.order[to])) {
+    to += step;
+  }
+  if (to < 0 || to >= settings.order.length) return settings;
   const order = [...settings.order];
   const [moved] = order.splice(from, 1);
+  // Inserting at `to` lands the column just past (step +1) or just before (step -1)
+  // the neighbour, both before and after the removal shifts indexes.
   order.splice(to, 0, moved);
   return { ...settings, order };
 }

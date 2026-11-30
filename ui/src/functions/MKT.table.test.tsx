@@ -246,6 +246,28 @@ describe("MKT column order and width", () => {
     );
   });
 
+  it("a move passes a hidden neighbour, so the header order visibly changes", () => {
+    renderPane();
+    fireEvent.click(screen.getByRole("button", { name: "Columns" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Name" }));
+    expect(headerOrder()).toEqual(["symbol", "last", "chg"]);
+    fireEvent.click(screen.getByRole("button", { name: "Move Last left" }));
+    expect(headerOrder()).toEqual(["last", "symbol", "chg"]);
+    // Chg is the last visible column, so moving it right has no visible target.
+    expect(screen.getByRole("button", { name: "Move Chg right" }).hasAttribute("disabled")).toBe(
+      true,
+    );
+  });
+
+  it("the footer names the sort only while a sort is active", () => {
+    renderPane();
+    expect(screen.getByText(/Sorted by Chg, largest first, gaps last/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Columns" }));
+    fireEvent.click(screen.getByRole("button", { name: "Board order" }));
+    expect(screen.getByText(/^Board order ·/)).toBeTruthy();
+    expect(screen.queryByText(/gaps last/)).toBeNull();
+  });
+
   it("opens the Columns menu on a right-click over the table header", () => {
     renderPane();
     expect(screen.queryByRole("region", { name: "Table columns and sort" })).toBeNull();

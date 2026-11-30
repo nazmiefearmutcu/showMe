@@ -173,6 +173,15 @@ describe("sanitizeMktTableSettings", () => {
       DEFAULT_MKT_SORT,
     );
   });
+
+  it("drops a stored sort on a hidden column, since that sort could not be seen", () => {
+    const clean = sanitizeMktTableSettings({
+      sort: { key: "chg", dir: "descending" },
+      hidden: ["chg"],
+    });
+    expect(clean.sort).toBeNull();
+    expect(clean.hidden).toEqual(["chg"]);
+  });
 });
 
 describe("describeMktSort", () => {
@@ -210,13 +219,14 @@ describe("persistence", () => {
     try {
       queueMktTableSettings({ sort: { key: "last", dir: "ascending" }, hidden: [] });
       vi.advanceTimersByTime(100);
-      queueMktTableSettings({ sort: { key: "chg", dir: "descending" }, hidden: ["chg"] });
+      // A sort on a hidden column cannot be shown, so the newest choice sorts a visible column.
+      queueMktTableSettings({ sort: { key: "last", dir: "descending" }, hidden: ["chg"] });
       vi.advanceTimersByTime(100);
       // The first choice is still inside the quiet window, so nothing is stored yet.
       expect(localStorage.getItem(MKT_TABLE_SETTINGS_KEY)).toBeNull();
       vi.advanceTimersByTime(300);
       expect(JSON.parse(localStorage.getItem(MKT_TABLE_SETTINGS_KEY) ?? "{}")).toMatchObject({
-        sort: { key: "chg", dir: "descending" },
+        sort: { key: "last", dir: "descending" },
         hidden: ["chg"],
       });
     } finally {
