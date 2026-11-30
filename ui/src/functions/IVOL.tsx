@@ -60,6 +60,8 @@ import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
 import { PersistentSurfaceView } from "./surface/PersistentSurfaceView";
 import { SabrFitPanel } from "./surface/SabrFitPanel";
+import { SurfaceMetricsStrip } from "./surface/SurfaceMetricsStrip";
+import { localVolCoverageNote } from "./surface/surface-capabilities";
 import {
   buildSurface,
   DTE_RANGE_IDS,
@@ -430,6 +432,8 @@ export function IVOLPane({ code, symbol }: FunctionPaneProps) {
   const sources =
     data?.sources?.join(", ") || sourceMode || "showMe option-chain reference";
   const isGridKind = kind !== "skew" && kind !== "dividend";
+  const localVolNote =
+    kind === "local_vol" && built.data ? localVolCoverageNote(built.data.z) : null;
 
   // ---- table columns -----------------------------------------------------
   const smileCols = useMemo<DataGridColumn<SmileRow>[]>(
@@ -677,7 +681,9 @@ export function IVOLPane({ code, symbol }: FunctionPaneProps) {
                     asOf={payload.as_of ?? null}
                     note={
                       <span>
-                        {built.method ?? "Gaps (—) are cells the provider did not quote; they are never zero."}
+                        {[localVolNote, built.method ?? "Gaps (—) are cells the provider did not quote; they are never zero."]
+                          .filter(Boolean)
+                          .join(" ")}
                       </span>
                     }
                     exportName={`ivol-${kind}-${payload.symbol ?? symbol ?? "surface"}`}
@@ -689,6 +695,13 @@ export function IVOLPane({ code, symbol }: FunctionPaneProps) {
                     <span className="u-text-secondary">{built.reason}</span>
                   </div>
                 )}
+                {built.data && isGridKind ? (
+                  <SurfaceMetricsStrip
+                    z={built.data.z}
+                    unit={built.data.zFormat?.suffix?.trim() ?? ""}
+                    multiplier={built.data.zFormat?.multiplier ?? 1}
+                  />
+                ) : null}
               </section>
 
               {kind === "sabr" ? (

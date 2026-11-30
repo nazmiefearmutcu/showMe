@@ -600,3 +600,44 @@ describe("IVOL pane — WC1 IVOL#4 snapshot basis and short-expiry warning", () 
     );
   });
 });
+
+describe("IVOL pane — local vol coverage (surface-local-vol)", () => {
+  it("states how many local-vol cells are n/a on a sparse grid, and never extrapolates", () => {
+    const base = livePayloadWithDelta();
+    const analytics = (base.data as Record<string, unknown>).analytics as Record<string, unknown>;
+    analytics.grids = { local_vol: [[0.3, null, 0.32]] };
+    analytics.methods = { local_vol: "Dupire local vol note" };
+    mockFn.state = "ok";
+    mockFn.data = base;
+    render(<IVOLPane code="IVOL" symbol="AAPL" />);
+    fireEvent.click(screen.getByRole("radio", { name: "Local vol" }));
+    expect(screen.getByText(/1 of 3 cells n\/a: sparse IV grid, derived not extrapolated\./)).toBeTruthy();
+  });
+});
+
+describe("IVOL pane — surface metrics strip", () => {
+  it("renders the metrics strip beside a grid surface", () => {
+    mockFn.state = "ok";
+    mockFn.data = livePayload();
+    render(<IVOLPane code="IVOL" symbol="AAPL" />);
+    const strip = screen.getByTestId("surface-metrics-strip");
+    expect(strip.textContent).toMatch(/GAPS? EXCLUDED/);
+    expect(strip.textContent).toMatch(/Std dev/);
+  });
+
+  it("shows decimal vols as percent with the gap excluded and the std in percent points", () => {
+    const base = livePayloadWithDelta();
+    const analytics = (base.data as Record<string, unknown>).analytics as Record<string, unknown>;
+    analytics.grids = { local_vol: [[0.3, null, 0.32]] };
+    analytics.methods = { local_vol: "Dupire local vol note" };
+    mockFn.state = "ok";
+    mockFn.data = base;
+    render(<IVOLPane code="IVOL" symbol="AAPL" />);
+    fireEvent.click(screen.getByRole("radio", { name: "Local vol" }));
+    const strip = screen.getByTestId("surface-metrics-strip");
+    expect(strip.textContent).toContain("1 GAP EXCLUDED");
+    expect(strip.textContent).toContain("30.000 – 32.000 %");
+    expect(strip.textContent).toContain("1.414 %");
+    expect(strip.textContent).not.toContain("0.300");
+  });
+});

@@ -30,7 +30,6 @@ import {
 import {
   downloadCsv,
   fileSlug,
-  SurfaceView,
   TimeSeriesChart,
   type TsSeries,
 } from "@/viz";
@@ -38,6 +37,8 @@ import { useFunction } from "@/lib/useFunction";
 import { defaultSymbolForFunction } from "@/lib/symbols";
 import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
+import { PersistentSurfaceView } from "./surface/PersistentSurfaceView";
+import { surfaceCapabilities, unsupportedViewsNote } from "./surface/surface-capabilities";
 import type { FunctionPaneProps } from "./registry-types";
 import {
   buildSurfaceData,
@@ -174,6 +175,7 @@ export function GC3DPane({ code, symbol }: FunctionPaneProps) {
   const unit = datasetUnit(activeDataset);
   const unavailable = payload?.status === "provider_unavailable" || payload?.status === "input_error";
   const grid = useMemo(() => buildSurfaceData(surface, activeDataset), [surface, activeDataset]);
+  const surfaceCap = useMemo(() => surfaceCapabilities(grid), [grid]);
   const metrics = useMemo(() => (grid ? gridMetrics(grid.z) : null), [grid]);
   const summary = payload?.summary;
   const asOf = summary?.as_of ?? null;
@@ -312,14 +314,15 @@ export function GC3DPane({ code, symbol }: FunctionPaneProps) {
           ]}
         />
         {tab === "surface" ? (
-          <SurfaceView
+          <PersistentSurfaceView
+            storageKey="showme.gc3d.surface-view"
+            initialView="3d"
             data={grid}
-            views={["3d", "heat", "lines", "table"]}
-            defaultView="3d"
+            views={surfaceCap.views}
             height={320}
             source={sourceLine || "FRED"}
             asOf={asOf}
-            note={methodNote}
+            note={[methodNote, unsupportedViewsNote(surfaceCap)].filter(Boolean).join(" ")}
             exportName={exportBase}
             testId="gc3d-surface"
           />

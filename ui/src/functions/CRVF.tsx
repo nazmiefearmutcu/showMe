@@ -35,6 +35,7 @@ import {
 } from "@/design-system";
 import { BarChart, SurfaceView, type BarSeries, type SurfaceData } from "@/viz";
 import { useFunction } from "@/lib/useFunction";
+import { PersistentSurfaceView } from "./surface/PersistentSurfaceView";
 import { defaultSymbolForFunction } from "@/lib/symbols";
 import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
@@ -160,6 +161,7 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
   }, [payload, rows, isModelFixture, asOf]);
   const overlay = useMemo(() => overlayGrid(curves), [curves]);
   const changes = useMemo(() => changeTrack(curves), [curves]);
+  const spread = useMemo(() => spreadTrack(curves), [curves]);
 
   const COLS: DataGridColumn<CRVFRow>[] = useMemo(
     () => [
@@ -312,10 +314,11 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
           />
         </section>
         {overlay ? (
-          <SurfaceView
+          <PersistentSurfaceView
+            storageKey="showme.crvf.overlay-view"
+            initialView="lines"
             data={overlay}
             views={["lines", "table"]}
-            defaultView="lines"
             height={230}
             source={curveSource}
             asOf={asOf}
@@ -326,6 +329,19 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
             }
             exportName="crvf-curves"
             testId="crvf-overlay"
+          />
+        ) : null}
+        {spread ? (
+          <SurfaceView
+            data={spread}
+            views={["lines", "table"]}
+            defaultView="lines"
+            height={180}
+            source={curveSource}
+            asOf={asOf}
+            note="Each line is a curve minus the reference curve (today), in bp. A gap means one leg has no observation on that tenor."
+            exportName="crvf-spread-track"
+            testId="crvf-spread-track"
           />
         ) : null}
         {changes ? (
@@ -508,6 +524,34 @@ function changeTrack(
     .filter((s) => s.values.some((v) => v != null));
   if (!series.length) return null;
   return { categories: tenors, series };
+}
+
+/** Each non-reference curve minus the reference (today) per tenor, in bp; a missing leg is a gap. */
+export function spreadTrack(curves: CRVFCurve[]): SurfaceData | null {
+  const reference = curves.find((c) => c.id === "today") ?? curves[0];
+  const grid = overlayGrid(curves);
+  if (!reference || curves.length < 2 || !grid?.xTickLabels) return null;
+  const others = curves.filter((c) => c !== reference);
+  const tenors = grid.xTickLabels;
+  const z = others.map((c) =>
+    tenors.map((t) => {
+      const now = yieldOf(c.points, t);
+      const base = yieldOf(reference.points, t);
+      return now != null && base != null ? (now - base) * 100 : null;
+    }),
+  );
+  if (!z.some((row) => row.some((v) => v != null))) return null;
+  return {
+    x: grid.x,
+    y: others.map((_, i) => i),
+    z,
+    xLabel: "Maturity",
+    yLabel: "Curve",
+    zLabel: "Spread to reference",
+    xTickLabels: tenors,
+    yTickLabels: others.map((c) => c.label),
+    zFormat: { suffix: " bp", decimals: 0 },
+  };
 }
 
 function yieldOf(points: CRVFSnapshotPoint[], tenor: string): number | null {

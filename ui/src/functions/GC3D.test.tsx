@@ -169,6 +169,24 @@ describe("GC3D pane — surface", () => {
     expect(screen.getByTestId("gc3d-surface")).toBeInTheDocument();
   });
 
+  it("states why 3D and heat are not offered for a single date instead of hiding them", () => {
+    const payload = fredPayload();
+    (payload.data.data as Record<string, unknown>).surface = SURFACE.filter(
+      (p) => p.date === "2026-09-07",
+    );
+    setMockFn({ state: "ok", ...payload });
+    render(<GC3DPane code="GC3D" symbol="US10Y" />);
+    expect(document.body.textContent ?? "").toMatch(/3D: 3D and heat need at least 2 rows/);
+  });
+
+  it("remembers the view chosen in the pane across renders", () => {
+    window.localStorage.removeItem("showme.gc3d.surface-view");
+    setMockFn({ state: "ok", ...fredPayload() });
+    render(<GC3DPane code="GC3D" symbol="US10Y" />);
+    fireEvent.click(screen.getByRole("radio", { name: "Table" }));
+    expect(window.localStorage.getItem("showme.gc3d.surface-view")).toBe("table");
+  });
+
   it("shows the metrics strip over the finite cells", () => {
     setMockFn({ state: "ok", ...fredPayload() });
     render(<GC3DPane code="GC3D" symbol="US10Y" />);

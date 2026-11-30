@@ -576,12 +576,45 @@ class SURFFunction(BaseFunction):
             for lbl, rate in last_implied.items()
             if rate is not None and front is not None
         }
+        cbpol = await self._cbpol_overlay(timeout, log)
+        warnings = [f"Contracts with no data (gaps): {', '.join(missing)}."] if missing else []
+        if cbpol["status"] != "ok":
+            warnings.append(cbpol["reason"])
+        sources = ["yfinance", "BIS CBPOL"] if cbpol["status"] == "ok" else ["yfinance"]
         return self._ok("policy_path", "Implied policy rate by contract (%)", "%", surface,
-                        sources=["yfinance"], as_of=dates[-1], missing=missing, fetch_log=log,
-                        warnings=[f"Contracts with no data (gaps): {', '.join(missing)}."] if missing else [],
+                        sources=sources, as_of=dates[-1], missing=missing, fetch_log=log,
+                        warnings=warnings,
                         extra={"latest_implied": last_implied, "implied_move_bp": implied_move,
-                               "implied_move_base": front_label},
-                        source_label="Yahoo ZQ and SR1 futures (keyless); implied = 100 - price")
+                               "implied_move_base": front_label, "cbpol_overlay": cbpol},
+                        source_label="Yahoo ZQ and SR1 futures (keyless); implied = 100 - price; overlay BIS CBPOL US policy rate")
+
+    async def _cbpol_overlay(self, timeout: float, log: list[dict[str, Any]]) -> dict[str, Any]:
+        """BIS CBPOL US policy-rate history drawn under the implied path.
+
+        Fetched with the same helper BTMM uses. A failed or empty fetch returns an
+        explicit unavailable state naming the reason; no constant is ever filled in.
+        """
+        from showme.engine.functions.macro import btmm
+
+        label = "BIS CBPOL US policy rate (%)"
+        try:
+            rows, origin = await asyncio.to_thread(btmm._fetch_rows, timeout)
+        except Exception as exc:  # network, zip or disk failure: state it, never a constant
+            reason = f"BIS CBPOL unavailable: {str(exc) or type(exc).__name__}"
+            log.append({"source": "BIS CBPOL", "ok": False, "rows": 0, "error": reason})
+            return {"status": "unavailable", "reason": reason, "label": label, "series": [],
+                    "as_of": None, "source": "BIS CBPOL", "origin": None, "url": btmm.BIS_CBPOL_URL}
+        us = next((r for r in rows if r.get("country_code") == "US"), None)
+        series = [{"date": h["date"], "rate": h["policy_rate"]}
+                  for h in (us or {}).get("history", []) if h.get("policy_rate") is not None]
+        log.append({"source": "BIS CBPOL", "ok": bool(series), "rows": len(series), "origin": origin})
+        if not series:
+            reason = "BIS CBPOL returned no US policy-rate history"
+            return {"status": "unavailable", "reason": reason, "label": label, "series": [],
+                    "as_of": None, "source": "BIS CBPOL", "origin": origin, "url": btmm.BIS_CBPOL_URL}
+        return {"status": "ok", "reason": None, "label": label, "series": series,
+                "as_of": series[-1]["date"], "source": "BIS CBPOL", "origin": origin,
+                "url": btmm.BIS_CBPOL_URL}
 
     async def _fx_forward_points(self, params: dict[str, Any], timeout: float) -> FunctionResult:
         days = _days(params.get("days"), 400)

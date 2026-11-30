@@ -376,3 +376,62 @@ def test_payload_mirrors_as_of_and_points_at_top_level(fake_download):
     payload = _run(surface="pca", symbols="A,B,C").data
     assert payload["as_of"] == payload["lineage"]["as_of"]
     assert payload["points"] == payload["lineage"]["rows"]
+
+
+@pytest.fixture(autouse=True)
+def _offline_bis(monkeypatch):
+    """The BIS CBPOL overlay never touches the network in tests."""
+    from showme.engine.functions.macro import btmm
+
+    def offline(timeout, force_refresh=False):
+        raise OSError("BIS CBPOL offline in tests")
+
+    monkeypatch.setattr(btmm, "_fetch_rows", offline)
+
+
+def test_policy_path_overlays_bis_cbpol_us_policy_rate(fake_download, monkeypatch):
+    from showme.engine.functions.macro import btmm
+
+    rng = np.random.default_rng(5)
+    idx = pd.bdate_range("2026-10-01", periods=40)
+    today = datetime.now(UTC).date()
+    y, mo, _label = surf_mod.m.contract_months(today, 12)[0]
+    sym = surf_mod.m.contract_symbol("ZQ", surf_mod.POLICY_ROOTS["ZQ"], y, mo)
+    fake_download({sym: pd.Series(95.5 + rng.normal(0, 0.01, 40), index=idx)})
+    history = [
+        {"date": "2026-10-01", "policy_rate": 4.25, "country_code": "US"},
+        {"date": "2026-10-02", "policy_rate": 4.5, "country_code": "US"},
+    ]
+    rows = [{"country_code": "EU", "history": [{"date": "2026-10-02", "policy_rate": 2.0}]},
+            {"country_code": "US", "history": history}]
+    monkeypatch.setattr(btmm, "_fetch_rows", lambda timeout, force_refresh=False: (rows, "live_official"))
+    payload = _run(surface="policy_path").data
+    overlay = payload["cbpol_overlay"]
+    assert overlay["status"] == "ok"
+    assert overlay["series"] == [{"date": "2026-10-01", "rate": 4.25}, {"date": "2026-10-02", "rate": 4.5}]
+    assert overlay["as_of"] == "2026-10-02"
+    assert "BIS CBPOL" in payload["lineage"]["sources"]
+
+
+def test_policy_path_names_bis_failure_and_never_draws_a_constant(fake_download, monkeypatch):
+    from showme.engine.functions.macro import btmm
+
+    rng = np.random.default_rng(5)
+    idx = pd.bdate_range("2026-10-01", periods=40)
+    today = datetime.now(UTC).date()
+    y, mo, _label = surf_mod.m.contract_months(today, 12)[0]
+    sym = surf_mod.m.contract_symbol("ZQ", surf_mod.POLICY_ROOTS["ZQ"], y, mo)
+    fake_download({sym: pd.Series(95.5 + rng.normal(0, 0.01, 40), index=idx)})
+
+    def boom(timeout, force_refresh=False):
+        raise OSError("bis down")
+
+    monkeypatch.setattr(btmm, "_fetch_rows", boom)
+    payload = _run(surface="policy_path").data
+    assert payload["status"] == "ok"
+    overlay = payload["cbpol_overlay"]
+    assert overlay["status"] == "unavailable"
+    assert overlay["series"] == []
+    assert "bis down" in overlay["reason"]
+    assert "BIS CBPOL unavailable" in payload["lineage"]["fetch_log"][-1]["error"]
+    assert "BIS CBPOL" not in payload["lineage"]["sources"]

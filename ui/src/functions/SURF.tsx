@@ -32,6 +32,7 @@ import { openFunctionTarget } from "@/lib/palette-actions";
 import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
+import { cbpolOverlayNote, withCbpolOverlay, type CbpolOverlay } from "./surf-cbpol-overlay";
 import {
   downloadText,
   gridCounts,
@@ -89,6 +90,7 @@ interface SurfPayload {
   front_spread?: number | null;
   latest?: Record<string, number | null>;
   latest_implied?: Record<string, number | null>;
+  cbpol_overlay?: CbpolOverlay;
   totals?: Record<string, number | null>;
   betas?: Record<string, number | null>;
   explained?: number[];
@@ -203,6 +205,13 @@ export function SURFPane({ code }: FunctionPaneProps) {
   const surfaceData = useMemo(
     () => toSurfaceData(grid, { ...axes, unit: payload?.unit }),
     [grid, axes, payload?.unit],
+  );
+  const policyOverlay = useMemo(
+    () =>
+      surface === "policy_path"
+        ? withCbpolOverlay(surfaceData, grid, payload?.cbpol_overlay)
+        : surfaceData,
+    [surface, surfaceData, grid, payload?.cbpol_overlay],
   );
   const lineage = payload?.lineage;
   const asOf = lineage?.as_of ?? payload?.summary?.as_of ?? null;
@@ -429,14 +438,14 @@ export function SURFPane({ code }: FunctionPaneProps) {
         ) : null}
         {activeView ? (
           <SurfaceView
-            data={surfaceData}
+            data={policyOverlay ?? surfaceData}
             views={views}
             defaultView={activeView}
             title={payload?.title ?? selected.title}
             height={320}
             source={sourceLabel}
             asOf={asOf}
-            note={payload?.methodology}
+            note={[payload?.methodology, cbpolOverlayNote(payload?.cbpol_overlay)].filter(Boolean).join(" ")}
             exportName={exportName}
             emptyText="No finite cells in this surface."
             testId="surf-view"
