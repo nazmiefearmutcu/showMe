@@ -222,7 +222,7 @@ describe("gate outcomes", () => {
       ),
     ).toBeTruthy();
     expect(
-      screen.getByText(/Accepted only if the held-out IC beats the shuffled-date null/),
+      screen.getByText(/Accepted only if it passes the development gates and then the same gates on the untouched holdout/),
     ).toBeTruthy();
   });
 

@@ -181,3 +181,25 @@ def test_execute_unbuilt_label_falls_back_to_sign_label(no_ml_backends: None) ->
     assert out.data["label"]["label_type"] == "binary_updown"
     rows = [r for r in out.data["ignored_options"] if r["option"] == "label_type"]
     assert rows and rows[0]["used"] == "binary_updown"
+
+
+def test_label_class_warning_is_carried_in_the_label_info_the_report_uses(no_ml_backends: None) -> None:
+    """The label generator's all-class warning (neutral class included) is in the label info MLSIG reports.
+
+    The MLSIG handler copies ``features.attrs["label"]`` into the report as ``report["label"]``, and the UI
+    reads ``label.label_warnings`` from there, so the under-10-percent warning must be in that dict. A 20-bar
+    window lets a 2-sigma band fire on a random walk, so the two tail classes are each a few percent.
+    """
+    rng = np.random.default_rng(3)
+    n = 500
+    close = 100 * np.exp(np.cumsum(rng.normal(0.0, 0.01, n)))
+    idx = pd.bdate_range("2020-01-01", periods=n)
+    df = pd.DataFrame(
+        {"open": close, "high": close * 1.005, "low": close * 0.995, "close": close,
+         "volume": np.full(n, 1_000.0)},
+        index=idx,
+    )
+    feats = make_features(df, horizon=20, label_type="bollinger", label_k_sigma=2.0)
+    label_info = feats.attrs["label"]
+    warnings = label_info["label_warnings"]
+    assert any("under 10%" in w for w in warnings), warnings

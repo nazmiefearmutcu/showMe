@@ -248,6 +248,12 @@ export function MlsigCandidatesPanel({
   const labelPurge = labelInfo ? finiteOrNull(labelInfo.purge_bars) : null;
   const upShare = balance ? finiteOrNull(balance.up_share) : null;
   const balanceWarning = balance ? text(balance.warning) : null;
+  // The label generator checks every class, including the neutral (zero) class that the model
+  // never trains on, so a label set can be under the threshold even when the trained up/down split is not.
+  const labelWarningsRaw = labelInfo?.label_warnings;
+  const labelWarnings = Array.isArray(labelWarningsRaw)
+    ? labelWarningsRaw.filter((w): w is string => typeof w === "string" && w.trim().length > 0)
+    : [];
 
   return (
     <section className="portfolio-mlsig-candidates" aria-label="Model library candidates">
@@ -283,6 +289,11 @@ export function MlsigCandidatesPanel({
           {balanceWarning}
         </p>
       ) : null}
+      {labelWarnings.map((warning) => (
+        <p role="status" key={warning} className="portfolio-warning-strip" data-testid="mlsig-label-warning">
+          Label balance: {warning}
+        </p>
+      ))}
       {noiseMessage ? (
         <p
           role="status"

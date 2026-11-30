@@ -33,7 +33,7 @@ def _growth_panel(n_dates: int = 520, n_names: int = 6) -> pd.DataFrame:
     return pd.DataFrame(cols, index=dates)
 
 
-def _momentum_panel(n_dates: int = 520, n_names: int = 12, seed: int = 7) -> pd.DataFrame:
+def _momentum_panel(n_dates: int = 1300, n_names: int = 12, seed: int = 7) -> pd.DataFrame:
     """Daily returns that persist (AR(1), phi 0.6): trailing returns carry real forward-return information.
 
     Each name has its own independent innovations, so a per-date cross-section is a fair test of a signal
@@ -421,7 +421,13 @@ def test_facm_runs_the_loop_with_a_configured_stub_and_labels_results_modeled(mo
     assert data["llm"]["tokens_in"] == 123 and data["llm"]["tokens_out"] == 45
     assert data["summary"]["proposed"] == 5
     assert data["summary"]["parsed"] == 4  # the malformed expression is counted out
-    assert len(data["selected"]) == 2
+    # Development-accepted candidates are scored once more on the untouched holdout. The stub's
+    # ts_mean(returns, 5) passes the development gates but fails the holdout, so it is rejected
+    # and only the candidate that survives the holdout is carried forward.
+    assert data["selected"] == ["rank(returns)"]
+    assert data["holdout"]["feedback_sees_holdout"] is False
+    holdout_failures = {r["expression"]: r["failed_gates"] for r in data["rejected"]}
+    assert any(name.startswith("holdout_") for name in holdout_failures["ts_mean(returns, 5)"])
     assert any("did not parse" in w for w in result.warnings)
     assert "llm:anthropic" in result.sources
     assert data["field_dictionary"]["decay"]

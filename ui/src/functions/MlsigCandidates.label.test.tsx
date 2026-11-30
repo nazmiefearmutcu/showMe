@@ -67,4 +67,36 @@ describe("MLSIG label and class balance", () => {
       "class balance unavailable",
     );
   });
+
+  it("shows the label generator's all-class balance warning, including the neutral class", () => {
+    render(
+      <MlsigCandidatesPanel
+        payload={payload({
+          label: {
+            label_type: "mean_reversion",
+            purge_bars: 5,
+            label_warnings: [
+              "smallest class is 6.2% of labels (under 10%): class 0 has 31 of 500 labels",
+            ],
+          },
+          class_balance: { up_share: 0.5, warning: null },
+        })}
+      />,
+    );
+    const warning = screen.getByTestId("mlsig-label-warning");
+    expect(warning.textContent).toContain("Label balance: smallest class is 6.2% of labels (under 10%)");
+    expect(screen.queryByTestId("mlsig-class-warning")).toBeNull();
+  });
+
+  it("shows no label warning when the generator reported none", () => {
+    render(
+      <MlsigCandidatesPanel
+        payload={payload({
+          label: { label_type: "fixed_horizon", purge_bars: 10, label_warnings: [] },
+          class_balance: { up_share: 0.48, warning: null },
+        })}
+      />,
+    );
+    expect(screen.queryByTestId("mlsig-label-warning")).toBeNull();
+  });
 });

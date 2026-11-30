@@ -17,7 +17,7 @@ from showme.engine.services import factor_mining as fm
 from showme.engine.services import llm_pricing
 
 
-def _momentum_panel(n_dates: int = 520, n_names: int = 12, seed: int = 7) -> pd.DataFrame:
+def _momentum_panel(n_dates: int = 1300, n_names: int = 12, seed: int = 7) -> pd.DataFrame:
     rng = np.random.default_rng(seed)
     dates = pd.bdate_range("2022-01-03", periods=n_dates)
     eps = rng.normal(0.0, 0.01, size=(n_dates, n_names))

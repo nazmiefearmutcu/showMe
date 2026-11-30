@@ -8,6 +8,11 @@ per-date cross-sectional IC is measured on an in-sample window (the first
 folds (``purged_kfold.purged_kfold_splits``) over the remaining dates. The in-sample
 window stops one horizon before the held-out region, so no training label overlaps it.
 
+In the multi-round loop (``run_rounds``) the last ``HOLDOUT_FRACTION`` of the dates is reserved as an
+untouched holdout before any round runs. Rounds, their feedback and the development gates use only the
+earlier dates; the holdout is scored once after the loop, and only candidates that pass the same gates there
+are accepted. The model never sees holdout numbers.
+
 A candidate is accepted only when it passes every gate on the held-out folds:
 
 * sample_size: enough non-overlapping held-out dates in total.
@@ -62,6 +67,10 @@ NULL_DRAWS = 50
 MIN_NULL_DRAWS = 10
 NULL_QUANTILE = 0.95
 NULL_SEED = 0
+# Share of the dates reserved as an untouched holdout. The holdout is built before any round runs,
+# is never shown to the model (feedback is built from the development folds only) and is scored once,
+# after the loop, by the same four gates. Only holdout-confirmed candidates are accepted.
+HOLDOUT_FRACTION = 0.2
 
 GATE_LABELS: dict[str, str] = {
     "parse": "Expression parses in the grammar",
@@ -71,6 +80,8 @@ GATE_LABELS: dict[str, str] = {
     "fold_consistency": "Majority of held-out folds agree",
     "train_oos_sign": "Train and held-out IC share a sign",
 }
+for _gate_name in ("sample_size", "null_baseline", "fold_consistency", "train_oos_sign"):
+    GATE_LABELS[f"holdout_{_gate_name}"] = f"Untouched holdout: {GATE_LABELS[_gate_name]}"
 
 
 @dataclass(frozen=True)
@@ -146,8 +157,11 @@ def build_feedback(rows: list[dict[str, Any]]) -> str:
         test_ic = _mean(row.get("test"))
         failed = [GATE_LABELS.get(name, name) for name in row.get("failed_gates") or []]
         verdict = "passed every gate" if not failed else "failed: " + "; ".join(failed)
-        lines.append(f"- {expr}: train IC {_fmt_ic(train_ic)}, held-out IC {_fmt_ic(test_ic)}, {verdict}")
-    header = "Previous round results (the model's own expressions and their statistics; no prices):"
+        lines.append(f"- {expr}: train IC {_fmt_ic(train_ic)}, validation IC {_fmt_ic(test_ic)}, {verdict}")
+    header = (
+        "Previous round results (the model's own expressions and their development-fold statistics; "
+        "no prices; the untouched holdout is never shown):"
+    )
     footer = "Propose different ideas that fix the failures above. Do not repeat any expression listed above."
     return "\n".join([header, *lines, footer])
 
@@ -375,6 +389,7 @@ def _evaluate_gates(
     test: dict[str, Any],
     null_threshold: float | None,
     n_folds: int,
+    prefix: str = "",
 ) -> list[dict[str, Any]]:
     oos_mean = _mean(test)
     train_mean = _mean(train)
@@ -385,16 +400,93 @@ def _evaluate_gates(
     null_ok = oos_mean is not None and null_threshold is not None and abs(oos_mean) > null_threshold
     sign_ok = _sign(train_mean) != 0 and _sign(train_mean) == _sign(oos_mean)
     return [
-        _gate("sample_size", test["samples"] >= min_samples, test["samples"], min_samples),
+        _gate(prefix + "sample_size", test["samples"] >= min_samples, test["samples"], min_samples),
         _gate(
-            "null_baseline",
+            prefix + "null_baseline",
             null_ok,
             abs(oos_mean) if oos_mean is not None else None,
             null_threshold,
         ),
-        _gate("fold_consistency", same_sign_folds >= majority, same_sign_folds, majority),
-        _gate("train_oos_sign", sign_ok, oos_mean, 0.0),
+        _gate(prefix + "fold_consistency", same_sign_folds >= majority, same_sign_folds, majority),
+        _gate(prefix + "train_oos_sign", sign_ok, oos_mean, 0.0),
     ]
+
+
+@dataclass(frozen=True)
+class Holdout:
+    """The untouched tail of the history: the development dates and the holdout folds scored once at the end."""
+
+    dev_index: pd.Index
+    samples: list[pd.Index]
+    start: pd.Timestamp
+    end: pd.Timestamp
+    purge_days: int
+    folds: int
+
+
+def build_holdout(index: pd.Index, horizon: int, n_folds: int) -> tuple[Holdout | None, str | None]:
+    """Reserve the last ``HOLDOUT_FRACTION`` of the dates as untouched held-out folds, or say why not.
+
+    A horizon of purge sits between the development dates and the holdout, and the holdout is split
+    into ``n_folds`` purged, embargoed blocks with ``assert_no_leakage`` run first. The development
+    dates (``dev_index``) are everything before that purge; all rounds and their feedback use only them.
+    """
+    horizon = max(1, int(horizon))
+    n = len(index)
+    if not MIN_FOLDS <= int(n_folds) <= MAX_FOLDS:
+        return None, f"n_folds must be from {MIN_FOLDS} to {MAX_FOLDS}"
+    # The final ``horizon`` dates have no forward return inside the history, so they are reserved but never scored.
+    hold_n = max(int(round(n * HOLDOUT_FRACTION)), int(n_folds) * MIN_SAMPLES_PER_WINDOW * horizon + horizon)
+    dev_end = n - hold_n - horizon
+    if dev_end <= 0:
+        return None, "not enough dates for an untouched holdout at this horizon"
+    hold = index[n - hold_n: n - horizon]
+    try:
+        splits: list[PurgedFold] = purged_kfold_splits(
+            len(hold), int(n_folds), purge_len=horizon, embargo_pct=min(0.2, horizon / len(hold)),
+        )
+    except ValueError as exc:
+        return None, str(exc)
+    assert_no_leakage(splits, n=len(hold))
+    samples: list[pd.Index] = []
+    for split in splits:
+        sample = fl.sample_every(hold[split.test_lo:split.test_hi], horizon)
+        if len(sample) < MIN_SAMPLES_PER_WINDOW:
+            return None, (
+                f"holdout fold {split.fold + 1} has fewer than {MIN_SAMPLES_PER_WINDOW} non-overlapping dates"
+            )
+        samples.append(sample)
+    return Holdout(
+        dev_index=index[:dev_end], samples=samples, start=hold[0], end=hold[-1],
+        purge_days=horizon, folds=len(samples),
+    ), None
+
+
+def _holdout_stage(
+    rows: list[dict[str, Any]],
+    *,
+    field_panels: Mapping[str, pd.DataFrame],
+    forward: pd.DataFrame,
+    holdout: Holdout,
+    null_draws: int,
+    seed: int,
+) -> None:
+    """Score each development-accepted row on the untouched holdout, once, with the same four gates.
+
+    The row keeps its development gates and gains ``holdout``, ``holdout_gates`` and the holdout
+    gate names in ``failed_gates`` when one fails. Runs after every round, so it never shapes a proposal.
+    """
+    rng = np.random.default_rng(seed)
+    for row in rows:
+        panel = fx.evaluate(fx.parse(row["expression"]), field_panels)
+        stats = _pooled(panel, forward, holdout.samples)
+        threshold, _used = _null_threshold(panel, forward, holdout.samples, int(null_draws), rng)
+        gates = _evaluate_gates(row["train"], stats, threshold, holdout.folds, prefix="holdout_")
+        row["holdout"] = stats
+        row["holdout_null_threshold"] = threshold
+        row["holdout_gates"] = gates
+        row["gates"] = [*row["gates"], *gates]
+        row["failed_gates"] = [g["name"] for g in gates if not g["passed"]]
 
 
 def _row(item: dict[str, str]) -> dict[str, Any]:
@@ -622,17 +714,41 @@ async def run_rounds(
 ) -> dict[str, Any]:
     """Autonomous mining loop: up to ``rounds`` proposal rounds, each shown the previous round's results.
 
-    A round proposes ``n_candidates`` expressions and scores them with ``run_mining`` under the same
-    held-out gates; its expressions and gate outcomes are then fed back into the next prompt. The loop
-    stops early once the accepted candidates reach ``top_k``, or when a round fails with a model or
-    history error. An expression already seen in an earlier round is dropped as a duplicate.
+    The last ``HOLDOUT_FRACTION`` of the dates is reserved before any round runs (``build_holdout``).
+    Each round proposes ``n_candidates`` expressions and scores them with ``run_mining`` on the
+    development dates only; its development expressions and gate outcomes are fed back into the next
+    prompt. The holdout is never part of that feedback. After the loop, every development-accepted
+    candidate is scored once on the untouched holdout with the same four gates, and only those that
+    pass it are accepted. The loop stops early once the development-accepted candidates reach ``top_k``,
+    or when a round fails with a model or history error. An expression already seen in an earlier round
+    is dropped as a duplicate.
 
     The result has the ``run_mining`` shape plus ``rounds`` (one log entry per round, with its tokens),
-    ``rounds_requested``, ``duplicates_dropped`` and ``llm`` totals summed over the rounds that ran.
-    Only accepted candidates are carried forward as ``selected``.
+    ``rounds_requested``, ``duplicates_dropped``, ``llm`` totals summed over the rounds that ran and
+    ``holdout`` (the untouched window and whether feedback could see it: never). Only accepted
+    candidates are carried forward as ``selected``.
     """
     total_rounds = max(1, min(int(rounds), MAX_ROUNDS))
     keep_n = max(1, min(int(top_k), MAX_TOP_K))
+    holdout, holdout_why = build_holdout(index, horizon, folds)
+    if holdout is None:
+        return {
+            "status": "insufficient_history",
+            "reason": (
+                f"Not enough dates for an untouched holdout of {folds} purged folds at a {horizon}-day "
+                f"horizon ({holdout_why}). The holdout is never shown to the model, so no round is sent."
+            ),
+            "candidates": [],
+            "rejected": [],
+            "selected": [],
+            "windows": None,
+            "null_baseline": {"quantile": NULL_QUANTILE, "draws_requested": int(null_draws), "draws_used": None},
+            "llm": {"model": None, "tokens_in": None, "tokens_out": None},
+            "rounds": [],
+            "rounds_requested": total_rounds,
+            "duplicates_dropped": 0,
+            "holdout": None,
+        }
     accepted_all: list[dict[str, Any]] = []
     rejected_all: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -648,7 +764,7 @@ async def run_rounds(
     duplicates = 0
     for number in range(1, total_rounds + 1):
         res = await run_mining(
-            field_panels=field_panels, forward=forward, index=index, horizon=horizon,
+            field_panels=field_panels, forward=forward, index=holdout.dev_index, horizon=horizon,
             n_candidates=n_candidates, top_k=top_k, llm_call=llm_call, universe=universe,
             folds=folds, null_draws=null_draws, seed=seed, feedback=feedback,
         )
@@ -694,9 +810,23 @@ async def run_rounds(
     if first is None or last is None:  # the loop body always runs at least once
         raise RuntimeError("run_rounds: no round ran")
     out: dict[str, Any] = dict(last)
+    checked_on_holdout = len(accepted_all)
     if last["status"] in ("insufficient_history", "llm_error"):
         out["candidates"], out["rejected"], out["selected"] = [], [], []
     else:
+        if accepted_all:
+            _holdout_stage(
+                accepted_all, field_panels=field_panels, forward=forward, holdout=holdout,
+                null_draws=null_draws, seed=seed,
+            )
+            confirmed = [row for row in accepted_all if not row["failed_gates"]]
+            for row in accepted_all:
+                if row["failed_gates"]:
+                    row["reason"] = "Failed the untouched holdout: " + ", ".join(
+                        GATE_LABELS[name] for name in row["failed_gates"]
+                    )
+                    rejected_all.append(row)
+            accepted_all = confirmed
         accepted_all.sort(key=lambda r: -abs(_mean(r["train"]) or 0.0))
         chosen = accepted_all[:keep_n]
         chosen_ids = {id(row) for row in chosen}
@@ -725,4 +855,18 @@ async def run_rounds(
     out["rounds"] = log
     out["rounds_requested"] = total_rounds
     out["duplicates_dropped"] = duplicates
+    out["holdout"] = {
+        "scheme": "untouched_holdout",
+        "fraction": HOLDOUT_FRACTION,
+        "folds": holdout.folds,
+        "purge_days": holdout.purge_days,
+        "embargo_days": holdout.purge_days,
+        "start": _iso(holdout.start),
+        "end": _iso(holdout.end),
+        "samples": int(sum(len(sample) for sample in holdout.samples)),
+        "development_end": _iso(holdout.dev_index[-1]) if len(holdout.dev_index) else None,
+        "checked": int(checked_on_holdout),
+        "untouched_by_feedback": True,
+        "feedback_sees_holdout": False,
+    }
     return out
