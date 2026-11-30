@@ -1016,6 +1016,14 @@ class CRVFFunction(BaseFunction):
         anchor = req.end or latest_date(history.values())
         comparison_date, comparison_label = _comparison(req, anchor)
         if req.end:
+            if not history:
+                # A failed history cannot place the end date. That is unavailable, never
+                # "no observation": an empty reading would claim the publisher has no data.
+                reason = (
+                    "The FRED Treasury history is unavailable, so the curve on "
+                    f"{req.end} cannot be placed. No curve is substituted."
+                )
+                return self._unavailable(country, tenor_filter, reason, next_actions=_LIVE_UNAVAILABLE_NEXT)
             # A dated request draws the curve as published on the end date (latest
             # observation on or before it), so the rows match the chosen date.
             dated = _snapshot_curve(history, None, req.end, "anchor", "")["points"]

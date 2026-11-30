@@ -223,8 +223,14 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
   if (dateRange?.applied) {
     const anchor = dateRange.anchor_date ?? "the latest observation";
     const compared = dateRange.comparison_date ? `, compared with ${dateRange.comparison_date}` : "";
+    // Name the publisher whose observation dates the rows carry: FRED for US, the
+    // official publisher for EA, JP and CA. Never FRED under another country's label.
+    const dateSource =
+      sourceMode === "sovereign_official"
+        ? `${summary?.source_label ?? "its official publisher"} observation date`
+        : "FRED observation date";
     dateNotes.push(
-      `Dated view: the curve as published on ${anchor}${compared}. Each tenor shows its own FRED observation date; a tenor with no observation inside the tolerance is a gap.`,
+      `Dated view: the curve as published on ${anchor}${compared}. Each tenor shows its own ${dateSource}; a tenor with no observation inside the tolerance is a gap.`,
     );
   }
   dateNotes.push(...(dateRange?.warnings ?? []));
