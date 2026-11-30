@@ -6,7 +6,9 @@
  * remembers the last view. The ATM term structure reads the backend's REAL
  * `series[].atm_vol_pct`; the 25Δ RR / BF cards read the real card fields.
  *
- *  Header : pair segmented control + CSV + load-state pill + refresh.
+ *  Header : pair segmented control + basket + CSV + load-state pill.
+ *  Strip  : DTE window, strike window and IV method, generated from the OVDV
+ *           seed manifest (label, help, options, bounds and seed default).
  *  KPI    : ATM (1M anchor), 25Δ RR, 25Δ BF, term slope — 4 cards, no
  *           duplicate trend sparks (the term panel is the one term view).
  *  Primary: SurfaceView over tenor × delta. A quote that is not in the
@@ -36,9 +38,20 @@ import {
 } from "@/design-system/grid-csv";
 import { useFunction } from "@/lib/useFunction";
 import { useVisibilityTick } from "@/lib/useVisibilityTick";
+import { useManifest } from "@/manifest/registry";
 import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
-import { usePersistentOption } from "./function-control-state";
+import { usePersistentNumber, usePersistentOption, usePersistentString } from "./function-control-state";
 import { basketNotice, parseBasket } from "./surface/basket";
+import {
+  dteCaption,
+  ivCaption,
+  ovdvOptionLabel,
+  ovdvStripFromManifest,
+  parseDteField,
+  strikeCaption,
+  type OvdvControlValues,
+  type OvdvStripControl,
+} from "./surface/ovdv-controls";
 import type { FunctionPaneProps } from "./registry-types";
 import { PersistentSurfaceView } from "./surface/PersistentSurfaceView";
 import { SurfaceMetricsStrip } from "./surface/SurfaceMetricsStrip";
@@ -126,9 +139,53 @@ export function OVDVPane({ code }: FunctionPaneProps) {
   // multi-pair basket is named as not supported rather than averaged.
   const [basketDraft, setBasketDraft] = useState("");
 
+  // Control strip: generated from the OVDV seed manifest. Until the manifest
+  // loads there is no strip, so no control value is invented or sent.
+  const manifest = useManifest(code);
+  const strip = useMemo(() => ovdvStripFromManifest(manifest), [manifest]);
+  const stripBy = useMemo(() => {
+    const map: Partial<Record<string, OvdvStripControl>> = {};
+    for (const c of strip) map[c.name] = c;
+    return map;
+  }, [strip]);
+  const seedStrike =
+    typeof stripBy.strike_window_pct?.seedDefault === "number"
+      ? stripBy.strike_window_pct.seedDefault
+      : null;
+  const seedIv =
+    typeof stripBy.iv_method?.seedDefault === "string" ? stripBy.iv_method.seedDefault : null;
+  const [dteMin, setDteMin] = useState("");
+  const [dteMax, setDteMax] = useState("");
+  const [storedStrike, setStrike] = usePersistentNumber("showme.ovdv.strike-window", 0);
+  const [storedIv, setIvMethod] = usePersistentString("showme.ovdv.iv-method", "realized_stdev");
+  const ivOptions = stripBy.iv_method?.options ?? [];
+  // A stored method the seed no longer offers falls back to the seed default.
+  const ivValue =
+    ivOptions.length === 0 || ivOptions.includes(storedIv) ? storedIv : (seedIv ?? storedIv);
+  const controlValues: OvdvControlValues = {
+    dteMin,
+    dteMax,
+    strikeWindowPct: storedStrike,
+    ivMethod: ivValue,
+  };
+  // Only a value that differs from the seed (or a bound the user typed) is sent.
+  // Written as a literal plus per-control writes so the pane-params extractor
+  // can read every key. useFunction keys its fetch on a stable stringify.
+  const requestParams: Record<string, string | number> = { pair };
+  const dteMinValue = parseDteField(controlValues.dteMin);
+  const dteMaxValue = parseDteField(controlValues.dteMax);
+  if (dteMinValue != null) requestParams.dte_min = dteMinValue;
+  if (dteMaxValue != null) requestParams.dte_max = dteMaxValue;
+  if (seedStrike != null && controlValues.strikeWindowPct !== seedStrike) {
+    requestParams.strike_window_pct = controlValues.strikeWindowPct;
+  }
+  if (seedIv != null && controlValues.ivMethod !== seedIv) {
+    requestParams.iv_method = controlValues.ivMethod;
+  }
+
   const { state, data, error, refetch } = useFunction<unknown>({
     code,
-    params: { pair },
+    params: requestParams,
   });
   useEffect(() => {
     if (tick === 0) return;
@@ -381,6 +438,25 @@ export function OVDVPane({ code }: FunctionPaneProps) {
           }
         />
         <PaneBody>
+          {strip.length > 0 ? (
+            <OvdvControlStrip
+              controls={strip}
+              dteMin={dteMin}
+              dteMax={dteMax}
+              onDteMin={setDteMin}
+              onDteMax={setDteMax}
+              strike={storedStrike}
+              seedStrike={seedStrike}
+              onStrike={setStrike}
+              iv={ivValue}
+              seedIv={seedIv}
+              onIv={setIvMethod}
+            />
+          ) : (
+            <p className="u-text-mute" style={tinyNote} data-testid="ovdv-strip-pending">
+              Controls appear once the OVDV seed manifest loads.
+            </p>
+          )}
           <PaneState
             state={state}
             error={error}
@@ -615,6 +691,127 @@ export function OVDVPane({ code }: FunctionPaneProps) {
   );
 }
 
+interface OvdvControlStripProps {
+  controls: OvdvStripControl[];
+  dteMin: string;
+  dteMax: string;
+  onDteMin: (value: string) => void;
+  onDteMax: (value: string) => void;
+  strike: number;
+  seedStrike: number | null;
+  onStrike: (value: number) => void;
+  iv: string;
+  seedIv: string | null;
+  onIv: (value: string) => void;
+}
+
+/**
+ * The OVDV control strip. Every label, help text, option list, bound and seed
+ * default comes from the seed manifest; the caption on each control states
+ * whether its value is the seed default or the user's choice.
+ */
+function OvdvControlStrip({
+  controls,
+  dteMin,
+  dteMax,
+  onDteMin,
+  onDteMax,
+  strike,
+  seedStrike,
+  onStrike,
+  iv,
+  seedIv,
+  onIv,
+}: OvdvControlStripProps) {
+  const ivControl = controls.find((c) => c.name === "iv_method");
+  return (
+    <div style={stripWrap}>
+      <div role="group" aria-label="Surface controls" data-testid="ovdv-control-strip" style={stripRow}>
+        {controls.map((c) => {
+          if (c.name === "dte_min" || c.name === "dte_max") {
+            const isMin = c.name === "dte_min";
+            const value = isMin ? dteMin : dteMax;
+            return (
+              <label key={c.name} style={fieldStyle}>
+                <span style={sectionLabel}>{c.label}</span>
+                <span className="u-text-mute" style={captionStyle}>
+                  {dteCaption(value, isMin ? "min" : "max")}
+                </span>
+                <input
+                  type="number"
+                  aria-label={c.label}
+                  title={c.description}
+                  min={c.min ?? undefined}
+                  max={c.max ?? undefined}
+                  step={c.step ?? undefined}
+                  placeholder="none"
+                  value={value}
+                  onChange={(e) => (isMin ? onDteMin : onDteMax)(e.target.value)}
+                  style={inputStyle}
+                />
+              </label>
+            );
+          }
+          if (c.name === "strike_window_pct") {
+            const min = c.min ?? 0;
+            const max = c.max ?? 100;
+            return (
+              <label key={c.name} style={fieldStyle}>
+                <span style={sectionLabel}>{c.label}</span>
+                <span className="u-text-mute" style={captionStyle}>
+                  {seedStrike == null
+                    ? `${strike}% (you)`
+                    : strikeCaption(strike, seedStrike)}
+                </span>
+                <input
+                  type="number"
+                  aria-label={c.label}
+                  title={c.description}
+                  min={min}
+                  max={max}
+                  step={c.step ?? undefined}
+                  value={strike}
+                  onChange={(e) => {
+                    const n = Number(e.target.value);
+                    if (Number.isFinite(n)) onStrike(Math.min(max, Math.max(min, n)));
+                  }}
+                  style={inputStyle}
+                />
+              </label>
+            );
+          }
+          return (
+            <label key={c.name} style={fieldStyle}>
+              <span style={sectionLabel}>{c.label}</span>
+              <span className="u-text-mute" style={captionStyle}>
+                {seedIv == null ? `${ovdvOptionLabel("iv_method", iv)} (you)` : ivCaption(iv, seedIv)}
+              </span>
+              <select
+                aria-label={c.label}
+                title={c.description}
+                value={iv}
+                onChange={(e) => onIv(e.target.value)}
+                style={inputStyle}
+              >
+                {c.options.map((o) => (
+                  <option key={o} value={o}>
+                    {ovdvOptionLabel("iv_method", o)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          );
+        })}
+      </div>
+      {ivControl ? (
+        <p className="u-text-mute" style={tinyNote} data-testid="ovdv-iv-method-note">
+          {ivControl.description}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 function toNum(v: unknown): number | undefined {
   if (typeof v === "number" && Number.isFinite(v)) return v;
   if (typeof v === "string") {
@@ -732,6 +929,48 @@ const reasonClampStyle: CSSProperties = {
   WebkitBoxOrient: "vertical",
   overflow: "hidden",
   wordBreak: "break-word",
+};
+
+const stripWrap: CSSProperties = {
+  display: "grid",
+  gap: 4,
+  minWidth: 0,
+};
+
+const stripRow: CSSProperties = {
+  display: "flex",
+  flexWrap: "wrap",
+  gap: 14,
+  alignItems: "flex-end",
+};
+
+const fieldStyle: CSSProperties = {
+  display: "grid",
+  gap: 4,
+  minWidth: 0,
+};
+
+const captionStyle: CSSProperties = {
+  fontFamily: "var(--font-mono)",
+  fontSize: "var(--font-size-2xs)",
+  fontVariantNumeric: "tabular-nums",
+};
+
+const inputStyle: CSSProperties = {
+  width: 130,
+  fontFamily: "var(--font-mono)",
+  fontSize: "var(--font-size-2xs)",
+  fontVariantNumeric: "tabular-nums",
+  color: "var(--text-display)",
+  background: "var(--surface-2)",
+  border: "1px solid var(--border-card)",
+  borderRadius: "var(--radius-sm)",
+  padding: "4px 6px",
+};
+
+const tinyNote: CSSProperties = {
+  margin: 0,
+  fontSize: "var(--font-size-2xs)",
 };
 
 const measureWrap: CSSProperties = {
