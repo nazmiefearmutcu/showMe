@@ -28,7 +28,11 @@ from .paper_book import (
 )
 
 QuoteFn = Callable[[str], Awaitable[dict[str, Any]]]
+# (underlying root, expiry YYYY-MM-DD) -> the option listing, or None when unreadable.
+ListingFn = Callable[[str, str], Awaitable[Any]]
 QUOTE_TIMEOUT_S = 5.0
+# One chain read per underlying and expiry; yfinance chains are slower than quotes.
+LISTING_TIMEOUT_S = 12.0
 # Offline placeholder quotes (quotes.fallback_quote_snapshot) are never a price.
 TEMPLATE_QUOTE_SOURCE = "showme_quote_template"
 _TARGET_LOCKS: dict[tuple[str, str], asyncio.Lock] = {}
@@ -424,6 +428,43 @@ def _validate_leg(index: int, leg: Any, basket_id: str, confirmations: dict[str,
     }
 
 
+async def verify_listed_contracts(
+    normalized: list[dict[str, Any]],
+    listing_fn: ListingFn | None = None,
+) -> list[dict[str, Any]]:
+    """Refusals for OCC option legs whose contract the chain does not list.
+
+    One chain read per underlying and expiry, shared by every leg of the basket.
+    A chain that cannot be read refuses its legs as unverified. Non-option legs
+    have no listing to compare and are not checked here.
+    """
+    from .option_listing import listing_problem, yfinance_listing
+
+    fetch = listing_fn if listing_fn is not None else yfinance_listing
+    errors: list[dict[str, Any]] = []
+    cache: dict[tuple[str, str], tuple[Any, str]] = {}
+    for leg in normalized:
+        parts = _occ_parts(leg["symbol"])
+        if parts is None:
+            continue
+        root, expiry_date, is_call, strike = parts
+        expiry = expiry_date.isoformat()
+        key = (root, expiry)
+        if key not in cache:
+            try:
+                listing = await asyncio.wait_for(fetch(root, expiry), timeout=LISTING_TIMEOUT_S)
+                cache[key] = (listing, "")
+            except Exception as exc:  # noqa: BLE001 - any chain failure leaves the listing unverified
+                cache[key] = (None, str(exc) or type(exc).__name__)
+        listing, why = cache[key]
+        problem = listing_problem(
+            listing, root=root, expiry=expiry, is_call=is_call, strike=strike, unverified_reason=why,
+        )
+        if problem:
+            errors.append({"index": leg["index"], "status": "unlisted", "reason": problem})
+    return errors
+
+
 async def run_basket(
     legs: list[Any],
     *,
@@ -432,10 +473,13 @@ async def run_basket(
     dry_run: bool,
     basket_id: str | None = None,
     previous: list[dict[str, Any]] | None = None,
+    listing_fn: ListingFn | None = None,
 ) -> dict[str, Any]:
     """Validate every leg first (all or nothing), then place them in order.
 
-    Placement is sequential. A failing leg is reported and does not roll back
+    Every OCC option leg must be listed on its option chain before anything is
+    previewed or placed; one unlisted leg refuses the whole basket and names its
+    position. Placement is sequential. A failing leg is reported and does not roll back
     the legs already placed, so the caller can retry only the failed ones by
     passing the earlier result rows back as ``previous``. Paper legs dedupe on
     ``client_id``; live legs carry it in their notes but dedupe is the venue's job.
@@ -448,6 +492,8 @@ async def run_basket(
             normalized.append(_validate_leg(index, leg, key, confirmations))
         except (BrokerError, KeyError, ValueError) as exc:
             errors.append({"index": index, "status": "invalid", "reason": str(exc)})
+    if not errors:
+        errors = await verify_listed_contracts(normalized, listing_fn)
     if errors:
         return {
             "status": "rejected",
@@ -455,7 +501,7 @@ async def run_basket(
             "label": PAPER_LABEL,
             "placed": 0,
             "legs": [],
-            "errors": errors,
+            "errors": sorted(errors, key=lambda e: e["index"]),
             "as_of": _now(),
         }
 
