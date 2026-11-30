@@ -54,6 +54,7 @@ _PRESET_KEYS = [
     "unesco-primary-completion", "unesco-adult-literacy", "unesco-edu-spend",
     "owid-life-expectancy", "owid-co2-per-capita",
     "wb-health-spend", "wb-life-expectancy", "wb-under5-mortality", "wb-physicians",
+    "wto-merchandise-trade",
 ]
 
 

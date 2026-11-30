@@ -159,6 +159,8 @@ PRESETS: tuple[dict[str, Any], ...] = (
     {"key": "eia-gas-storage", "group": "EIA", "provider": "eia",
      "series_id": "NW2_EPG0_SWO_R48_BCF", "label": "Working gas in storage, Lower 48", "unit": "Bcf"},
     # ILO ILOSTAT (SDMX, keyless). The {area} token takes the preset's country.
+    # Dataflow keys verified against the live sdmx.ilo.org SDMX-JSON 2.0 answer on 2026-11-30
+    # (recorded in backend/tests/fixtures/dexp/ilostat_live_*.json).
     {"key": "ilo-unemployment", "group": "ILO labour", "provider": "ilostat",
      "series_id": "DF_UNE_DEAP_SEX_AGE_RT/{area}.A.UNE_DEAP_RT.SEX_T.AGE_YTHADULT_YGE15",
      "options": {"country": "USA"},
@@ -177,7 +179,9 @@ PRESETS: tuple[dict[str, Any], ...] = (
     {"key": "unesco-edu-spend", "group": "UNESCO education", "provider": "unesco",
      "series_id": "XGDP.FSGOV", "options": {"country": "USA"},
      "label": "Government expenditure on education, % of GDP (UIS XGDP.FSGOV), United States", "unit": "% of GDP"},
+    # UIS indicator codes verified against the live api.uis.unesco.org records answer on 2026-11-30.
     # Our World in Data (grapher CSV, keyless). Slug in series_id; entity in options.
+    # Slugs verified against the live grapher CSV on 2026-11-30 (Entity, Code, Year, value column).
     {"key": "owid-life-expectancy", "group": "OWID", "provider": "owid",
      "series_id": "life-expectancy", "options": {"country": "USA"},
      "label": "Life expectancy at birth (OWID), United States", "unit": "years"},
@@ -197,6 +201,13 @@ PRESETS: tuple[dict[str, Any], ...] = (
     {"key": "wb-physicians", "group": "WB health", "provider": "worldbank",
      "series_id": "SH.MED.PHYS.ZS", "options": {"country": "USA"},
      "label": "Physicians per 1,000 people (SH.MED.PHYS.ZS), United States", "unit": "per 1,000"},
+    # WTO trade (needs WTO_API_KEY; without it the explorer answers key_missing and sends no request).
+    # Indicator code HS_M_0010 is read from the WTO Timeseries documentation and is NOT yet checked
+    # against a keyed response: a wrong code answers not_found, never a number. Reporter 840 = United States (M49).
+    {"key": "wto-merchandise-trade", "group": "WTO trade", "provider": "wto",
+     "series_id": "HS_M_0010/840",
+     "label": "Merchandise trade, United States (WTO HS_M_0010; needs WTO_API_KEY; code unchecked)",
+     "unit": "as published by WTO"},
 )
 
 _BY_KEY = {preset["key"]: preset for preset in PRESETS}
