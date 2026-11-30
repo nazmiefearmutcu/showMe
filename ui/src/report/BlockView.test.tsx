@@ -357,6 +357,49 @@ describe("live data blocks", () => {
     expect(screen.getByText("Source: FA · AAPL")).toBeTruthy();
     expect(screen.getByText(/As of 2026-11-29 00:00 UTC/)).toBeTruthy();
   });
+
+  it("reads P/B from DES key statistics when the block names DES", () => {
+    liveState.current = {
+      state: "ok",
+      data: {
+        data: {
+          key_stats: {
+            as_of: "2026-11-29",
+            groups: [
+              {
+                id: "valuation",
+                label: "Valuation",
+                items: [{ key: "priceToBook", label: "Price / book", value: 4.25, unit: "x" }],
+              },
+            ],
+          },
+        },
+      },
+      error: undefined,
+    };
+    renderBlock(
+      block("fundamental", { symbol: "AAPL", field: "priceToBook", label: "P/B", source: "DES" }),
+    );
+    expect(screen.getByText("4.25")).toBeTruthy();
+    expect(screen.getByText("Source: DES · AAPL")).toBeTruthy();
+    expect(screen.getByText(/As of 2026-11-29 00:00 UTC/)).toBeTruthy();
+    expect(liveState.calls[liveState.calls.length - 1]?.code).toBe("DES");
+  });
+
+  it("says when DES did not return the P/B key, and never fills in a value", () => {
+    liveState.current = {
+      state: "ok",
+      data: { data: { key_stats: { as_of: "2026-11-29", groups: [] } } },
+      error: undefined,
+    };
+    renderBlock(
+      block("fundamental", { symbol: "AAPL", field: "priceToBook", label: "P/B", source: "DES" }),
+    );
+    expect(
+      screen.getByText(/DES did not return "priceToBook" for AAPL; nothing is filled in/),
+    ).toBeTruthy();
+    expect(document.querySelector(".rpt-stat__value")).toBeNull();
+  });
 });
 
 describe("a document renders its blocks in order", () => {

@@ -288,6 +288,14 @@ describe("boundCodes lists what the document reads", () => {
     expect(boundCodes(doc)).toEqual(["DES", "ECO", "QUOTE", "FA"]);
   });
 
+  it("reads DES instead of FA for a fundamental block that names DES", () => {
+    const next = ids();
+    let doc = createDocument("t");
+    doc = insertBlock(doc, { ...makeBlock("fundamental", next), source: "DES" } as Block);
+    doc = insertBlock(doc, { ...makeBlock("fundamental", next), source: "DES" } as Block);
+    expect(boundCodes(doc)).toEqual(["DES"]);
+  });
+
   it("is empty for a report with no data blocks", () => {
     expect(boundCodes(createDocument("t"))).toEqual([]);
   });
@@ -332,5 +340,28 @@ describe("contents block", () => {
       { level: 1, text: "Summary" },
       { level: 3, text: "Detail" },
     ]);
+  });
+});
+
+describe("a fundamental block names its source", () => {
+  const nextId = sequentialIds("f");
+
+  it("keeps DES when the file says DES, and falls back to FA for anything else", () => {
+    const des = sanitizeBlock(
+      { type: "fundamental", symbol: "AAPL", field: "priceToBook", label: "P/B", source: "DES" },
+      nextId,
+    );
+    expect(des).toMatchObject({ type: "fundamental", source: "DES", field: "priceToBook" });
+    const other = sanitizeBlock(
+      { type: "fundamental", symbol: "AAPL", field: "current_ratio", source: "XYZ" },
+      nextId,
+    );
+    expect(other).toMatchObject({ type: "fundamental", source: "FA" });
+    const old = sanitizeBlock({ type: "fundamental", symbol: "AAPL", field: "pb" }, nextId);
+    expect(old).toMatchObject({ type: "fundamental", source: "FA" });
+  });
+
+  it("defaults a new fundamental block to FA", () => {
+    expect(makeBlock("fundamental", nextId)).toMatchObject({ source: "FA" });
   });
 });

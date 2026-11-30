@@ -130,6 +130,14 @@ export const BLOCK_CATALOG: readonly BlockTypeInfo[] = [
   },
 ];
 
+/**
+ * Where a fundamental block reads its value. FA reads filings (ratios such as return_on_equity,
+ * gross_margin, current_ratio) and carries no price. DES reads the provider's key statistics,
+ * which include price-based multiples such as priceToBook (P/B) and trailingPE.
+ */
+export type FundamentalSource = "FA" | "DES";
+export const FUNDAMENTAL_SOURCES: readonly FundamentalSource[] = ["FA", "DES"];
+
 /** Function binding shared by table, chart and sparkline blocks. Empty code means unbound. */
 export interface DataFields {
   code: string;
@@ -145,7 +153,13 @@ export type BlockBody =
   | ({ type: "sparkline"; label: string } & DataFields)
   | { type: "stat"; label: string; value: string; unit: string }
   | { type: "market"; symbol: string; label: string }
-  | { type: "fundamental"; symbol: string; label: string; field: string }
+  | {
+      type: "fundamental";
+      symbol: string;
+      label: string;
+      field: string;
+      source: FundamentalSource;
+    }
   | { type: "callout"; tone: Tone; text: string }
   | { type: "code"; text: string }
   | { type: "quote"; text: string; attribution: string }
@@ -223,7 +237,13 @@ const DEFAULT_BODY: Record<BlockType, () => BlockBody> = {
   sparkline: () => ({ type: "sparkline", label: "Trend", code: "", symbol: "", field: "" }),
   stat: () => ({ type: "stat", label: "Label", value: "", unit: "" }),
   market: () => ({ type: "market", symbol: "", label: "" }),
-  fundamental: () => ({ type: "fundamental", symbol: "", label: "", field: "" }),
+  fundamental: () => ({
+    type: "fundamental",
+    symbol: "",
+    label: "",
+    field: "",
+    source: "FA",
+  }),
   callout: () => ({ type: "callout", tone: "info", text: "Key point for the reader." }),
   code: () => ({ type: "code", text: "" }),
   quote: () => ({ type: "quote", text: "Quotation text.", attribution: "" }),
@@ -434,6 +454,7 @@ export function sanitizeBlock(
         symbol: data().symbol,
         label: str("label", 120),
         field: str("field", 80),
+        source: fundamentalSource(raw.source),
       };
       break;
     case "callout":
@@ -520,6 +541,15 @@ function clampInt(value: unknown, min: number, max: number, fallback: number): n
   return Math.max(min, Math.min(max, Math.trunc(n)));
 }
 
+/** The function code a fundamental block reads: FA for filings ratios, DES for key statistics. */
+export function fundamentalCode(source: FundamentalSource): "FA" | "DES" {
+  return source === "DES" ? "DES" : "FA";
+}
+
+function fundamentalSource(value: unknown): FundamentalSource {
+  return value === "DES" ? "DES" : "FA";
+}
+
 /** The function codes a document's data blocks read, de-duplicated, in order of first use. */
 export function boundCodes(doc: ReportDocument): string[] {
   const seen: string[] = [];
@@ -532,7 +562,10 @@ export function boundCodes(doc: ReportDocument): string[] {
       seen.push(b.code);
     }
     if (b.type === "market" && !seen.includes("QUOTE")) seen.push("QUOTE");
-    if (b.type === "fundamental" && !seen.includes("FA")) seen.push("FA");
+    if (b.type === "fundamental") {
+      const code = fundamentalCode(b.source);
+      if (!seen.includes(code)) seen.push(code);
+    }
   }
   return seen;
 }

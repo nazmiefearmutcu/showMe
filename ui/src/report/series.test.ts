@@ -6,6 +6,7 @@ import {
   numericValue,
   pickField,
   pickFundamental,
+  pickKeyStat,
   tableColumns,
   timeValue,
 } from "./series";
@@ -126,6 +127,31 @@ describe("review: timeValue rejects instants a Date cannot hold", () => {
     expect(timeValue(9e15)).toBeNull();
     expect(timeValue(-9e15)).toBeNull();
     expect(timeValue(8.64e15)).toBe(8.64e15);
+  });
+});
+
+describe("pickKeyStat reads a DES key statistic and never guesses", () => {
+  const des = {
+    data: {
+      key_stats: {
+        groups: [
+          { id: "valuation", items: [{ key: "trailingPE", value: 18.2, unit: "x" }] },
+          { id: "balance_sheet", items: [{ key: "priceToBook", value: 4.25, unit: "x" }] },
+        ],
+      },
+    },
+  };
+
+  it("finds a key in any group", () => {
+    expect(pickKeyStat(des, "priceToBook")).toBe(4.25);
+    expect(pickKeyStat(des, "trailingPE")).toBe(18.2);
+  });
+
+  it("gives null for a key the provider did not return, or a result with no key stats", () => {
+    expect(pickKeyStat(des, "forwardPE")).toBeNull();
+    expect(pickKeyStat({ data: { fetched_at: "x" } }, "priceToBook")).toBeNull();
+    expect(pickKeyStat(null, "priceToBook")).toBeNull();
+    expect(pickKeyStat(des, "  ")).toBeNull();
   });
 });
 

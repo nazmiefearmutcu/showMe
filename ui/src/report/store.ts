@@ -93,7 +93,13 @@ export function downloadText(
     document.body.appendChild(a);
     a.click();
     a.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    window.setTimeout(() => {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // The object URL is released with the page; a late revoke must not surface as an error.
+      }
+    }, 1000);
     return true;
   } catch {
     return false;

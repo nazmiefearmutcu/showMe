@@ -167,6 +167,31 @@ export function pickFundamental(result: ResultLike | null | undefined, field: st
   return null;
 }
 
+/**
+ * One key statistic from a DES output. DES groups its overview stats as
+ * `key_stats.groups[].items[]` with `key`, `value` and `unit`; the first item whose key matches
+ * is returned. A key the provider did not return, or a missing group, gives null, never a guess.
+ */
+export function pickKeyStat(result: ResultLike | null | undefined, key: string): unknown {
+  const wanted = key.trim();
+  const data = result?.data;
+  if (!wanted || !data || typeof data !== "object" || Array.isArray(data)) return null;
+  const stats = (data as Row).key_stats;
+  if (!stats || typeof stats !== "object" || Array.isArray(stats)) return null;
+  const groups = (stats as Row).groups;
+  if (!Array.isArray(groups)) return null;
+  for (const group of groups) {
+    if (!group || typeof group !== "object") continue;
+    const items = (group as Row).items;
+    if (!Array.isArray(items)) continue;
+    for (const item of items) {
+      if (!item || typeof item !== "object") continue;
+      if ((item as Row).key === wanted) return (item as Row).value ?? null;
+    }
+  }
+  return null;
+}
+
 /** Value and column names of the first rows, for a table that shows the first few columns. */
 export function tableColumns(rows: Row[], maxColumns = 6): string[] {
   if (rows.length === 0) return [];

@@ -5,7 +5,7 @@
  * step covers one property's typing.
  */
 import { useEffect, useState, type ReactNode } from "react";
-import { TONES, type Block } from "./model";
+import { FUNDAMENTAL_SOURCES, TONES, type Block } from "./model";
 
 export interface PropsEditorProps {
   block: Block;
@@ -165,10 +165,34 @@ export function PropsEditor({ block, onChange }: PropsEditorProps) {
         <>
           {text("symbol", block.symbol, {
             upper: true,
-            hint: "Financials from FA for this symbol.",
+            hint:
+              block.source === "DES"
+                ? "Key statistics from DES for this symbol."
+                : "Filings ratios from FA for this symbol.",
           })}
+          <Field
+            label="source"
+            hint="FA reads filings ratios. DES reads key statistics, including P/B (priceToBook)."
+          >
+            <select
+              className="rpt-input"
+              value={block.source}
+              onChange={(e) =>
+                onChange({ source: e.target.value }, `${id}:source`)
+              }
+            >
+              {FUNDAMENTAL_SOURCES.map((opt) => (
+                <option key={opt} value={opt}>
+                  {opt === "DES" ? "DES key statistics" : "FA filings ratios"}
+                </option>
+              ))}
+            </select>
+          </Field>
           {text("field", block.field, {
-            hint: "An FA ratio, for example return_on_equity, gross_margin or current_ratio.",
+            hint:
+              block.source === "DES"
+                ? "A DES key, for example priceToBook (P/B), trailingPE or forwardPE."
+                : "An FA ratio, for example return_on_equity, gross_margin or current_ratio.",
           })}
           {text("label", block.label)}
         </>

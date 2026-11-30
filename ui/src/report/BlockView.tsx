@@ -21,7 +21,7 @@ import { TimeSeriesChart, type TsPoint } from "@/viz";
 import { useFunction } from "@/lib/useFunction";
 import { fetchQuote, type QuoteSnapshot } from "@/lib/quotes";
 import { useVisibilityTick } from "@/lib/useVisibilityTick";
-import { type Block, type OutlineEntry } from "./model";
+import { fundamentalCode, type Block, type OutlineEntry } from "./model";
 import { parseMarkdown, type Span } from "./markdown";
 import {
   cellText,
@@ -29,6 +29,7 @@ import {
   extractSeries,
   numericValue,
   pickFundamental,
+  pickKeyStat,
   tableColumns,
   type ResultLike,
   type Row,
@@ -754,9 +755,21 @@ function LiveMarket({
   );
 }
 
+/** The as-of stamp a DES result carries inside its key statistics, when present. */
+function keyStatsAsOf(result: ResultLike | undefined): string | null {
+  const data = result?.data;
+  if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+  const stats = (data as Row).key_stats;
+  if (!stats || typeof stats !== "object" || Array.isArray(stats)) return null;
+  const asOf = (stats as Row).as_of;
+  return typeof asOf === "string" && asOf ? asOf : null;
+}
+
 /**
- * Fundamentals come from FA, which reads filings and carries no price, so a price-based
- * ratio such as price to book is not in its output. The field picker offers FA's own keys.
+ * A fundamental block reads one value from its chosen source. FA gives filings ratios
+ * (return_on_equity, gross_margin, current_ratio) and carries no price. DES gives the provider's
+ * key statistics, which include price-based multiples such as priceToBook (P/B). The block names
+ * its source, so the value, the source label and the as-of always come from the same call.
  */
 function LiveFundamental({
   block,
@@ -768,25 +781,35 @@ function LiveFundamental({
   refreshKey: number;
 }) {
   const bound = block.symbol.length > 0;
-  const source = `FA · ${block.symbol}`;
+  const code = fundamentalCode(block.source);
+  const source = `${code} · ${block.symbol}`;
   const live = useFunction<unknown>({
-    code: "FA",
+    code,
     symbol: block.symbol || undefined,
     enabled: bound,
   });
   useRefreshOnKey(refreshKey, live.refetch);
   const now = useNow(AGE_TICK_MS);
-  const data = live.data as
-    (ResultLike & { fetched_at?: string; asOf?: string }) | undefined;
-  const asOf = data?.fetched_at ?? data?.asOf ?? null;
-  const raw = data && block.field ? pickFundamental(data, block.field) : null;
+  const data = live.data as (ResultLike & { fetched_at?: string; asOf?: string }) | undefined;
+  const statsAsOf = keyStatsAsOf(data);
+  const asOf = data?.fetched_at ?? data?.asOf ?? statsAsOf ?? null;
+  const raw =
+    data && block.field
+      ? code === "DES"
+        ? pickKeyStat(data, block.field)
+        : pickFundamental(data, block.field)
+      : null;
   const value = numericValue(raw);
   const text =
     value !== null ? formatNumber(value) : typeof raw === "string" && raw ? raw : null;
+  const keyHint =
+    code === "DES"
+      ? "DES keys are statistics such as priceToBook (P/B), trailingPE or forwardPE."
+      : "FA ratios are keys such as return_on_equity or gross_margin.";
   let snap: BlockSnapshot;
   if (!bound)
     snap = {
-      source: "FA",
+      source: code,
       asOf: null,
       status: "unbound",
       reason: "Set a symbol in the properties panel.",
@@ -803,14 +826,14 @@ function LiveFundamental({
       source,
       asOf,
       status: "empty",
-      reason: "Choose a field from the FA output in the properties panel.",
+      reason: `Choose a field from the ${code} output in the properties panel.`,
     };
   else if (text === null)
     snap = {
       source,
       asOf,
       status: "empty",
-      reason: `FA did not return "${block.field}" for ${block.symbol}; nothing is filled in. FA ratios are keys such as return_on_equity or gross_margin.`,
+      reason: `${code} did not return "${block.field}" for ${block.symbol}; nothing is filled in. ${keyHint}`,
     };
   else snap = { source, asOf, status: "ok", value: text };
   useSnapshotReporter(block.id, snap, onSnapshot);
