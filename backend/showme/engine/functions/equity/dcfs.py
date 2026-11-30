@@ -382,8 +382,14 @@ def _simulation_band(params: dict[str, Any], base_data: dict[str, Any], growth_h
         return {**base, "status": "not_applicable", "reason": "The discount rate does not exceed terminal growth, so the terminal value is undefined.", "percentiles": None, "samples_per_share": None}
     if margin_on and margin_base is None:
         return {**base, "status": "needs_input", "reason": "The margin band needs margin_base: the FCFE margin (a decimal share of revenue) that the starting FCFE implies. Enter it to sample margin.", "percentiles": None, "samples_per_share": None}
+    if margin_base_raw is not None and margin_base_raw < 0:
+        return {**base, "status": "input_error", "reason": "margin_base must be a decimal share of revenue, 0 or greater; 0 keeps the band growth-only.", "percentiles": None, "samples_per_share": None}
     if margin_on and margin_base is not None and margin_base > 1:
         return {**base, "status": "input_error", "reason": "margin_base must be a decimal share of revenue no greater than 1.", "percentiles": None, "samples_per_share": None}
+    if margin_on and margin_base is not None and margin_sd > margin_base:
+        # The starting FCFE is scaled by margin / margin_base, so a spread above the base
+        # margin makes the scale swing through zero and beyond; the band would not be meaningful.
+        return {**base, "status": "input_error", "reason": "The margin spread must not exceed the base margin; a spread above it swings the scaled FCFE through zero. Lower mc_margin_sd or raise margin_base.", "percentiles": None, "samples_per_share": None}
     if not (1 <= samples <= 20000) or sd < 0 or sd > 1:
         return {**base, "status": "input_error", "reason": "mc_samples must be 1 to 20000 and mc_growth_sd 0 to 1.", "percentiles": None, "samples_per_share": None}
     if margin_on and (margin_mean is None or not (-1 <= margin_mean <= 1) or not (0 <= margin_sd <= 1)):

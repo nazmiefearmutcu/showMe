@@ -154,3 +154,24 @@ def test_base_margin_above_one_is_an_input_error():
     sim = _band(margin_base=1.5).data["simulation"]
     assert sim["status"] == "input_error"
     assert sim["percentiles"] is None
+
+
+def test_negative_base_margin_is_an_input_error_not_a_silent_growth_only_band():
+    sim = _band(margin_base=-0.2).data["simulation"]
+    assert sim["status"] == "input_error"
+    assert sim["percentiles"] is None and sim["samples_per_share"] is None
+    assert "0 or greater" in sim["reason"]
+
+
+def test_margin_spread_above_the_base_margin_is_an_input_error():
+    # A 3% spread on a 0.1% base would scale the starting FCFE by up to 30x either way.
+    sim = _band(margin_base=0.001, mc_margin_sd=0.03).data["simulation"]
+    assert sim["status"] == "input_error"
+    assert sim["percentiles"] is None
+    assert "must not exceed the base margin" in sim["reason"]
+
+
+def test_margin_spread_equal_to_the_base_margin_is_still_accepted():
+    sim = _band(margin_base=0.25, mc_margin_sd=0.25).data["simulation"]
+    assert sim["status"] == "ok"
+    assert sim["margin_sd"] == 0.25
