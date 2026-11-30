@@ -87,8 +87,11 @@ def ovdv() -> FunctionManifest:
                 name="risk_reversal_25d",
                 label="25Δ RR",
                 control=ControlKind.NUMBER,
-                required=True,
-                description="25-delta risk reversal (decimal vol pts).",
+                required=False,
+                description=(
+                    "Optional 25-delta risk reversal, decimal vol (0.002 = 0.2 vol points). "
+                    "Blank means not quoted; the smile is drawn only when both 25Δ RR and BF are given."
+                ),
                 min=-0.10,
                 max=0.10,
                 step=0.0001,
@@ -98,8 +101,11 @@ def ovdv() -> FunctionManifest:
                 name="butterfly_25d",
                 label="25Δ BF",
                 control=ControlKind.NUMBER,
-                required=True,
-                description="25-delta butterfly (decimal vol pts).",
+                required=False,
+                description=(
+                    "Optional 25-delta butterfly, decimal vol (0.0015 = 0.15 vol points). "
+                    "Blank means not quoted; the smile is drawn only when both 25Δ RR and BF are given."
+                ),
                 min=0.0,
                 max=0.10,
                 step=0.0001,
@@ -187,8 +193,6 @@ def ovdv() -> FunctionManifest:
             "tenors": ["1W", "1M", "3M", "6M", "1Y"],
             "delta_buckets": ["10P", "25P", "ATM", "25C", "10C"],
             "atm_vol": 0.085,
-            "risk_reversal_25d": 0.002,
-            "butterfly_25d": 0.0015,
             "vol_source": "user_inputs",
             "strike_window_pct": 0.0,
             "iv_method": "realized_stdev",

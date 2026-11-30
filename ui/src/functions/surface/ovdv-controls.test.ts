@@ -6,6 +6,8 @@ import {
   ovdvOptionLabel,
   ovdvStripFromManifest,
   parseDteField,
+  parseOptionalNumber,
+  quoteCaption,
   strikeCaption,
 } from "./ovdv-controls";
 
@@ -124,5 +126,39 @@ describe("captions state the seed default or the user's choice", () => {
 
   it("shows an unknown seed option as its raw value rather than hiding it", () => {
     expect(ovdvOptionLabel("iv_method", "realized_future")).toBe("realized_future");
+  });
+});
+
+describe("25Δ quotes in the strip", () => {
+  const withQuotes = {
+    ...seedManifest,
+    inputs: [
+      ...seedManifest.inputs,
+      spec("risk_reversal_25d", { label: "25Δ RR", min: -0.1, max: 0.1, step: 0.0001, unit: "vol" }),
+      spec("butterfly_25d", { label: "25Δ BF", min: 0, max: 0.1, step: 0.0001, unit: "vol" }),
+    ],
+    defaults: { ...seedManifest.defaults, risk_reversal_25d: 0.002, butterfly_25d: 0.0015 },
+  } as unknown as Pick<FunctionManifest, "inputs" | "defaults">;
+
+  it("takes the quote bounds from the seed but never a seed placeholder as the value", () => {
+    const rr = ovdvStripFromManifest(withQuotes).find((c) => c.name === "risk_reversal_25d");
+    expect(rr?.min).toBe(-0.1);
+    expect(rr?.max).toBe(0.1);
+    expect(rr?.seedDefault).toBe(0.002);
+    // The pane reads the text field, and blank is never sent as the seed value.
+    expect(parseOptionalNumber("")).toBeNull();
+  });
+
+  it("captures blank as not quoted and a typed decimal in vol points", () => {
+    expect(quoteCaption("")).toBe("not quoted (blank)");
+    expect(quoteCaption("   ")).toBe("not quoted (blank)");
+    expect(quoteCaption("0.002")).toBe("0.2 vol pts (you)");
+    expect(quoteCaption("-0.0015")).toBe("-0.15 vol pts (you)");
+  });
+
+  it("parses optional numbers and treats text that is not a number as not set", () => {
+    expect(parseOptionalNumber(" 0.0015 ")).toBe(0.0015);
+    expect(parseOptionalNumber("abc")).toBeNull();
+    expect(parseOptionalNumber("Infinity")).toBeNull();
   });
 });

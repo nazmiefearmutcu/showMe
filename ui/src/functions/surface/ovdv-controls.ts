@@ -15,6 +15,8 @@ export const OVDV_STRIP_NAMES = [
   "dte_max",
   "strike_window_pct",
   "iv_method",
+  "risk_reversal_25d",
+  "butterfly_25d",
 ] as const;
 export type OvdvStripName = (typeof OVDV_STRIP_NAMES)[number];
 
@@ -83,12 +85,26 @@ export interface OvdvControlValues {
   ivMethod: string;
 }
 
-/** Parse a DTE field. Blank or invalid text is "no bound" (null); the backend names bad values. */
-export function parseDteField(text: string): number | null {
+/** Parse an optional number field. Blank or invalid text is "not set" (null); the backend names bad values. */
+export function parseOptionalNumber(text: string): number | null {
   const trimmed = text.trim();
   if (trimmed === "") return null;
   const n = Number(trimmed);
   return Number.isFinite(n) ? n : null;
+}
+
+/** Parse a DTE field (an optional number of days). */
+export const parseDteField = parseOptionalNumber;
+
+/**
+ * Caption for a 25Δ quote. Blank is "not quoted": the seed's placeholder quotes are
+ * never used, so a blank field can never draw a smile. A typed decimal is shown with
+ * its vol-point reading so 0.002 reads as 0.2 vol points.
+ */
+export function quoteCaption(text: string): string {
+  const value = parseOptionalNumber(text);
+  if (value == null) return "not quoted (blank)";
+  return `${Number((value * 100).toFixed(4))} vol pts (you)`;
 }
 
 /** Caption for the strike window: seed default or the user's value next to it. */

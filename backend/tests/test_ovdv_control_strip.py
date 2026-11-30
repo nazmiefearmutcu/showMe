@@ -214,6 +214,52 @@ def test_strike_window_is_a_no_op_without_a_quoted_smile(history) -> None:
     result = _run(fx.OVDVFunction().execute(pair="EURUSD", strike_window_pct=5))
     assert result.data["removed_cells"] == []
     assert {row["delta"] for row in result.data["surface"]} == {"ATM"}
+    # The window is set but cannot act, so the result must say so rather than look applied.
+    assert any("strike window +/-5% has no effect" in w for w in result.warnings)
+
+
+def test_a_one_sided_smile_quote_is_named_and_not_used(history) -> None:
+    result = _run(
+        fx.OVDVFunction().execute(pair="EURUSD", tenors="1M", risk_reversal_25d=0.002)
+    )
+    assert result.data["smile_source"] == "not_quoted"
+    assert result.data["risk_reversal_25d_pct"] is None
+    assert any("must both be supplied" in w for w in result.warnings)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"risk_reversal_25d": "abc", "butterfly_25d": 0.0015},
+        {"risk_reversal_25d": 0.5, "butterfly_25d": 0.0015},
+        {"risk_reversal_25d": 0.002, "butterfly_25d": -0.001},
+        {"risk_reversal_25d": float("nan"), "butterfly_25d": 0.0015},
+    ],
+)
+def test_an_invalid_smile_quote_is_an_input_error_not_a_crash(monkeypatch, kwargs) -> None:
+    async def _must_not_fetch(fn, pair, params):  # noqa: ARG001
+        raise AssertionError("an invalid quote must not reach the history provider")
+
+    monkeypatch.setattr(fx, "_close_series", _must_not_fetch)
+    result = _run(fx.OVDVFunction().execute(pair="EURUSD", **kwargs))
+    assert result.data["status"] == "input_error"
+    assert result.data["surface"] == []
+    assert "decimal vol" in result.data["reason"]
+
+
+def test_a_blank_quote_is_not_quoted_and_no_seed_number_is_substituted() -> None:
+    assert ctl.parse_smile_quotes(None, None) == (None, None, None)
+    assert ctl.parse_smile_quotes("", "  ") == (None, None, None)
+    assert ctl.parse_smile_quotes(-0.002, 0.0015) == (-0.002, 0.0015, None)
+
+
+def test_without_one_month_the_atm_card_is_a_gap_not_a_neighbour_or_zero(history) -> None:
+    result = _run(fx.OVDVFunction().execute(pair="EURUSD", tenors="1W,3M", dte_max=60))
+    assert result.data["surface"]
+    assert result.data["atm_1m_vol_pct"] is None
+    assert result.data["atm_vol_pct"] is None
+    assert result.data["cards"]["atm_vol_pct"] is None
+    assert result.data["series"][0]["atm_vol_pct"] is not None
 
 
 # --------------------------------------------------------------- vol estimator

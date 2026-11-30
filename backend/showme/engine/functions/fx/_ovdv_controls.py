@@ -117,6 +117,35 @@ def parse_controls(
     return controls, None
 
 
+RISK_REVERSAL_LIMIT = 0.10  # seed bound, decimal vol (10 vol points)
+BUTTERFLY_LIMIT = 0.10
+
+
+def parse_smile_quotes(rr: Any, bf: Any) -> tuple[float | None, float | None, str | None]:
+    """Validate the optional 25Δ risk reversal and butterfly (decimal vol).
+
+    Blank means not quoted, and a blank is never replaced by a seed number: the
+    seed's placeholder quotes must not become a smile. Returns (rr, bf, None) or
+    (None, None, reason) for a value that is not a finite number inside the seed bounds.
+    """
+    values: list[float | None] = []
+    for name, raw, low, high in (
+        ("risk_reversal_25d", rr, -RISK_REVERSAL_LIMIT, RISK_REVERSAL_LIMIT),
+        ("butterfly_25d", bf, 0.0, BUTTERFLY_LIMIT),
+    ):
+        if _is_blank(raw):
+            values.append(None)
+            continue
+        number = _as_finite(raw)
+        if number is None or number < low or number > high:
+            return None, None, (
+                f"{name} must be a decimal vol from {low:g} to {high:g} "
+                "(0.002 = 0.2 vol points)"
+            )
+        values.append(number)
+    return values[0], values[1], None
+
+
 def describe_dte_window(dte_min: float | None, dte_max: float | None) -> str:
     if dte_min is None and dte_max is None:
         return "all expiries"

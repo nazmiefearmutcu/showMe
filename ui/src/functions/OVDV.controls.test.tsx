@@ -83,6 +83,22 @@ function seedManifest(): FunctionManifest {
         options: ["realized_stdev", "realized_ewma"],
         description: "FX option quotes are not available, so there is no solver to choose.",
       }),
+      spec("risk_reversal_25d", {
+        label: "25Δ RR",
+        min: -0.1,
+        max: 0.1,
+        step: 0.0001,
+        unit: "vol",
+        description: "Optional 25-delta risk reversal.",
+      }),
+      spec("butterfly_25d", {
+        label: "25Δ BF",
+        min: 0,
+        max: 0.1,
+        step: 0.0001,
+        unit: "vol",
+        description: "Optional 25-delta butterfly.",
+      }),
     ],
     defaults: { strike_window_pct: 0, iv_method: "realized_stdev" },
   } as unknown as FunctionManifest;
@@ -253,5 +269,70 @@ describe("OVDV control strip", () => {
     render(<OVDVPane code="OVDV" />);
     expect(screen.getByText(/falls inside the DTE window of 0 to 3 days/)).toBeTruthy();
     expect(screen.getByTestId("ovdv-control-strip")).toBeTruthy();
+  });
+
+  it("leaves the 25Δ quotes blank and draws no smile until the user types both", () => {
+    render(<OVDVPane code="OVDV" />);
+    const strip = screen.getByTestId("ovdv-control-strip");
+    expect(strip.textContent).toContain("not quoted (blank)");
+    expect(lastParams()).toEqual({ pair: "EURUSD" });
+
+    fireEvent.change(screen.getByRole("spinbutton", { name: "25Δ RR" }), {
+      target: { value: "0.002" },
+    });
+    expect(lastParams()).toEqual({ pair: "EURUSD", risk_reversal_25d: 0.002 });
+    expect(strip.textContent).toContain("0.2 vol pts (you)");
+
+    fireEvent.change(screen.getByRole("spinbutton", { name: "25Δ BF" }), {
+      target: { value: "0.0015" },
+    });
+    expect(lastParams()).toEqual({
+      pair: "EURUSD",
+      risk_reversal_25d: 0.002,
+      butterfly_25d: 0.0015,
+    });
+  });
+
+  it("keeps the strike window at its last value when the field is cleared, rather than snapping to 0", () => {
+    render(<OVDVPane code="OVDV" />);
+    const input = screen.getByRole("spinbutton", { name: "Strike window" }) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "8" } });
+    expect(lastParams()).toEqual({ pair: "EURUSD", strike_window_pct: 8 });
+    fireEvent.change(input, { target: { value: "" } });
+    expect(lastParams()).toEqual({ pair: "EURUSD", strike_window_pct: 8 });
+    expect(input.value).toBe("8");
+  });
+
+  it("shows the 1M ATM as a gap when no 1M tenor is in the window, not a neighbour's vol", () => {
+    const payload: { data: Record<string, unknown>; sources: string[]; elapsed_ms: number } =
+      okPayload();
+    payload.data = {
+      ...payload.data,
+      tenors: ["1W", "3M"],
+      atm_vol_pct: null,
+      atm_1m_vol_pct: null,
+      cards: {},
+    };
+    mockFn.data = payload;
+    render(<OVDVPane code="OVDV" />);
+    expect(screen.getByText("no 1M tenor in window")).toBeTruthy();
+    const card = screen.getByText("ATM vol (1M)").closest(".stat-card") as HTMLElement;
+    expect(card.textContent).toContain("—");
+    expect(card.textContent).not.toContain("7.20");
+  });
+
+  it("names a rejected control value in the empty state title", () => {
+    mockFn.data = {
+      status: "input_error",
+      data: {
+        status: "input_error",
+        reason: "iv_method 'newton' is not supported; choose one of realized_stdev, realized_ewma",
+      },
+      sources: [],
+      elapsed_ms: 3,
+    };
+    render(<OVDVPane code="OVDV" />);
+    expect(screen.getByText("Check the OVDV controls")).toBeTruthy();
+    expect(screen.getByText(/iv_method 'newton' is not supported/)).toBeTruthy();
   });
 });

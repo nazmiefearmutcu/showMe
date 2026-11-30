@@ -48,6 +48,8 @@ import {
   ovdvOptionLabel,
   ovdvStripFromManifest,
   parseDteField,
+  parseOptionalNumber,
+  quoteCaption,
   strikeCaption,
   type OvdvControlValues,
   type OvdvStripControl,
@@ -101,7 +103,9 @@ interface OVDVPayload {
   delta_buckets?: string[];
   methodology?: string;
   warnings?: string[];
-  atm_vol_pct?: number;
+  atm_vol_pct?: number | null;
+  /** The 1M anchor; null when no 1M tenor is in the window (never a neighbour's value). */
+  atm_1m_vol_pct?: number | null;
   risk_reversal_25d_pct?: number;
   butterfly_25d_pct?: number;
 }
@@ -156,6 +160,9 @@ export function OVDVPane({ code }: FunctionPaneProps) {
     typeof stripBy.iv_method?.seedDefault === "string" ? stripBy.iv_method.seedDefault : null;
   const [dteMin, setDteMin] = useState("");
   const [dteMax, setDteMax] = useState("");
+  // Optional 25Δ quotes: typed by the user, never seeded. Blank means not quoted.
+  const [rrText, setRrText] = useState("");
+  const [bfText, setBfText] = useState("");
   const [storedStrike, setStrike] = usePersistentNumber("showme.ovdv.strike-window", 0);
   const [storedIv, setIvMethod] = usePersistentString("showme.ovdv.iv-method", "realized_stdev");
   const ivOptions = stripBy.iv_method?.options ?? [];
@@ -182,6 +189,10 @@ export function OVDVPane({ code }: FunctionPaneProps) {
   if (seedIv != null && controlValues.ivMethod !== seedIv) {
     requestParams.iv_method = controlValues.ivMethod;
   }
+  const rrValue = parseOptionalNumber(rrText);
+  const bfValue = parseOptionalNumber(bfText);
+  if (rrValue != null) requestParams.risk_reversal_25d = rrValue;
+  if (bfValue != null) requestParams.butterfly_25d = bfValue;
 
   const { state, data, error, refetch } = useFunction<unknown>({
     code,
@@ -270,7 +281,7 @@ export function OVDVPane({ code }: FunctionPaneProps) {
     return out;
   }, [payload.cards]);
 
-  const cardVal = (key: string, topLevel?: number): number | undefined =>
+  const cardVal = (key: string, topLevel?: number | null): number | undefined =>
     cardLookup[key] ?? toNum(topLevel);
 
   const dataMode = payload.data_mode ?? payload.source_mode ?? "modeled";
@@ -338,7 +349,13 @@ export function OVDVPane({ code }: FunctionPaneProps) {
   const bf = smileQuoted
     ? cardVal("butterfly_25d_pct", payload.butterfly_25d_pct)
     : undefined;
-  const atmQuote = cardVal("atm_vol_pct", payload.atm_vol_pct) ?? frontAtm;
+  // The 1M anchor. The backend reports it as null when no 1M tenor is in the window, so a
+  // neighbouring tenor is never shown under the "1M" label. Older payloads without the key
+  // keep the previous card lookup.
+  const atmQuote =
+    "atm_1m_vol_pct" in payload
+      ? toNum(payload.atm_1m_vol_pct)
+      : (cardVal("atm_vol_pct", payload.atm_vol_pct) ?? frontAtm);
 
   /* ── surface model (shared SurfaceView) ───────────────────────────── */
 
@@ -451,6 +468,10 @@ export function OVDVPane({ code }: FunctionPaneProps) {
               iv={ivValue}
               seedIv={seedIv}
               onIv={setIvMethod}
+              rr={rrText}
+              bf={bfText}
+              onRr={setRrText}
+              onBf={setBfText}
             />
           ) : (
             <p className="u-text-mute" style={tinyNote} data-testid="ovdv-strip-pending">
@@ -464,7 +485,11 @@ export function OVDVPane({ code }: FunctionPaneProps) {
             emptyTitle={
               statusOverride === "provider_unavailable"
                 ? "Vol surface provider unavailable"
-                : "No vol surface"
+                : statusOverride === "input_error"
+                  ? "Check the OVDV controls"
+                  : statusOverride === "no_tenors_in_range"
+                    ? "No tenor inside the DTE window"
+                    : "No vol surface"
             }
             emptyBody={
               providerReason ? (
@@ -527,7 +552,7 @@ export function OVDVPane({ code }: FunctionPaneProps) {
               <StatCard
                 label="ATM vol (1M)"
                 value={fmtPct(atmQuote)}
-                caption="realized-vol anchor"
+                caption={atmQuote == null ? "no 1M tenor in window" : "realized-vol anchor"}
                 tone="neutral"
               />
               <StatCard
@@ -693,6 +718,10 @@ export function OVDVPane({ code }: FunctionPaneProps) {
 
 interface OvdvControlStripProps {
   controls: OvdvStripControl[];
+  rr: string;
+  bf: string;
+  onRr: (value: string) => void;
+  onBf: (value: string) => void;
   dteMin: string;
   dteMax: string;
   onDteMin: (value: string) => void;
@@ -712,6 +741,10 @@ interface OvdvControlStripProps {
  */
 function OvdvControlStrip({
   controls,
+  rr,
+  bf,
+  onRr,
+  onBf,
   dteMin,
   dteMax,
   onDteMin,
@@ -772,9 +805,35 @@ function OvdvControlStrip({
                   step={c.step ?? undefined}
                   value={strike}
                   onChange={(e) => {
+                    // A cleared field is not 0: keep the last value until a number is typed.
+                    if (e.target.value.trim() === "") return;
                     const n = Number(e.target.value);
                     if (Number.isFinite(n)) onStrike(Math.min(max, Math.max(min, n)));
                   }}
+                  style={inputStyle}
+                />
+              </label>
+            );
+          }
+          if (c.name === "risk_reversal_25d" || c.name === "butterfly_25d") {
+            const isRr = c.name === "risk_reversal_25d";
+            const value = isRr ? rr : bf;
+            return (
+              <label key={c.name} style={fieldStyle}>
+                <span style={sectionLabel}>{c.label}</span>
+                <span className="u-text-mute" style={captionStyle}>
+                  {quoteCaption(value)}
+                </span>
+                <input
+                  type="number"
+                  aria-label={c.label}
+                  title={c.description}
+                  min={c.min ?? undefined}
+                  max={c.max ?? undefined}
+                  step={c.step ?? undefined}
+                  placeholder="not quoted"
+                  value={value}
+                  onChange={(e) => (isRr ? onRr : onBf)(e.target.value)}
                   style={inputStyle}
                 />
               </label>

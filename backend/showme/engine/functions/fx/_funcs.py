@@ -19,6 +19,7 @@ from showme.engine.functions.fx._ovdv_controls import (
     ewma_annualized_vol,
     inside_strike_window,
     parse_controls,
+    parse_smile_quotes,
     split_tenors_by_dte,
 )
 from showme.engine.services.fx_hedge import decimal_rate_error
@@ -992,6 +993,28 @@ class OVDVFunction(BaseFunction):
         window_pct = controls["strike_window_pct"]
         explicit_atm_given = params.get("atm_vol", params.get("vol")) not in (None, "")
 
+        # Smile: there is no keyless market option-quote source, so the 25d
+        # risk reversal / butterfly are shown ONLY when the caller supplies
+        # both quotes. Without them the wings are not emitted at all: a
+        # model-invented smile must never be presented as implied vol.
+        rr_25, bf_25, quote_error = parse_smile_quotes(
+            params.get("risk_reversal_25d", params.get("rr_25d")),
+            params.get("butterfly_25d", params.get("bf_25d")),
+        )
+        if quote_error is not None:
+            return _ovdv_state_result(
+                self, instrument, pair, requested, "input_error", quote_error,
+                ["Correct the 25Δ quote and run again, or leave both blank for no smile."],
+                controls, dte_dropped,
+            )
+        smile_quoted = rr_25 is not None and bf_25 is not None
+        one_sided_quote = (rr_25 is None) != (bf_25 is None)
+        if not smile_quoted:
+            # A lone quote is not a smile: it is reported, never echoed as a headline.
+            rr_25 = None
+            bf_25 = None
+        smile_deltas = deltas if smile_quoted else ["ATM"]
+
         # --- anchor the ATM curve to live realized vol ------------------
         atm_curve, vol_source, data_mode, rv_source, rv_warning = await _atm_term_structure(
             self, pair, tenors, params, vol_method=controls["iv_method"]
@@ -1004,16 +1027,6 @@ class OVDVFunction(BaseFunction):
             unavailable.data["tenors_requested"] = [t["label"] for t in requested]
             return unavailable
 
-        # Smile: there is no keyless market option-quote source, so the 25d
-        # risk reversal / butterfly are shown ONLY when the caller supplies
-        # both quotes. Without them the wings are not emitted at all: a
-        # model-invented smile must never be presented as implied vol.
-        rr_25_override = params.get("risk_reversal_25d", params.get("rr_25d"))
-        bf_25_override = params.get("butterfly_25d", params.get("bf_25d"))
-        smile_quoted = rr_25_override not in (None, "") and bf_25_override not in (None, "")
-        smile_deltas = deltas if smile_quoted else ["ATM"]
-        rr_25 = float(rr_25_override) if smile_quoted else None
-        bf_25 = float(bf_25_override) if smile_quoted else None
 
         surface = []
         series = []
@@ -1056,11 +1069,10 @@ class OVDVFunction(BaseFunction):
             if label.upper() in {"1M", "30D"}:
                 atm_1m = term
 
-        if atm_1m is None and atm_curve:
-            atm_1m = atm_curve[min(1, len(atm_curve) - 1)]
-
+        # The headline ATM is the 1M anchor. When the requested or DTE-filtered tenors leave
+        # out 1M it is a gap (None), never a neighbouring tenor relabelled as 1M, and never 0.
+        head_term = atm_1m
         # Headline RR/BF echo the caller's quotes; None when not quoted.
-        head_term = atm_1m if atm_1m is not None else (atm_curve[0] if atm_curve else 0.0)
         head_rr = rr_25
         head_bf = bf_25
 
@@ -1072,6 +1084,16 @@ class OVDVFunction(BaseFunction):
             warnings.append(
                 f"DTE window {describe_dte_window(controls['dte_min'], controls['dte_max'])} leaves out "
                 f"tenor(s) {', '.join(dte_dropped)}; they are not computed"
+            )
+        if window_pct > 0 and not smile_quoted:
+            warnings.append(
+                f"strike window +/-{window_pct:g}% has no effect: no 25Δ risk reversal and butterfly "
+                "pair was supplied, so only the ATM point is computed"
+            )
+        if one_sided_quote:
+            warnings.append(
+                "25Δ risk reversal and 25Δ butterfly must both be supplied to quote the smile; "
+                "the one given is not used"
             )
         if removed_cells:
             warnings.append(
@@ -1112,14 +1134,14 @@ class OVDVFunction(BaseFunction):
             "series": series,
             "tenors": [t["label"] for t in tenors],
             "deltas": smile_deltas,
-            "atm_vol_pct": round(head_term * 100, 4),
-            "atm_1m_vol_pct": round((atm_1m or 0.0) * 100, 4),
+            "atm_vol_pct": round(head_term * 100, 4) if head_term is not None else None,
+            "atm_1m_vol_pct": round(atm_1m * 100, 4) if atm_1m is not None else None,
             "smile_source": "user_quotes" if smile_quoted else "not_quoted",
             "risk_reversal_25d_pct": round(head_rr * 100, 4) if head_rr is not None else None,
             "butterfly_25d_pct": round(head_bf * 100, 4) if head_bf is not None else None,
             "cards": {
                 "pair": pair,
-                "atm_vol_pct": round(head_term * 100, 4),
+                "atm_vol_pct": round(head_term * 100, 4) if head_term is not None else None,
                 "risk_reversal_25d_pct": round(head_rr * 100, 4) if head_rr is not None else None,
                 "butterfly_25d_pct": round(head_bf * 100, 4) if head_bf is not None else None,
                 "vol_source": vol_source,
