@@ -10,6 +10,7 @@
  *   - a currency the ECB did not publish falls back to USD the same way;
  *   - nothing is invented: a missing rate is never zero.
  */
+import { useSyncExternalStore } from "react";
 import { sidecarFetch } from "./sidecar";
 
 export const DISPLAY_CURRENCY_KEY = "showme.display.currency";
@@ -52,10 +53,39 @@ export type FxStatus =
 
 let status: FxStatus = { kind: "idle" };
 const listeners = new Set<() => void>();
+/** Bumped on every change to the saved currency or the rate table. */
+let revision = 0;
+
+function notify(): void {
+  revision += 1;
+  for (const cb of listeners) cb();
+}
 
 function emit(next: FxStatus): void {
   status = next;
-  for (const cb of listeners) cb();
+  notify();
+}
+
+/**
+ * Subscribes to changes of the display currency or the rates. Panes re-render
+ * through {@link useDisplayCurrencyRevision}, so an open pane shows the new
+ * currency straight away rather than on its next data load.
+ */
+export function subscribeDisplayCurrency(cb: () => void): () => void {
+  return subscribeFxStatus(cb);
+}
+
+export function getDisplayCurrencyRevision(): number {
+  return revision;
+}
+
+/** Re-renders the caller whenever the display currency or rates change. */
+export function useDisplayCurrencyRevision(): number {
+  return useSyncExternalStore(
+    subscribeDisplayCurrency,
+    getDisplayCurrencyRevision,
+    getDisplayCurrencyRevision,
+  );
 }
 
 export function getFxStatus(): FxStatus {
@@ -94,6 +124,7 @@ export function writeDisplayCurrency(code: string): string {
   } catch {
     // Blocked storage: the choice still applies for this session.
   }
+  notify();
   return next;
 }
 
@@ -220,4 +251,5 @@ export function startFxAutoRefresh(): void {
 export function __resetFxForTests(): void {
   status = { kind: "idle" };
   listeners.clear();
+  revision = 0;
 }

@@ -31,6 +31,7 @@ import {
   type WorkspaceNode,
 } from "@/lib/workspace";
 import { resolvePane } from "@/functions/registry";
+import { useDisplayCurrencyRevision } from "@/lib/display-currency";
 import {
   CRITICAL_CODES,
   isCriticalCode,
@@ -121,6 +122,9 @@ function Node({ node }: { node: WorkspaceNode }) {
 
 function Leaf({ node }: { node: LeafNode }) {
   const visibility = usePaneIntersection();
+  // Display-currency changes re-render every open pane, so amounts switch at
+  // once; panes re-read formatCurrency on that render.
+  useDisplayCurrencyRevision();
   const focusedId = useWorkspace((s) => s.focusedId);
   const setFocused = useWorkspace((s) => s.setFocused);
   const isFocused = focusedId === node.id;

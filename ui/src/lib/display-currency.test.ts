@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
 
 const { fetchMock } = vi.hoisted(() => ({ fetchMock: vi.fn() }));
 
@@ -12,6 +14,9 @@ import {
   convertFromUsd,
   describeFxStatus,
   displayAmount,
+  getDisplayCurrencyRevision,
+  subscribeDisplayCurrency,
+  useDisplayCurrencyRevision,
   getFxStatus,
   isFxFresh,
   loadFxRates,
@@ -197,5 +202,40 @@ describe("displayAmount", () => {
     const shown = displayAmount(110);
     expect(shown.currency).toBe("GBP");
     expect(shown.value).toBeCloseTo(88, 6);
+  });
+});
+
+describe("live re-render on currency change", () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  it("bumps the revision when the display currency is saved", () => {
+    const before = getDisplayCurrencyRevision();
+    writeDisplayCurrency("EUR");
+    expect(getDisplayCurrencyRevision()).toBeGreaterThan(before);
+  });
+
+  it("notifies subscribers when rates are loaded", async () => {
+    fetchMock.mockResolvedValueOnce(TABLE);
+    const cb = vi.fn();
+    const off = subscribeDisplayCurrency(cb);
+    await loadFxRates();
+    off();
+    expect(cb).toHaveBeenCalled();
+  });
+
+  it("re-renders a component that reads the revision hook", () => {
+    const seen: number[] = [];
+    function Probe() {
+      seen.push(useDisplayCurrencyRevision());
+      return null;
+    }
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    act(() => root.render(createElement(Probe)));
+    act(() => {
+      writeDisplayCurrency("GBP");
+    });
+    act(() => root.unmount());
+    expect(seen.length).toBeGreaterThanOrEqual(2);
+    expect(seen[seen.length - 1]).toBeGreaterThan(seen[0]);
   });
 });
