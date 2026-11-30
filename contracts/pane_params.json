@@ -654,8 +654,7 @@
       "conditional": [],
       "dynamic": false,
       "files": [
-        "ui/src/functions/FA.tsx",
-        "ui/src/report/BlockView.tsx"
+        "ui/src/functions/FA.tsx"
       ]
     },
     "FACM": {
