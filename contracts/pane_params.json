@@ -431,7 +431,9 @@
     "DCFS": {
       "keys": [
         "fcfe",
+        "margin_base",
         "mc_growth_sd",
+        "mc_margin_sd",
         "mc_samples",
         "mc_seed",
         "wacc",
