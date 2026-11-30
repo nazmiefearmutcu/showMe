@@ -20,6 +20,7 @@ from showme.engine.functions.news.awareness_news import (
     fetch_news,
     filters_echo,
     ok_result,
+    reported_total,
     story_detail,
     text_param,
     unavailable_result,
@@ -105,6 +106,8 @@ class NIFunction(BaseFunction):
             "rows": rows,
             "count": len(rows),
             "next_cursor": response.meta.get("next_cursor"),
+            # Only when awareness reports a real total; otherwise null and the footer shows the loaded count.
+            "total": reported_total(response.meta),
             "filters": filters_echo(hours=hours, limit=limit, **preset),
             "hidden_note": hidden_note,
         }

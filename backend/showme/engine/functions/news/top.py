@@ -21,6 +21,7 @@ from showme.engine.functions.news.awareness_news import (
     fetch_news,
     filters_echo,
     ok_result,
+    reported_total,
     search_input_error,
     story_detail,
     text_param,
@@ -98,6 +99,7 @@ class TOPFunction(BaseFunction):
             "rows": rows,
             "count": len(rows),
             "next_cursor": response.meta.get("next_cursor"),
+            "total": reported_total(response.meta),
             "filters": filters_echo(
                 hours=hours,
                 limit=limit,

@@ -139,6 +139,77 @@ describe("NSIGPane", () => {
     expect(screen.getByText(/As of/)).toBeTruthy();
   });
 
+  it("builds the trending board from the window stories with the shared aggregator", () => {
+    mockFunction(
+      payload({
+        window_stories: [
+          {
+            id: "s1",
+            title: "Nvidia guides higher",
+            url: "https://news.example/s1",
+            publisher: "Reuters",
+            published_at: AS_OF,
+            symbols: ["NVDA", "AMD"],
+            sentiment: "positive",
+            sentiment_score: 0.6,
+          },
+          {
+            id: "s2",
+            title: "Chip stocks dip",
+            url: "https://news.example/s2",
+            publisher: "Bloomberg",
+            published_at: "2026-11-29T09:00:00+00:00",
+            symbols: ["NVDA"],
+            sentiment: "negative",
+            sentiment_score: 0.2,
+          },
+          {
+            id: "s3",
+            title: "Unscored note",
+            url: null,
+            publisher: null,
+            published_at: "2026-11-29T08:00:00+00:00",
+            symbols: ["NVDA"],
+            sentiment: "neutral",
+            sentiment_score: null,
+          },
+        ],
+        previous_counts: { NVDA: 1 },
+      }),
+    );
+    render(<NSIGPane code="NSIG" />);
+    const nvdaRow = screen.getByText("NVDA").closest("tr");
+    expect(nvdaRow).not.toBeNull();
+    // NVDA: three stories, change +2 against the previous count of 1, mean tone (0.6 - 0.2) / 2.
+    expect(nvdaRow?.textContent).toContain("+2");
+    expect(nvdaRow?.textContent).toContain("+0.20");
+    expect(nvdaRow?.textContent).toContain("Nvidia guides higher");
+    expect(screen.getByText(/A missing score is left out/)).toBeTruthy();
+  });
+
+  it("shows the change as a gap when the payload reports no previous counts", () => {
+    mockFunction(
+      payload({
+        window_stories: [
+          {
+            id: "s1",
+            title: "Only story",
+            url: null,
+            publisher: null,
+            published_at: AS_OF,
+            symbols: ["ARM"],
+            sentiment: "positive",
+            sentiment_score: 0.5,
+          },
+        ],
+      }),
+    );
+    render(<NSIGPane code="NSIG" />);
+    const armRow = screen.getByText("ARM").closest("tr");
+    expect(armRow?.textContent).toContain("—");
+    expect(screen.getByText(/Change is not reported for this window/)).toBeTruthy();
+  });
+
   it("requests the selected window and the 200-story scan", () => {
     mockFunction(payload());
     render(<NSIGPane code="NSIG" />);

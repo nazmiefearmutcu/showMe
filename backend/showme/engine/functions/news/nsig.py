@@ -129,6 +129,27 @@ def _evidence(row: dict[str, Any]) -> dict[str, Any]:
     return {"id": row.get("id"), "title": row.get("title"), "url": row.get("url") or row.get("link")}
 
 
+def _window_story(row: dict[str, Any]) -> dict[str, Any]:
+    """Compact story the UI aggregates with the shared feed tag aggregator.
+
+    Symbols use the same normalisation as the board, the label is lower-cased and the score is
+    None when missing, so the UI's signed-tone rule reproduces the numbers computed here.
+    """
+    score = row.get("sentiment_score")
+    finite = isinstance(score, (int, float)) and not isinstance(score, bool) and math.isfinite(float(score))
+    label = str(row.get("sentiment") or "").lower()
+    return {
+        "id": row.get("id"),
+        "title": row.get("title"),
+        "url": row.get("url") or row.get("link"),
+        "publisher": row.get("publisher") or row.get("source"),
+        "published_at": row.get("published_at"),
+        "symbols": _symbols(row),
+        "sentiment": label or None,
+        "sentiment_score": float(score) if finite else None,
+    }
+
+
 def _trending(window: list[tuple[dict[str, Any], float]], previous: list[dict[str, Any]]) -> list[dict[str, Any]]:
     stats: dict[str, dict[str, Any]] = {}
     for row, _age in window:
@@ -374,6 +395,12 @@ class NewsSignalsFunction(BaseFunction):
                 else None
             ),
             "trending": {"rows": trending, "previous_window": True, "note": None},
+            # The NSIG board is built in the UI from these stories with the shared feed aggregator
+            # (aggregateTags), so its counts and tone come from the same rule as the feed panel.
+            # previous_counts holds every ticker's previous-window count, so the change column
+            # never depends on the top-ranked board being complete.
+            "window_stories": [_window_story(r) for r in window_rows],
+            "previous_counts": dict(Counter(sym for row in previous for sym in _symbols(row))),
             "spikes": spikes,
             "signals": {"rows": signals},
             "geography": geography,

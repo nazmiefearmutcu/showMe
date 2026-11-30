@@ -161,9 +161,9 @@ describe("entitySummary", () => {
 
   it("ranks tickers from the symbols of the visible rows, with mean tone over scored rows", () => {
     const summary = entitySummary([
-      row({ id: "1", symbols: ["AAPL", "MSFT"], sentiment_score: 0.5 }),
-      row({ id: "2", symbols: ["AAPL"], sentiment_score: -0.1 }),
-      row({ id: "3", symbols: ["AAPL", "AAPL"], sentiment_score: Number.NaN }),
+      row({ id: "1", symbols: ["AAPL", "MSFT"], sentiment: "positive", sentiment_score: 0.5 }),
+      row({ id: "2", symbols: ["AAPL"], sentiment: "negative", sentiment_score: 0.1 }),
+      row({ id: "3", symbols: ["AAPL", "AAPL"], sentiment: "positive", sentiment_score: Number.NaN }),
     ]);
     expect(summary.tickers[0]).toEqual({ key: "AAPL", name: "AAPL", count: 3, meanTone: 0.2 });
     expect(summary.tickers[1]).toEqual({ key: "MSFT", name: "MSFT", count: 1, meanTone: 0.5 });
