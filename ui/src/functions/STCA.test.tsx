@@ -17,18 +17,26 @@ interface Fn {
 
 const seriesFn: Fn = { state: "idle" };
 const findFn: Fn = { state: "idle" };
+const cubeFn: Fn = { state: "idle" };
+const tableFn: Fn = { state: "idle" };
 const calls: { mode: string; params: Record<string, unknown>; enabled: boolean }[] = [];
 
 vi.mock("@/lib/useFunction", () => ({
   useFunction: (args: { params?: Record<string, unknown>; enabled?: boolean }) => {
     const params = args.params ?? {};
-    const isFind = params.mode === "find";
     calls.push({
       mode: String(params.mode ?? ""),
       params,
       enabled: args.enabled !== false,
     });
-    const source = isFind ? findFn : seriesFn;
+    const source =
+      params.mode === "find"
+        ? findFn
+        : params.mode === "cube"
+          ? cubeFn
+          : params.mode === "series" && params.table !== undefined
+            ? tableFn
+            : seriesFn;
     return {
       state: source.state,
       data: source.data,
@@ -346,5 +354,140 @@ describe("STCA vector finder", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Search" }));
     expect(screen.getByText("No vector matched")).toBeTruthy();
+  });
+});
+
+function setCube(next: Fn) {
+  cubeFn.state = next.state;
+  cubeFn.data = next.data;
+  cubeFn.error = next.error ?? null;
+}
+
+function setTable(next: Fn) {
+  tableFn.state = next.state;
+  tableFn.data = next.data;
+  tableFn.error = next.error ?? null;
+}
+
+const LFS_CUBE = {
+  status: "ok",
+  data_state: "ok",
+  reason: null,
+  table: "14-10-0287",
+  cube_title: "Labour force characteristics by sex and age group, monthly",
+  dimensions: [
+    {
+      position: 1,
+      name: "Geography",
+      members: [
+        { id: 1, name: "Canada" },
+        { id: 2, name: "Ontario" },
+      ],
+    },
+    {
+      position: 2,
+      name: "Sex",
+      members: [
+        { id: 1, name: "Both sexes" },
+        { id: 2, name: "Males" },
+        { id: 3, name: "Females" },
+      ],
+    },
+  ],
+  truncated: false,
+  next_actions: [],
+};
+
+describe("STCA table filters", () => {
+  beforeEach(() => {
+    setCube({ state: "idle" });
+    setTable({ state: "idle" });
+  });
+
+  it("asks for a table number before any table is loaded", () => {
+    render(<STCAPane code="STCA" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Table filters" }));
+    expect(screen.getByText("Choose a table")).toBeTruthy();
+    expect(calls.filter((c) => c.mode === "cube" && c.enabled)).toHaveLength(0);
+  });
+
+  it("an invalid table number shows a message and never calls the cube", () => {
+    render(<STCAPane code="STCA" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Table filters" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Statistics Canada table number" }), {
+      target: { value: "gdp" },
+    });
+    fireEvent.submit(screen.getByRole("form", { name: "Open a table" }));
+    expect(screen.getByRole("alert").textContent).toContain("8-digit table number");
+    expect(calls.filter((c) => c.mode === "cube" && c.enabled)).toHaveLength(0);
+  });
+
+  it("a table number loads its dimensions as member pickers", () => {
+    setCube({ state: "ok", data: { data: LFS_CUBE } });
+    render(<STCAPane code="STCA" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Table filters" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Statistics Canada table number" }), {
+      target: { value: "14100287" },
+    });
+    fireEvent.submit(screen.getByRole("form", { name: "Open a table" }));
+    const cubeCall = [...calls].reverse().find((c) => c.mode === "cube" && c.enabled);
+    expect(cubeCall?.params).toEqual({ mode: "cube", table: "14-10-0287" });
+    const sex = screen.getByRole("combobox", { name: "Sex member" }) as HTMLSelectElement;
+    expect([...sex.options].map((o) => o.value)).toEqual(["", "Both sexes", "Males", "Females"]);
+    expect(sex.options[0].textContent).toBe("First: Both sexes");
+  });
+
+  it("choosing a member requests the table series with that filter and names the defaults", () => {
+    setCube({ state: "ok", data: { data: LFS_CUBE } });
+    setTable({
+      state: "ok",
+      data: {
+        data: {
+          ...okPayload({ table: "14-10-0287", vector: "v2025", table_mode: true }),
+          defaults: [{ dimension: "Geography", member: "Canada" }],
+          filters: [{ dimension: "Sex", member: "Females" }],
+        },
+      },
+    });
+    render(<STCAPane code="STCA" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Table filters" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Statistics Canada table number" }), {
+      target: { value: "14-10-0287" },
+    });
+    fireEvent.submit(screen.getByRole("form", { name: "Open a table" }));
+    fireEvent.change(screen.getByRole("combobox", { name: "Sex member" }), {
+      target: { value: "Females" },
+    });
+    const seriesCall = [...calls].reverse().find((c) => c.mode === "series" && c.params.table !== undefined);
+    expect(seriesCall?.params).toEqual({
+      mode: "series",
+      table: "14-10-0287",
+      date_range: "10Y",
+      filters: "Sex = Females",
+    });
+    expect(screen.getByTestId("stca-chart")).toBeTruthy();
+    expect(screen.getByText(/Not filtered, first member used: Geography = Canada/)).toBeTruthy();
+  });
+
+  it("a cube the provider cannot give is a named state, not a chart", () => {
+    setCube({
+      state: "ok",
+      data: {
+        data: {
+          status: "provider_unavailable",
+          data_state: "provider_unavailable",
+          reason: "Statistics Canada did not answer",
+          next_actions: ["Try again later."],
+        },
+      },
+    });
+    render(<STCAPane code="STCA" />);
+    fireEvent.click(screen.getByRole("tab", { name: "Table filters" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Statistics Canada table number" }), {
+      target: { value: "14-10-0287" },
+    });
+    fireEvent.submit(screen.getByRole("form", { name: "Open a table" }));
+    expect(screen.getByText("Statistics Canada unavailable")).toBeTruthy();
+    expect(screen.queryByTestId("stca-chart")).toBeNull();
   });
 });

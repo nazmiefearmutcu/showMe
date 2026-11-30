@@ -183,3 +183,48 @@ export function toPoints(
   }
   return points;
 }
+
+/** A Statistics Canada table number as typed (14-10-0287, 14100287, with or without dashes). */
+export function isTableNumber(value: string): boolean {
+  const digits = value.trim().replace(/-/g, "");
+  return /^\d{8}$/.test(digits);
+}
+
+/** The dashed table number for a typed value, or null when it is not a table number. */
+export function normaliseTable(value: string): string | null {
+  const digits = value.trim().replace(/-/g, "");
+  if (!/^\d{8}$/.test(digits)) return null;
+  return `${digits.slice(0, 2)}-${digits.slice(2, 4)}-${digits.slice(4)}`;
+}
+
+/** Request parameters for the cube mode (a table's dimensions and members). */
+export function cubeParams(table: string): Record<string, unknown> | null {
+  const normal = normaliseTable(table);
+  if (normal === null) return null;
+  return { mode: "cube", table: normal };
+}
+
+/**
+ * The filter text the backend parses, from one member chosen per dimension.
+ * A dimension left on its first member is not sent; the answer names it as a default.
+ */
+export function filterText(selections: Readonly<Record<string, string>>): string {
+  return Object.entries(selections)
+    .filter(([, member]) => member.length > 0)
+    .map(([dimension, member]) => `${dimension} = ${member}`)
+    .join("; ");
+}
+
+/** Request parameters for the table series (a table with member filters). */
+export function tableSeriesParams(
+  table: string,
+  selections: Readonly<Record<string, string>>,
+  range: StcaRange,
+): Record<string, unknown> | null {
+  const normal = normaliseTable(table);
+  if (normal === null) return null;
+  const params: Record<string, unknown> = { mode: "series", table: normal, date_range: range };
+  const filters = filterText(selections);
+  if (filters) params.filters = filters;
+  return params;
+}

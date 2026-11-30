@@ -183,7 +183,134 @@ async def find_vectors(query: str, *, limit: int = 30) -> tuple[list[dict[str, A
     return rows, notes
 
 
+MAX_CUBE_MEMBERS = 300
+
+
+def cube_summary(cube: dict[str, Any], product_id: int) -> dict[str, Any]:
+    """The table's dimensions and members, for pickers. Members are capped and the cap is stated."""
+    dimensions: list[dict[str, Any]] = []
+    truncated = False
+    for dim in cube["dimensions"]:
+        members = dim["members"][:MAX_CUBE_MEMBERS]
+        truncated = truncated or len(dim["members"]) > MAX_CUBE_MEMBERS
+        dimensions.append({
+            "position": dim["position"],
+            "name": dim["name"],
+            "members": [{"id": m["id"], "name": m["name"]} for m in members],
+            "member_count": len(dim["members"]),
+        })
+    return {
+        "title": cube["title"],
+        "table": table_number(product_id),
+        "product_id": product_id,
+        "dimensions": dimensions,
+        "truncated": truncated,
+    }
+
+
+def parse_filters(text: str) -> list[tuple[str, str]]:
+    """``"Sex = Females; Age group = 25 to 54 years"`` -> ``[(dimension, member), ...]``.
+
+    Each filter splits on its first ``=``. A filter without a dimension or a member is an input error.
+    """
+    pairs: list[tuple[str, str]] = []
+    for chunk in (text or "").split(";"):
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        key, sep, value = chunk.partition("=")
+        key, value = key.strip(), value.strip()
+        if not sep or not key or not value:
+            raise ProviderError(
+                "input_error",
+                f"filter {chunk!r} needs a dimension and a member",
+                "Write filters as 'Sex = Females; Age group = 25 to 54 years'.",
+            )
+        pairs.append((key, value))
+    return pairs
+
+
+def resolve_filters(
+    dimensions: list[dict[str, Any]], pairs: list[tuple[str, str]],
+) -> tuple[dict[int, int], list[dict[str, str]], list[dict[str, str]]]:
+    """Map filters to member ids. Returns ``(selected, chosen, defaults)``.
+
+    ``selected`` maps a dimension position to a member id. ``chosen`` names each filter as
+    resolved. ``defaults`` names every dimension no filter touched and the member it takes (the
+    table's first member), so the answer states what it assumed. A dimension or member that is
+    unknown or ambiguous is an input error that lists the valid choices; nothing is guessed.
+    """
+    selected: dict[int, int] = {}
+    chosen: list[dict[str, str]] = []
+    for dim_key, member_key in pairs:
+        dim_low, member_low = dim_key.lower(), member_key.lower()
+        dims = [d for d in dimensions if d["name"].lower() == dim_low] or [
+            d for d in dimensions if dim_low in d["name"].lower()
+        ]
+        if not dims:
+            names = ", ".join(d["name"] for d in dimensions) or "none"
+            raise ProviderError(
+                "input_error", f"this table has no dimension named {dim_key!r}",
+                f"Dimensions of this table: {names}.",
+            )
+        hit: tuple[dict[str, Any], dict[str, Any]] | None = None
+        for dim in dims:
+            exact = [m for m in dim["members"] if m["name"].lower() == member_low]
+            if exact:
+                hit = (dim, exact[0])
+                break
+        if hit is None:
+            for dim in dims:
+                partial = [m for m in dim["members"] if member_low in m["name"].lower()]
+                if len(partial) > 1:
+                    names = "; ".join(m["name"] for m in partial[:8])
+                    raise ProviderError(
+                        "input_error", f"{member_key!r} matches {len(partial)} members of {dim['name']}",
+                        f"Use the full member name, for example: {names}.",
+                    )
+                if partial:
+                    hit = (dim, partial[0])
+                    break
+        if hit is None:
+            raise ProviderError(
+                "input_error", f"{member_key!r} is not a member of {dims[0]['name']}",
+                "Pick a member from the dimension list of this table.",
+            )
+        dim, member = hit
+        if selected.get(dim["position"], member["id"]) != member["id"]:
+            raise ProviderError(
+                "input_error", f"two filters choose different members of {dim['name']}",
+                "Keep one member per dimension.",
+            )
+        selected[dim["position"]] = member["id"]
+        chosen.append({"dimension": dim["name"], "member": member["name"]})
+    defaults = [
+        {"dimension": dim["name"], "member": dim["members"][0]["name"]}
+        for dim in dimensions
+        if dim["members"] and dim["position"] not in selected
+    ]
+    return selected, chosen, defaults
+
+
+async def resolve_series(product_id: int, pairs: list[tuple[str, str]]) -> dict[str, Any]:
+    """Table title, coordinate, vector (None when the WDS has none) and the filters as resolved."""
+    cube = await fetch_cube(product_id)
+    selected, chosen, defaults = resolve_filters(cube["dimensions"], pairs)
+    coordinate = coordinate_for(cube["dimensions"], selected)
+    vector = await resolve_vector(product_id, coordinate)
+    return {
+        "title": cube["title"],
+        "table": table_number(product_id),
+        "product_id": product_id,
+        "coordinate": coordinate,
+        "vector": vector,
+        "filters": chosen,
+        "defaults": defaults,
+    }
+
+
 __all__ = [
-    "SOURCE", "coordinate_for", "fetch_cube", "find_vectors", "match_members",
-    "parse_table", "resolve_vector", "table_number",
+    "SOURCE", "coordinate_for", "cube_summary", "fetch_cube", "find_vectors", "match_members",
+    "parse_filters", "parse_table", "resolve_filters", "resolve_series", "resolve_vector",
+    "table_number",
 ]

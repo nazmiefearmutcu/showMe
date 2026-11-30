@@ -10,6 +10,11 @@ Modes (``mode``):
             resolves each match to a vector. Candidates the WDS cannot resolve are
             left out and counted, never guessed.
   presets   the curated Statistics Canada starting points and their province vectors.
+  cube      a table's dimensions and members (sex, age, product, geography...) for the
+            filter pickers. No values.
+  table     series with ``table`` (for example 14-10-0287) and ``filters`` such as
+            ``Sex = Females; Age group = 25 to 54 years``. Unfiltered dimensions take the
+            table's first member, and the answer names each of them.
 
 Honesty rules this handler keeps: a provider failure is a named state with a
 next action; a missing observation is ``None`` (a gap), never zero; every result
@@ -29,7 +34,7 @@ from showme.engine.data_sources.macro.explorer import statcan_finder, statcan_ve
 from showme.engine.data_sources.macro.explorer.common import FetchResult, ProviderError
 from showme.engine.functions.macro.dexp import _cards, window_start
 
-MODES = ("series", "find", "presets")
+MODES = ("series", "find", "presets", "cube")
 DEFAULT_PRESET = "statcan-gdp"
 NATIONAL = "Canada"
 # Monthly vectors: 600 periods is 50 years, the longest window the explorer offers.
@@ -77,6 +82,8 @@ class STCAFunction(BaseFunction):
             return self._presets(instrument)
         if mode == "find":
             return await self._find(instrument, params)
+        if mode == "cube":
+            return await self._cube(instrument, params)
         return await self._series(instrument, params)
 
     # ------------------------------------------------------------ modes
@@ -119,9 +126,11 @@ class STCAFunction(BaseFunction):
         return self._result("find", instrument, data, sources=[statcan_finder.SOURCE], warnings=notes)
 
     async def _series(self, instrument: Instrument | None, params: dict[str, Any]) -> FunctionResult:
-        today = _dt.date.today()
         preset_key = str(params.get("preset") or "").strip() or DEFAULT_PRESET
         vector_text = str(params.get("vector") or "").strip()
+        table_text = str(params.get("table") or "").strip()
+        if table_text and not vector_text:
+            return await self._table_series(instrument, params, table_text, str(params.get("filters") or ""))
         province = str(params.get("province") or "").strip() or NATIONAL
         label: str | None = None
         unit_hint: str | None = None
@@ -162,8 +171,63 @@ class STCAFunction(BaseFunction):
                     )
                 vector = preset["series_id"]
             vector_id = _parse_vector(vector) or 0
+        return await self._finish_series(
+            instrument, params, vector=vector, vector_id=vector_id, label=label, unit_hint=unit_hint,
+            preset_key=preset_key if not vector_text else None,
+            province=province if province_names else None, province_names=province_names, extra=None,
+        )
+
+    async def _table_series(
+        self, instrument: Instrument | None, params: dict[str, Any], table_text: str, filters_text: str,
+    ) -> FunctionResult:
+        """A table number plus member filters (sex, age, product, geography) resolved to one vector."""
+        parsed = statcan_finder.parse_table(table_text)
+        if parsed is None or parsed[1]:
+            return self._state(
+                "series", instrument, "input_error", f"{table_text!r} is not a table number",
+                provider="statcan",
+                next_action="Enter the table number only, for example 14-10-0287, then pick members in the filters.",
+            )
+        product_id, _ = parsed
         try:
-            start = window_start(params.get("date_range"), today)
+            pairs = statcan_finder.parse_filters(filters_text)
+            resolved = await statcan_finder.resolve_series(product_id, pairs)
+        except ProviderError as exc:
+            return self._error("series", instrument, exc)
+        if resolved["vector"] is None:
+            return self._state(
+                "series", instrument, "empty", "Statistics Canada has no vector for this combination of members",
+                provider="statcan",
+                next_action="Choose another member in one of the dimensions.",
+            )
+        extra = {
+            "table_mode": True,
+            "filters": resolved["filters"],
+            "defaults": resolved["defaults"],
+            "filter_text": filters_text.strip() or None,
+        }
+        return await self._finish_series(
+            instrument, params, vector=f"v{resolved['vector']}", vector_id=int(resolved["vector"]),
+            label=resolved["title"], unit_hint=None, preset_key=None, province=None, province_names=[],
+            extra=extra,
+        )
+
+    async def _finish_series(
+        self,
+        instrument: Instrument | None,
+        params: dict[str, Any],
+        *,
+        vector: str,
+        vector_id: int,
+        label: str | None,
+        unit_hint: str | None,
+        preset_key: str | None,
+        province: str | None,
+        province_names: list[str],
+        extra: dict[str, Any] | None,
+    ) -> FunctionResult:
+        try:
+            start = window_start(params.get("date_range"), _dt.date.today())
         except ValueError as exc:
             return self._state(
                 "series", instrument, "input_error", str(exc), provider="statcan", series_id=vector,
@@ -181,9 +245,44 @@ class STCAFunction(BaseFunction):
                     "from_cache": False}
         return self._series_result(
             instrument, result, vector=vector, label=label, unit_hint=unit_hint, start=start,
-            preset_key=preset_key if not vector_text else None, province=province if province_names else None,
-            province_names=province_names, info=info,
+            preset_key=preset_key, province=province,
+            province_names=province_names, info=info, extra=extra,
         )
+
+    async def _cube(self, instrument: Instrument | None, params: dict[str, Any]) -> FunctionResult:
+        """A table's dimensions and members, so the pane can offer filters. No values."""
+        parsed = statcan_finder.parse_table(str(params.get("table") or ""))
+        if parsed is None or parsed[1]:
+            return self._state(
+                "cube", instrument, "input_error", "enter a Statistics Canada table number",
+                provider="statcan", next_action="For example 14-10-0287 (labour force) or 36-10-0104 (GDP).",
+            )
+        product_id, _ = parsed
+        try:
+            cube = await statcan_finder.fetch_cube(product_id)
+        except ProviderError as exc:
+            return self._error("cube", instrument, exc)
+        summary = statcan_finder.cube_summary(cube, product_id)
+        warnings = ["Members are capped per dimension."] if summary["truncated"] else []
+        data = {
+            "mode": "cube",
+            "status": "ok",
+            "data_state": "ok",
+            "reason": None,
+            "provider": "statcan",
+            "table": summary["table"],
+            "product_id": product_id,
+            "cube_title": summary["title"],
+            "dimensions": summary["dimensions"],
+            "truncated": summary["truncated"],
+            "series": None,
+            "rows": [],
+            "cards": [],
+            "as_of": None,
+            "source": statcan_finder.SOURCE,
+            "next_actions": [],
+        }
+        return self._result("cube", instrument, data, sources=[statcan_finder.SOURCE], warnings=warnings)
 
     def _series_result(
         self,
@@ -198,6 +297,7 @@ class STCAFunction(BaseFunction):
         province: str | None,
         province_names: list[str],
         info: dict[str, Any],
+        extra: dict[str, Any] | None = None,
     ) -> FunctionResult:
         series = dict(result.series)
         series["title"] = label or series.get("title") or vector
@@ -243,6 +343,8 @@ class STCAFunction(BaseFunction):
             "next_actions": [],
             "reason": None,
         }
+        if extra:
+            data.update(extra)
         return self._result("series", instrument, data, sources=[result.source], warnings=warnings)
 
     # ------------------------------------------------------------ envelopes

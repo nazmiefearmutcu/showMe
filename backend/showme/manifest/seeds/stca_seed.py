@@ -1,7 +1,8 @@
 """STCA - Statistics Canada: GDP, CPI, labour force and housing starts from the keyless WDS.
 
-Modes: series (a preset with a province, or a vector id), find (vector finder over
-table dimension members, for example "36-10-0104 Ontario") and presets. Every
+Modes: series (a preset with a province, a vector id, or a table with member filters),
+find (vector finder over table dimension members, for example "36-10-0104 Ontario"),
+cube (a table's dimensions and members for the filter pickers) and presets. Every
 result names its table, vector and source, and the date of its last observation;
 a missing value is a gap, never zero.
 """
@@ -55,8 +56,8 @@ def stca() -> FunctionManifest:
                 label="View",
                 control=ControlKind.SELECT,
                 required=False,
-                description="series for one vector, find to search a table's members for vectors, presets to list the starting points.",
-                options=["series", "find", "presets"],
+                description="series for one vector or a table with filters, find to search a table's members for vectors, cube to list a table's dimensions and members, presets to list the starting points.",
+                options=["series", "find", "cube", "presets"],
             ),
             InputSpec(
                 name="preset",
@@ -80,6 +81,20 @@ def stca() -> FunctionManifest:
                 control=ControlKind.TEXT,
                 required=False,
                 description="A Statistics Canada vector number such as v41690973. Overrides the preset.",
+            ),
+            InputSpec(
+                name="table",
+                label="Table number",
+                control=ControlKind.TEXT,
+                required=False,
+                description="A Statistics Canada table number such as 14-10-0287 (labour force by sex and age). With filters it builds the series from table members; for mode cube it lists the dimensions.",
+            ),
+            InputSpec(
+                name="filters",
+                label="Member filters",
+                control=ControlKind.TEXT,
+                required=False,
+                description="Member choices for the table, as 'Dimension = Member; Dimension = Member', for example 'Sex = Females; Age group = 25 to 54 years'. Dimensions not named take the table's first member, and the answer says which.",
             ),
             InputSpec(
                 name="date_range",

@@ -43,13 +43,16 @@ import {
   DEFAULT_STCA_RANGE,
   STCA_RANGES,
   STCA_TOPICS,
+  cubeParams,
   findParams,
   formatStcaChange,
   formatStcaValue,
+  normaliseTable,
   provincesFor,
   resolveProvince,
   seriesParams,
   tableLabel,
+  tableSeriesParams,
   toPoints,
   topicOf,
   type StcaRange,
@@ -105,6 +108,9 @@ interface StcaData {
   province?: string | null;
   province_options?: string[];
   source_mode?: string;
+  table_mode?: boolean;
+  filters?: StcaMember[];
+  defaults?: StcaMember[];
   next_actions?: string[];
 }
 
@@ -126,10 +132,33 @@ interface FindData {
   next_actions?: string[];
 }
 
-type Tab = "series" | "finder";
+interface StcaCubeMember {
+  id: number;
+  name: string;
+}
+
+interface StcaCubeDim {
+  position: number;
+  name: string;
+  members: StcaCubeMember[];
+}
+
+interface StcaCubeData {
+  status?: string;
+  data_state?: string;
+  reason?: string | null;
+  table?: string | null;
+  cube_title?: string | null;
+  dimensions?: StcaCubeDim[];
+  truncated?: boolean;
+  next_actions?: string[];
+}
+
+type Tab = "series" | "finder" | "table";
 
 const TAB_ITEMS = [
   { id: "series" as Tab, label: "Series" },
+  { id: "table" as Tab, label: "Table filters" },
   { id: "finder" as Tab, label: "Vector finder" },
 ];
 
@@ -155,6 +184,10 @@ export function STCAPane({ code }: FunctionPaneProps) {
   const [customVector, setCustomVector] = useState<string | null>(null);
   const [finderInput, setFinderInput] = useState("");
   const [finderQuery, setFinderQuery] = useState("");
+  const [savedTable, setSavedTable] = usePersistentString("showme.stca.table", "");
+  const [tableInput, setTableInput] = useState(savedTable);
+  const [selections, setSelections] = useState<Record<string, string>>({});
+  const tableQuery = normaliseTable(savedTable) ?? "";
 
   const topic = topicOf(preset);
   const provinceChoices = provincesFor(preset);
@@ -178,7 +211,29 @@ export function STCAPane({ code }: FunctionPaneProps) {
     enabled: tab === "finder" && finderRequest !== null,
   });
 
-  const payload = series.data?.data;
+  const cubeRequest = useMemo(() => cubeParams(tableQuery), [tableQuery]);
+  const cube = useFunction<StcaCubeData>({
+    code,
+    params: cubeRequest ?? {},
+    enabled: tab === "table" && cubeRequest !== null,
+  });
+  const cubeDimensions = cube.data?.data?.dimensions ?? [];
+  const cubeReady =
+    cube.data?.data?.status === "ok" &&
+    cube.data?.data?.table === tableQuery &&
+    cubeDimensions.length > 0;
+  const tableSeriesRequest = useMemo(
+    () => (cubeReady ? tableSeriesParams(tableQuery, selections, range) : null),
+    [cubeReady, tableQuery, selections, range],
+  );
+  const tableSeries = useFunction<StcaData>({
+    code,
+    params: tableSeriesRequest ?? {},
+    enabled: tab === "table" && tableSeriesRequest !== null,
+  });
+  const active = tab === "table" ? tableSeries : series;
+
+  const payload = active.data?.data;
   const cards = payload?.cards ?? [];
   const dataState = payload?.data_state ?? payload?.status ?? "—";
   const points: TsSeries[] = useMemo(() => {
@@ -201,6 +256,23 @@ export function STCAPane({ code }: FunctionPaneProps) {
       setPreset(first.key);
       setCustomVector(null);
     }
+  };
+
+  const onTable = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const normal = normaliseTable(tableInput);
+    if (normal === null) return;
+    setSavedTable(normal);
+    setSelections({});
+  };
+
+  const onSelect = (dimension: string, member: string) => {
+    setSelections((prev) => {
+      const next = { ...prev };
+      if (member) next[dimension] = member;
+      else delete next[dimension];
+      return next;
+    });
   };
 
   const onFinder = (event: FormEvent<HTMLFormElement>) => {
@@ -240,15 +312,38 @@ export function STCAPane({ code }: FunctionPaneProps) {
         }}
       />
     );
-  } else if (series.state === "loading" || series.state === "idle") {
+  } else if (tab === "table" && !cubeReady) {
+    body =
+      tableQuery === "" ? (
+        <Empty
+          title="Choose a table"
+          body="Enter a Statistics Canada table number, for example 14-10-0287 (labour force by sex and age) or 36-10-0104 (GDP by industry)."
+          icon="⌕"
+        />
+      ) : cube.state === "error" ? (
+        <Empty title="Function error" body={cube.error?.message ?? "—"} icon="!" />
+      ) : cube.data?.data && cube.data.data.status !== "ok" ? (
+        <Empty
+          title={stateTitle(cube.data.data.data_state ?? "")}
+          body={
+            cube.data.data.reason ??
+            cube.data.data.next_actions?.[0] ??
+            "Statistics Canada did not answer."
+          }
+          icon="!"
+        />
+      ) : (
+        <Skeleton height={48} />
+      );
+  } else if (active.state === "loading" || active.state === "idle") {
     body = (
       <div className="u-grid-gap-8">
         <Skeleton height={48} />
         <Skeleton height={300} />
       </div>
     );
-  } else if (series.state === "error") {
-    body = <Empty title="Function error" body={series.error?.message ?? "—"} icon="!" />;
+  } else if (active.state === "error") {
+    body = <Empty title="Function error" body={active.error?.message ?? "—"} icon="!" />;
   } else if (
     !payload ||
     payload.status === "provider_unavailable" ||
@@ -405,6 +500,17 @@ export function STCAPane({ code }: FunctionPaneProps) {
               ) : null}
             </div>
           ) : null}
+          {tab === "table" ? (
+            <TableControls
+              input={tableInput}
+              invalid={tableInput.trim() !== "" && normaliseTable(tableInput) === null}
+              onInput={setTableInput}
+              onSubmit={onTable}
+              dimensions={cubeDimensions}
+              selections={selections}
+              onSelect={onSelect}
+            />
+          ) : null}
           {body}
         </div>
       </PaneBody>
@@ -457,6 +563,7 @@ function toneOf(value: number | null | undefined): "positive" | "negative" | "ne
 
 function Identifiers({ payload }: { payload: StcaData }) {
   const members = payload.members ?? [];
+  const defaults = payload.defaults ?? [];
   return (
     <section aria-label="Table and vector identifiers" style={identifierStyle}>
       <span>
@@ -474,7 +581,78 @@ function Identifiers({ payload }: { payload: StcaData }) {
           {members.map((m) => `${m.dimension}: ${m.member}`).join(" · ")}
         </span>
       ) : null}
+      {defaults.length > 0 ? (
+        <span style={muteStyle}>
+          Not filtered, first member used: {defaults.map((d) => `${d.dimension} = ${d.member}`).join(" · ")}
+        </span>
+      ) : null}
     </section>
+  );
+}
+
+interface TableControlsProps {
+  input: string;
+  invalid: boolean;
+  onInput: (value: string) => void;
+  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+  dimensions: StcaCubeDim[];
+  selections: Readonly<Record<string, string>>;
+  onSelect: (dimension: string, member: string) => void;
+}
+
+/** Table number box and one member picker per table dimension (sex, age, product, geography...). */
+function TableControls({
+  input,
+  invalid,
+  onInput,
+  onSubmit,
+  dimensions,
+  selections,
+  onSelect,
+}: TableControlsProps) {
+  return (
+    <div className="u-grid-gap-8" role="group" aria-label="Table filters" style={controlRowStyle}>
+      <form onSubmit={onSubmit} aria-label="Open a table" style={controlRowStyle}>
+        <span style={inlineLabelStyle}>
+          <span style={muteStyle}>Table&nbsp;</span>
+          <input
+            type="text"
+            aria-label="Statistics Canada table number"
+            placeholder="14-10-0287"
+            value={input}
+            aria-invalid={invalid}
+            onChange={(event) => onInput(event.target.value)}
+            style={{ ...inputStyle, width: 130 }}
+          />
+        </span>
+        <button type="submit" className="btn">
+          Open table
+        </button>
+      </form>
+      {invalid ? (
+        <span role="alert" style={muteStyle}>
+          Enter an 8-digit table number, for example 14-10-0287.
+        </span>
+      ) : null}
+      {dimensions.map((dim) => (
+        <span key={dim.position} style={inlineLabelStyle}>
+          <span style={muteStyle}>{dim.name}&nbsp;</span>
+          <select
+            aria-label={`${dim.name} member`}
+            value={selections[dim.name] ?? ""}
+            onChange={(event) => onSelect(dim.name, event.target.value)}
+            style={selectStyle}
+          >
+            <option value="">{`First: ${dim.members[0]?.name ?? "—"}`}</option>
+            {dim.members.map((member) => (
+              <option key={member.id} value={member.name}>
+                {member.name}
+              </option>
+            ))}
+          </select>
+        </span>
+      ))}
+    </div>
   );
 }
 

@@ -279,3 +279,169 @@ def test_describe_coordinate_skips_positions_the_table_does_not_have():
     assert statcan_vector_info.describe_coordinate(dims, "9.0.0.0") == []
     assert statcan_vector_info.describe_coordinate(dims, None) == []
     assert statcan_finder.table_number(36100487) == "36-10-0487"
+
+
+# ---------------------------------------------------------------- table filters (sex, age, product, geography)
+
+_LFS_TABLE = "14-10-0287"
+_LFS_PRODUCT = 14100287
+_LFS_CUBE = [{"status": "SUCCESS", "object": {
+    "productId": _LFS_PRODUCT,
+    "cubeTitleEn": "Labour force characteristics by sex and age group, monthly",
+    "dimension": [
+        {"dimensionPositionId": 1, "dimensionNameEn": "Geography", "member": [
+            {"memberId": 1, "memberNameEn": "Canada"}, {"memberId": 2, "memberNameEn": "Ontario"}]},
+        {"dimensionPositionId": 2, "dimensionNameEn": "Sex", "member": [
+            {"memberId": 1, "memberNameEn": "Both sexes"}, {"memberId": 2, "memberNameEn": "Males"},
+            {"memberId": 3, "memberNameEn": "Females"}]},
+        {"dimensionPositionId": 3, "dimensionNameEn": "Age group", "member": [
+            {"memberId": 1, "memberNameEn": "15 years and over"}, {"memberId": 2, "memberNameEn": "25 to 54 years"},
+            {"memberId": 3, "memberNameEn": "15 to 24 years"}, {"memberId": 4, "memberNameEn": "55 years and over"}]},
+        {"dimensionPositionId": 4, "dimensionNameEn": "Labour force characteristics", "member": [
+            {"memberId": 1, "memberNameEn": "Employment"}, {"memberId": 2, "memberNameEn": "Unemployment rate"}]},
+    ],
+}}]
+
+# Ontario (geography 2), Females (sex 3), 25 to 54 years (age 2), Employment (1); other positions are 0.
+_FEMALE_25_54_ONTARIO_EMPLOYMENT = "2.3.2.1.0.0.0.0.0.0"
+
+
+def _table_responder(coord_to_vector: dict[str, int], seen_coords: list[str] | None = None):
+    vector_to_coord = {vector: coord for coord, vector in coord_to_vector.items()}
+
+    def responder(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)[0]
+        path = request.url.path
+        if path.endswith("/getCubeMetadata"):
+            return _json_response(_LFS_CUBE)
+        if path.endswith("/getSeriesInfoFromCubePidCoord"):
+            if seen_coords is not None:
+                seen_coords.append(body["coordinate"])
+            vector = coord_to_vector.get(body["coordinate"])
+            if vector is None:
+                return _json_response([{"status": "FAILURE", "object": None}])
+            return _json_response([{"status": "SUCCESS", "object": {"vectorId": vector, "coordinate": body["coordinate"]}}])
+        if path.endswith("/getSeriesInfoFromVector"):
+            vector = int(body["vectorId"])
+            return _json_response(_info_payload(_LFS_PRODUCT, vector_to_coord[vector]))
+        if path.endswith("/getDataFromVectorsAndLatestNPeriods"):
+            return _json_response(_vector_payload(int(body["vectorId"])))
+        raise AssertionError(f"unexpected URL {request.url}")
+
+    return responder
+
+
+def test_parse_filters_splits_on_semicolon_and_first_equals():
+    pairs = statcan_finder.parse_filters("Sex = Females; Age group = 25 to 54 years;")
+    assert pairs == [("Sex", "Females"), ("Age group", "25 to 54 years")]
+    assert statcan_finder.parse_filters("   ") == []
+
+
+def test_parse_filters_without_member_is_input_error():
+    with pytest.raises(common.ProviderError) as info:
+        statcan_finder.parse_filters("Sex; Age group = 25 to 54 years")
+    assert info.value.state == "input_error"
+
+
+def test_cube_mode_lists_dimensions_and_members_without_values(monkeypatch):
+    _route(monkeypatch, _table_responder({}))
+    result = _execute(mode="cube", table=_LFS_TABLE)
+    data = result.data
+    assert data["data_state"] == "ok"
+    assert data["table"] == _LFS_TABLE
+    assert data["series"] is None and data["rows"] == []
+    sex = next(dim for dim in data["dimensions"] if dim["name"] == "Sex")
+    assert [m["name"] for m in sex["members"]] == ["Both sexes", "Males", "Females"]
+    assert data["truncated"] is False
+
+
+def test_cube_mode_rejects_a_table_with_words_or_no_table_without_network(monkeypatch):
+    _route(monkeypatch, lambda request: pytest.fail("a bad table must not reach the network"))
+    assert _execute(mode="cube", table="").data["data_state"] == "input_error"
+    assert _execute(mode="cube", table="14-10-0287 Ontario").data["data_state"] == "input_error"
+
+
+def test_table_filters_resolve_one_vector_and_name_the_chosen_members(monkeypatch):
+    coords: list[str] = []
+    seen = _route(monkeypatch, _table_responder({_FEMALE_25_54_ONTARIO_EMPLOYMENT: 2025}, coords))
+    result = _execute(
+        mode="series", table=_LFS_TABLE, date_range="MAX",
+        filters="Geography = Ontario; Sex = Females; Age group = 25 to 54 years; Labour force characteristics = Employment",
+    )
+    data = result.data
+    assert data["data_state"] == "ok"
+    assert data["vector"] == "v2025"
+    assert data["table"] == _LFS_TABLE
+    assert data["coordinate"] == _FEMALE_25_54_ONTARIO_EMPLOYMENT
+    assert data["table_mode"] is True
+    assert {"dimension": "Sex", "member": "Females"} in data["filters"]
+    assert data["defaults"] == []
+    assert coords == [_FEMALE_25_54_ONTARIO_EMPLOYMENT]
+    body = json.loads(next(r for r in seen if r.url.path.endswith("DataFromVectorsAndLatestNPeriods")).content)
+    assert body[0]["vectorId"] == 2025
+    assert result.sources == ["Statistics Canada (WDS)"]
+
+
+def test_unfiltered_dimensions_take_the_first_member_and_say_so(monkeypatch):
+    coords: list[str] = []
+    _route(monkeypatch, _table_responder({"1.3.1.1.0.0.0.0.0.0": 777}, coords))
+    result = _execute(mode="series", table=_LFS_TABLE, date_range="MAX", filters="Sex = Females")
+    data = result.data
+    assert data["data_state"] == "ok"
+    assert data["vector"] == "v777"
+    assert coords == ["1.3.1.1.0.0.0.0.0.0"]
+    assert {"dimension": "Geography", "member": "Canada"} in data["defaults"]
+    assert {"dimension": "Age group", "member": "15 years and over"} in data["defaults"]
+
+
+def test_table_without_filters_uses_every_first_member(monkeypatch):
+    _route(monkeypatch, _table_responder({"1.1.1.1.0.0.0.0.0.0": 1234}))
+    result = _execute(mode="series", table=_LFS_TABLE, date_range="MAX")
+    assert result.data["vector"] == "v1234"
+    assert result.data["filters"] == []
+    assert len(result.data["defaults"]) == 4
+
+
+def test_unknown_dimension_lists_the_real_dimensions_and_skips_the_coordinate_lookup(monkeypatch):
+    coords: list[str] = []
+    _route(monkeypatch, _table_responder({}, coords))
+    result = _execute(mode="series", table=_LFS_TABLE, filters="Province = Ontario")
+    assert result.data["data_state"] == "input_error"
+    assert result.data["series"] is None
+    assert "Sex" in result.data["next_actions"][0]
+    assert coords == []
+
+
+def test_ambiguous_member_is_input_error_with_the_full_names(monkeypatch):
+    _route(monkeypatch, _table_responder({}))
+    result = _execute(mode="series", table=_LFS_TABLE, filters="Age group = years")
+    assert result.data["data_state"] == "input_error"
+    assert "matches" in result.data["reason"]
+    assert "15 years and over" in result.data["next_actions"][0]
+
+
+def test_two_members_of_one_dimension_is_an_input_error(monkeypatch):
+    _route(monkeypatch, _table_responder({}))
+    result = _execute(mode="series", table=_LFS_TABLE, filters="Sex = Males; Sex = Females")
+    assert result.data["data_state"] == "input_error"
+    assert "different members" in result.data["reason"]
+
+
+def test_combination_without_a_vector_is_empty_not_zero(monkeypatch):
+    _route(monkeypatch, _table_responder({}))
+    result = _execute(mode="series", table=_LFS_TABLE, filters="Sex = Females")
+    assert result.data["data_state"] == "empty"
+    assert result.data["series"] is None
+    assert result.data["rows"] == []
+
+
+def test_table_series_with_words_in_table_field_is_input_error(monkeypatch):
+    _route(monkeypatch, lambda request: pytest.fail("must not reach the network"))
+    result = _execute(mode="series", table="14-10-0287 Ontario")
+    assert result.data["data_state"] == "input_error"
+
+
+def test_cube_mode_and_table_inputs_are_declared():
+    assert "cube" in stca_module.MODES
+    names = {spec.name for spec in stca_manifest.inputs}
+    assert {"table", "filters"} <= names
