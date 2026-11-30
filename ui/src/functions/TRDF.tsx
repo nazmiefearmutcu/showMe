@@ -17,6 +17,10 @@ import { useMemo, useState, type FormEvent, type ReactNode } from "react";
 import {
   DataGrid,
   type DataGridColumn,
+  type GridCsvColumn,
+  buildGridCsv,
+  downloadGridCsv,
+  gridCsvFilename,
   Pane,
   PaneBody,
   PaneFooter,
@@ -29,7 +33,6 @@ import {
 import {
   BarChart,
   ChordDiagram,
-  downloadCsv,
   fileSlug,
   formatCompact,
   formatPct,
@@ -205,6 +208,27 @@ export function buildChordModel(
   return { labels, codes, matrix };
 }
 
+/**
+ * Which way the reporter's trade with one partner leans, from the two reported directions:
+ * "exports" when exports are above imports, "imports" when imports are above exports, "balanced" when
+ * equal, and null when either direction is missing (a gap, never a guessed sign). The chord ribbon for
+ * the reporter-to-partner pair takes its colour from this tone (--positive / --negative).
+ */
+export type BalanceTone = "exports" | "imports" | "balanced";
+
+export function balanceTone(
+  row: Pick<TrdfPartner, "exports_usd" | "imports_usd">,
+): BalanceTone | null {
+  const exports = row.exports_usd;
+  const imports = row.imports_usd;
+  if (exports == null || imports == null || !Number.isFinite(exports) || !Number.isFinite(imports)) {
+    return null;
+  }
+  if (exports > imports) return "exports";
+  if (imports > exports) return "imports";
+  return "balanced";
+}
+
 /** The value a partner row is ordered by; null sorts last whichever way the order runs. */
 export function orderValue(
   row: TrdfPartner,
@@ -256,6 +280,42 @@ export function orderPartners(
 
 function csvNumber(value: number | null | undefined): number | string {
   return value == null || !Number.isFinite(value) ? "" : value;
+}
+
+/** Partner-table CSV columns, in the order of the export header. Raw USD values, gaps as empty cells. */
+export const TRDF_CSV_COLUMNS: GridCsvColumn<TrdfPartner>[] = [
+  { key: "partner_code", header: "partner_code" },
+  { key: "partner", header: "partner", value: (p) => p.partner ?? "" },
+  { key: "iso3", header: "iso3", value: (p) => p.iso3 ?? "" },
+  { key: "exports_usd", header: "exports_usd", value: (p) => csvNumber(p.exports_usd) },
+  { key: "imports_usd", header: "imports_usd", value: (p) => csvNumber(p.imports_usd) },
+  { key: "total_usd", header: "total_usd", value: (p) => csvNumber(p.total_usd) },
+  { key: "balance_usd", header: "balance_usd", value: (p) => csvNumber(p.balance_usd) },
+  { key: "share", header: "share", value: (p) => csvNumber(p.share) },
+  { key: "yoy", header: "yoy", value: (p) => csvNumber(p.yoy) },
+  { key: "prior_total_usd", header: "prior_total_usd", value: (p) => csvNumber(p.prior_total_usd) },
+];
+
+export interface TrdfCsvProvenance {
+  source: string;
+  asOf: string | null;
+  note: string;
+  exportedAt?: Date;
+}
+
+/**
+ * CSV of the partner rows, in the order given (the grid order). Provenance lines start with "#"
+ * and name the source, data year, units and export time; the table itself is built by buildGridCsv.
+ */
+export function buildTrdfPartnerCsv(rows: TrdfPartner[], provenance: TrdfCsvProvenance): string {
+  const exportedAt = provenance.exportedAt ?? new Date();
+  const lines = [
+    "# source: " + provenance.source,
+    provenance.asOf ? "# as_of: " + provenance.asOf : null,
+    "# note: " + provenance.note,
+    "# exported: " + exportedAt.toISOString(),
+  ].filter((line): line is string => line !== null);
+  return lines.join("\n") + "\n" + buildGridCsv(TRDF_CSV_COLUMNS, rows) + "\n";
 }
 
 /* ── local storage (best effort; a blocked store falls back to defaults) ── */
@@ -534,19 +594,6 @@ export function TRDFPane({ code }: FunctionPaneProps) {
     [payload.prior_year, year],
   );
 
-  const csvHeader = [
-    "partner_code",
-    "partner",
-    "iso3",
-    "exports_usd",
-    "imports_usd",
-    "total_usd",
-    "balance_usd",
-    "share",
-    "yoy",
-    "prior_total_usd",
-  ];
-
   function chooseOrder(next: OrderKey) {
     const option = ORDER_OPTIONS.find((o) => o.value === next);
     setOrderBy(next);
@@ -564,25 +611,13 @@ export function TRDFPane({ code }: FunctionPaneProps) {
 
   function exportCsv() {
     // The CSV follows the grid: same order, same rows.
-    const rows = orderedPartners.map((p) => [
-      p.partner_code,
-      p.partner ?? "",
-      p.iso3 ?? "",
-      csvNumber(p.exports_usd),
-      csvNumber(p.imports_usd),
-      csvNumber(p.total_usd),
-      csvNumber(p.balance_usd),
-      csvNumber(p.share),
-      csvNumber(p.yoy),
-      csvNumber(p.prior_total_usd),
-    ]);
-    downloadCsv(fileBase, csvHeader, rows, {
+    const csv = buildTrdfPartnerCsv(orderedPartners, {
       source: sourceLabel,
       asOf: payload.as_of ?? null,
-      note: `US dollars as reported; empty cells are gaps, not zeros.${
-        fetchedLabel ? ` Fetched ${fetchedLabel}.` : ""
-      }`,
+      note: "US dollars as reported; empty cells are gaps, not zeros." +
+        (fetchedLabel ? " Fetched " + fetchedLabel + "." : ""),
     });
+    downloadGridCsv(gridCsvFilename(fileBase), csv);
   }
 
   const commodityRows = useMemo(

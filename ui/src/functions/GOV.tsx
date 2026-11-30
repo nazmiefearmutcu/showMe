@@ -120,11 +120,22 @@ interface GovHdxTheme {
   gap_reason?: string | null;
 }
 
+interface GovCuratedGroup {
+  key: string;
+  label: string;
+  members: string[];
+  note?: string | null;
+  dataset_count?: number | null;
+  gap_reason?: string | null;
+}
+
 interface GovData {
   countries?: GovHdxCountry[];
   themes?: GovHdxTheme[];
+  curated_groups?: GovCuratedGroup[];
   dataset_count?: number | null;
   country?: string | null;
+  group?: string | null;
   theme?: string | null;
   section_notes?: Record<string, string>;
   status?: "ok" | "no_data" | "provider_unavailable" | "input_error" | "needs_key";
@@ -746,6 +757,8 @@ function HumanitarianView({
   trailing: ReactNode;
 }) {
   const [country, setCountry] = useState("");
+  // A curated group is an alternative to a location: choosing one clears the location and the reverse.
+  const [group, setGroup] = useState("");
   const [theme, setTheme] = useState("");
   // Offset into the location's newest-first dataset list. Any change of location or topic starts again at 0.
   const [start, setStart] = useState(0);
@@ -753,16 +766,19 @@ function HumanitarianView({
 
   const main = useFunction<GovData>({
     code,
-    params: { source: "ckan", view: "humanitarian", country, theme, rows: HDX_PAGE_SIZE, start },
+    params: { source: "ckan", view: "humanitarian", country, group, theme, rows: HDX_PAGE_SIZE, start },
   });
   const payload = main.data?.data;
   const countries = useMemo(() => payload?.countries ?? [], [payload]);
   const themes = useMemo(() => payload?.themes ?? [], [payload]);
+  const curatedGroups = useMemo(() => payload?.curated_groups ?? [], [payload]);
   const publishers = useMemo(() => payload?.organizations ?? [], [payload]);
   const datasets = useMemo(() => payload?.datasets ?? [], [payload]);
   const notes = payload?.section_notes ?? {};
   const countryName =
     countries.find((c) => c.code === country)?.name ?? country.toUpperCase();
+  const groupName = curatedGroups.find((g) => g.key === group)?.label ?? group;
+  const scopeName = country ? countryName : groupName;
 
   const preview = useFunction<GovData>({
     code,
@@ -795,6 +811,7 @@ function HumanitarianView({
             aria-pressed={country === c.code}
             onClick={() => {
               setCountry(country === c.code ? "" : (c.code ?? ""));
+              setGroup("");
               setStart(0);
             }}
           >
@@ -944,7 +961,31 @@ function HumanitarianView({
         </div>
         <p role="note" className="u-text-mute" style={noteStyle}>
           Topic counts are HDX text matches for each word at fetch time. A chosen topic filters the
-          datasets of the selected location.
+          datasets of the selected location or group.
+        </p>
+        <div role="group" aria-label="Curated location groups" style={hdxChipRowStyle}>
+          {curatedGroups.map((g) => (
+            <button
+              key={g.key}
+              type="button"
+              className="btn"
+              aria-pressed={group === g.key}
+              title={[g.note, g.gap_reason ? `Count unavailable: ${g.gap_reason}` : null]
+                .filter(Boolean)
+                .join(" ")}
+              onClick={() => {
+                setGroup(group === g.key ? "" : g.key);
+                setCountry("");
+                setStart(0);
+              }}
+            >
+              {g.label} <span className="u-text-mute">{countText(g.dataset_count)}</span>
+            </button>
+          ))}
+        </div>
+        <p role="note" className="u-text-mute" style={noteStyle}>
+          Curated groups are location selections made by showMe. Each count is the HDX dataset count
+          for those locations.
         </p>
       </div>
       <DataGrid<GovHdxCountry>
@@ -957,10 +998,10 @@ function HumanitarianView({
         defaultSortDir="descending"
         empty={<span className="u-text-mute">HDX returned no locations.</span>}
       />
-      {country ? (
+      {country || group ? (
         <div className="u-grid-gap-8">
           <p role="note" className="u-text-mute" style={noteStyle}>
-            {countryName}: {countText(totalDatasets)} datasets in HDX
+            {scopeName}: {countText(totalDatasets)} datasets in HDX
             {theme ? `, filtered by "${theme}"` : ""}. {rangeText}
           </p>
           <DataGrid<GovDataset>
@@ -1007,7 +1048,7 @@ function HumanitarianView({
         </div>
       ) : (
         <p role="note" className="u-text-mute" style={noteStyle}>
-          Choose a location to list its datasets and preview a CSV or JSON resource.
+          Choose a location or a curated group to list its datasets and preview a CSV or JSON resource.
         </p>
       )}
       {publishers.length > 0 ? (

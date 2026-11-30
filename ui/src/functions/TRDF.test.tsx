@@ -12,7 +12,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import {
   TRDFPane,
+  balanceTone,
   buildChordModel,
+  buildTrdfPartnerCsv,
   fetchedAtLabel,
   ratioPct,
   usdMillions,
@@ -20,6 +22,7 @@ import {
   type TrdfPayload,
 } from "./TRDF";
 import * as exportModule from "@/viz/export";
+import * as gridCsv from "@/design-system/grid-csv";
 
 interface MockState {
   state: "idle" | "loading" | "ok" | "error" | "refreshing";
@@ -46,6 +49,18 @@ vi.mock("@/viz/export", async (importOriginal) => {
     downloadCanvasPng: vi.fn(() => true),
   };
 });
+
+vi.mock("@/design-system/grid-csv", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/design-system/grid-csv")>();
+  return { ...actual, downloadGridCsv: vi.fn(() => true) };
+});
+
+/** Data lines of a partner CSV (provenance comments and the header removed). */
+function csvDataLines(csv: string): string[] {
+  const lines = csv.trimEnd().split("\n");
+  const headerAt = lines.findIndex((line) => !line.startsWith("#"));
+  return lines.slice(headerAt + 1);
+}
 
 const PARTNERS: TrdfPartner[] = [
   {
@@ -145,6 +160,7 @@ beforeEach(() => {
   localStorage.clear();
   refetchSpy.mockClear();
   vi.mocked(exportModule.downloadCsv).mockClear();
+  vi.mocked(gridCsv.downloadGridCsv).mockClear();
   mock.params = undefined;
 });
 
@@ -181,6 +197,15 @@ describe("TRDF helpers", () => {
   it("caps the chord at the requested partner count", () => {
     const model = buildChordModel("USA", PARTNERS, "both", 2);
     expect(model.labels).toHaveLength(3);
+  });
+
+  it("reads the balance tone from the two reported directions and leaves a missing side as a gap", () => {
+    expect(balanceTone({ exports_usd: 30, imports_usd: 10 })).toBe("exports");
+    expect(balanceTone({ exports_usd: 10, imports_usd: 30 })).toBe("imports");
+    expect(balanceTone({ exports_usd: 20, imports_usd: 20 })).toBe("balanced");
+    expect(balanceTone({ exports_usd: null, imports_usd: 20 })).toBeNull();
+    expect(balanceTone({ exports_usd: 20, imports_usd: undefined })).toBeNull();
+    expect(balanceTone({ exports_usd: Number.NaN, imports_usd: 1 })).toBeNull();
   });
 });
 
@@ -283,17 +308,19 @@ describe("TRDF partner table", () => {
     setPayload(okPayload());
     render(<TRDFPane code="TRDF" />);
     fireEvent.click(screen.getByRole("button", { name: /Download 3 partners as CSV/ }));
-    const call = vi.mocked(exportModule.downloadCsv).mock.calls[0];
+    const call = vi.mocked(gridCsv.downloadGridCsv).mock.calls[0];
     expect(call).toBeTruthy();
-    const [filename, header, rows, provenance] = call;
-    expect(filename).toMatch(/^trdf-usa-2023-both-total/);
+    const [filename, csv] = call;
+    expect(filename).toMatch(/^trdf-usa-2023-both-total.*.csv$/);
+    const lines = csv.split("\n");
+    expect(lines[0]).toBe("# source: UN Comtrade public preview (keyless)");
+    expect(lines[1]).toBe("# as_of: 2023");
+    expect(lines.some((line) => line.startsWith("# note: US dollars as reported"))).toBe(true);
+    const header = lines.find((line) => line.startsWith("partner_code,"));
     expect(header).toContain("exports_usd");
-    expect(rows[0][3]).toBe(30_000_000);
+    const rows = csvDataLines(csv).map((line) => line.split(","));
+    expect(rows[0][3]).toBe("30000000");
     expect(rows[2][4]).toBe("");
-    expect(provenance).toMatchObject({
-      source: "UN Comtrade public preview (keyless)",
-      asOf: "2023",
-    });
   });
 
   it("disables the CSV button when there are no rows to export", () => {
@@ -414,8 +441,8 @@ describe("TRDF partner ordering and show-all", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Partners" }));
     fireEvent.change(screen.getByLabelText("Order partners by"), { target: { value: "exports" } });
     fireEvent.click(screen.getByRole("button", { name: /Download 3 partners as CSV/ }));
-    const rows = vi.mocked(exportModule.downloadCsv).mock.calls[0][2];
-    expect(rows.map((r) => r[0])).toEqual([156, 276, 4]);
+    const csv = vi.mocked(gridCsv.downloadGridCsv).mock.calls[0][1];
+    expect(csvDataLines(csv).map((line) => line.split(",")[0])).toEqual(["156", "276", "4"]);
   });
 
   it("offers All for TOP, sends the all-partners ceiling and says so", () => {
@@ -506,5 +533,33 @@ describe("TRDF WITS tariffs", () => {
     setPayload(okPayload({ wits: null }));
     render(<TRDFPane code="TRDF" />);
     expect(screen.getByText(/Tariff rates were not requested/)).toBeTruthy();
+  });
+});
+
+describe("buildTrdfPartnerCsv", () => {
+  it("writes provenance comments, then the header and rows in the order given", () => {
+    const csv = buildTrdfPartnerCsv(PARTNERS, {
+      source: "UN Comtrade public preview (keyless)",
+      asOf: "2023",
+      note: "US dollars as reported",
+      exportedAt: new Date("2024-01-02T03:04:05.000Z"),
+    });
+    const lines = csv.split("\n");
+    expect(lines[0]).toBe("# source: UN Comtrade public preview (keyless)");
+    expect(lines[1]).toBe("# as_of: 2023");
+    expect(lines[2]).toBe("# note: US dollars as reported");
+    expect(lines[3]).toBe("# exported: 2024-01-02T03:04:05.000Z");
+    expect(lines[4].startsWith("partner_code,partner,iso3,exports_usd")).toBe(true);
+    expect(lines[5].split(",")[0]).toBe(String(PARTNERS[0].partner_code));
+  });
+
+  it("leaves gaps as empty cells and quotes names that contain commas", () => {
+    const csv = buildTrdfPartnerCsv(
+      [{ partner_code: 9, partner: "Korea, Rep.", iso3: null, exports_usd: null, imports_usd: 5, total_usd: null, balance_usd: null, share: null, yoy: null, prior_total_usd: null }],
+      { source: "s", asOf: null, note: "n" },
+    );
+    const lines = csv.split("\n");
+    expect(lines.some((line) => line.startsWith("# as_of"))).toBe(false);
+    expect(lines[4]).toBe("9,\"Korea, Rep.\",,,5,,,,,");
   });
 });

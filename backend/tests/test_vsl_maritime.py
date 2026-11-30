@@ -358,6 +358,22 @@ def test_lookup_by_imo_and_mmsi_reports_not_found_and_rejected(_isolate):
     assert d["rejected"] == ["bad"]
 
 
+def test_lookup_names_imos_beyond_the_batch_limit_instead_of_dropping_them(_isolate):
+    _seed_store(_isolate)
+    over = [str(9000000 + i) for i in range(mm.MAX_IMO_LOOKUP + 2)]
+    d = _run(vsl.VSLFunction().execute(view="lookup", imo=", ".join(over))).data
+    assert len(d["not_found"]) == mm.MAX_IMO_LOOKUP
+    assert d["not_looked_up"] == over[mm.MAX_IMO_LOOKUP:]
+    assert any("not looked up" in note for note in d["notes"])
+
+
+def test_lookup_within_the_batch_limit_reports_no_overflow(_isolate):
+    _seed_store(_isolate)
+    d = _run(vsl.VSLFunction().execute(view="lookup", imo="9321483")).data
+    assert d["not_looked_up"] == []
+    assert not any("not looked up" in note for note in d["notes"])
+
+
 def test_lookup_needs_input_without_identifiers(_isolate):
     res = _run(vsl.VSLFunction().execute(view="lookup"))
     assert res.data["status"] == "needs_input"

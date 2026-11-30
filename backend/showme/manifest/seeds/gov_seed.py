@@ -73,6 +73,14 @@ def gov() -> FunctionManifest:
                 description="HDX location code (ISO3, lower case, for example syr) for the humanitarian view's dataset list.",
             ),
             InputSpec(
+                name="group",
+                label="HDX curated group",
+                control=ControlKind.SELECT,
+                required=False,
+                description="showMe's curated location set for the humanitarian view's dataset list (an alternative to a location). The counts are HDX's.",
+                options=["crisis_watchlist", "sahel", "horn_of_africa", "middle_east", "latin_america"],
+            ),
+            InputSpec(
                 name="theme",
                 label="HDX topic",
                 control=ControlKind.TEXT,

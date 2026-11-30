@@ -298,3 +298,52 @@ describe("GOV pane — Humanitarian pager and resource count", () => {
     expect((screen.getByRole("button", { name: "Next" }) as HTMLButtonElement).disabled).toBe(true);
   }, 60_000);
 });
+
+describe("GOV pane — Humanitarian curated groups", () => {
+  const WITH_GROUPS = {
+    ...HDX,
+    curated_groups: [
+      {
+        key: "sahel",
+        label: "Sahel",
+        members: ["bfa", "mli", "ner", "tcd"],
+        note: "Sahel countries, selected by showMe.",
+        dataset_count: 1300,
+        gap_reason: null,
+      },
+      {
+        key: "horn_of_africa",
+        label: "Horn of Africa",
+        members: ["dji", "eth", "ken", "som", "ssd"],
+        note: "Horn of Africa, selected by showMe.",
+        dataset_count: null,
+        gap_reason: "HTTP 500",
+      },
+    ],
+  };
+
+  it("lists curated groups with HDX counts, and a missing count is a dash", () => {
+    setMain("ok", WITH_GROUPS);
+    render(<GOVPane code="GOV" />);
+    openHumanitarian();
+    const sahel = screen.getByRole("button", { name: /Sahel/ });
+    expect(sahel.getAttribute("aria-pressed")).toBe("false");
+    expect(sahel.textContent).toContain("1,300");
+    const horn = screen.getByRole("button", { name: /Horn of Africa/ });
+    expect(horn.textContent).toContain("—");
+    expect(horn.getAttribute("title")).toContain("HTTP 500");
+  });
+
+  it("choosing a group sends it as the dataset scope and clears a chosen location", () => {
+    setMain("ok", WITH_GROUPS);
+    render(<GOVPane code="GOV" />);
+    openHumanitarian();
+    setMain("ok", { ...SYRIA_DATASETS, curated_groups: WITH_GROUPS.curated_groups });
+    fireEvent.click(screen.getByRole("button", { name: "Syrian Arab Republic" }));
+    expect(lastMain()).toMatchObject({ country: "syr", group: "" });
+    fireEvent.click(screen.getByRole("button", { name: /Sahel/ }));
+    expect(lastMain()).toMatchObject({ country: "", group: "sahel", start: 0 });
+    fireEvent.click(screen.getByRole("button", { name: /Sahel/ }));
+    expect(lastMain()).toMatchObject({ group: "" });
+  });
+});

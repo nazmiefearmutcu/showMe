@@ -165,6 +165,30 @@ describe("VSLPane", () => {
     expect(lastParams).toEqual({ view: "lookup", imo: "", mmsi: "" });
   });
 
+  it("refuses a lookup over the per-kind limit before any request, and names the count", () => {
+    setPayload(undefined);
+    render(<VSLPane code="VSL" />);
+    fireEvent.click(screen.getByRole("button", { name: "IMO / MMSI" }));
+    const many = Array.from({ length: 51 }, (_, i) => String(9000000 + i)).join(", ");
+    fireEvent.change(screen.getByLabelText("IMO numbers"), { target: { value: many } });
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    expect(screen.getByRole("alert").textContent).toContain("Up to 50 IMO numbers per lookup; you entered 51.");
+    expect(lastParams).toEqual({ view: "lookup", imo: "", mmsi: "" });
+  });
+
+  it("names the IMO numbers the server did not look up", () => {
+    setPayload({
+      status: "ok",
+      not_found: [],
+      not_looked_up: ["9000050"],
+      vessels: [],
+      sources: [],
+    } as unknown as VslPayload);
+    render(<VSLPane code="VSL" />);
+    fireEvent.click(screen.getByRole("button", { name: "IMO / MMSI" }));
+    expect(screen.getByText(/Not looked up \(over the 50-per-kind limit\): 9000050/)).toBeTruthy();
+  });
+
   it("applies a port query after a pause while typing, and not for text under three characters", () => {
     vi.useFakeTimers();
     try {
@@ -390,5 +414,29 @@ describe("VSL selected vessel static data", () => {
     render(<VSLPane code="VSL" />);
     fireEvent.click(screen.getByText("EXAMPLE TANKER"));
     expect(screen.getByLabelText("Selected vessel").textContent).toContain("Static data cached —");
+  });
+
+  it("shows the reported AIS destination of the selected vessel, and a dash when none is reported", () => {
+    setPayload({
+      status: "ok",
+      vessels: [{ ...vessel, destination: "ROTTERDAM" }],
+      kpis: { loaded: 1, in_region: null, moving: 1, moving_known: 1, avg_speed_kn: 10 },
+      sources: [{ id: "local_store", status: "ok" }],
+    } as unknown as VslPayload);
+    render(<VSLPane code="VSL" />);
+    fireEvent.click(screen.getByText("EXAMPLE TANKER"));
+    expect(screen.getByLabelText("Selected vessel").textContent).toContain("Reported destination ROTTERDAM.");
+  });
+
+  it("does not invent a destination when AIS reports none", () => {
+    setPayload({
+      status: "ok",
+      vessels: [{ ...vessel, destination: null }],
+      kpis: { loaded: 1, in_region: null, moving: 1, moving_known: 1, avg_speed_kn: 10 },
+      sources: [{ id: "local_store", status: "ok" }],
+    } as unknown as VslPayload);
+    render(<VSLPane code="VSL" />);
+    fireEvent.click(screen.getByText("EXAMPLE TANKER"));
+    expect(screen.getByLabelText("Selected vessel").textContent).toContain("Reported destination —.");
   });
 });
