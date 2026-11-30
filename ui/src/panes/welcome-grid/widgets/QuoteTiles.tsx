@@ -11,7 +11,7 @@ import { formatPrice } from "@/lib/format";
 import { useReducedMotion } from "@/lib/a11y";
 import { openFunctionTarget } from "@/lib/palette-actions";
 import { formatTime } from "@/lib/timezone";
-import { describeNyseMarketState, getNyseMarketState } from "@/lib/market-state";
+import { getNyseMarketState, type NyseMarketState } from "@/lib/market-state";
 import {
   TICKER_EDITOR_FOCUS_EVENT,
   consumeTickerEditorFocusRequest,
@@ -28,12 +28,16 @@ import {
   breadth,
   equalWeightMean,
   formatChangePct,
+  formatNetBreadth,
   isPlaceholderQuoteSource,
+  netBreadthPct,
   rankMovers,
   sessionRows,
+  usVenueRow,
   ytdReturnPct,
   type SessionRow,
   type SessionState,
+  type UsLocalState,
 } from "./widget-math";
 
 export const DEFAULT_TICKERS = ["SPY", "QQQ", "BTC-USD", "ETH-USD"] as const;
@@ -51,12 +55,29 @@ export const PULSE_BREADTH_BASKET = [
 ] as const;
 /** Breadth is a slow aggregate: one snapshot per minute keeps the 50 requests modest. */
 const BREADTH_POLL_MS = 60_000;
-/** Exchanges shown on the Hours board beside the NYSE line (MIC codes read by TRDH). */
+/** US venues on the Hours board: state from the local NYSE session clock, next change from TRDH. */
+const US_VENUES = [
+  { mic: "XNYS", label: "NYSE" },
+  { mic: "XNAS", label: "Nasdaq" },
+] as const;
+/** Exchanges shown on the Hours board beside the US venues (MIC codes read by TRDH). */
 const SESSION_EXCHANGES = [
   { mic: "XLON", label: "LSE" },
   { mic: "XTKS", label: "TSE" },
   { mic: "XSHG", label: "SSE" },
   { mic: "XNSE", label: "NSE" },
+] as const;
+/** Index levels from the quote feed (Yahoo index tickers): US first, then global. */
+export const INDEX_LEVELS = [
+  { symbol: "^GSPC", label: "S&P 500" },
+  { symbol: "^IXIC", label: "Nasdaq Composite" },
+  { symbol: "^DJI", label: "Dow Jones Industrial" },
+  { symbol: "^RUT", label: "Russell 2000" },
+  { symbol: "^FTSE", label: "FTSE 100" },
+  { symbol: "^GDAXI", label: "DAX" },
+  { symbol: "^N225", label: "Nikkei 225" },
+  { symbol: "^HSI", label: "Hang Seng" },
+  { symbol: "^NSEI", label: "Nifty 50" },
 ] as const;
 /** Index proxies (ETFs), labelled as proxies wherever they are shown. */
 export const INDEX_PROXIES = [
@@ -365,6 +386,12 @@ function BreadthPanel() {
             <StatCell label="Decliners" value={b.decliners} testId="pulse-decliners" />
             <StatCell label="Unchanged" value={b.unchanged} />
             <StatCell
+              label="Net breadth"
+              value={formatNetBreadth(netBreadthPct(b))}
+              testId="pulse-net-breadth"
+              title="(advancers − decliners) ÷ priced, from −100 to +100. A breadth measure, not a sentiment score."
+            />
+            <StatCell
               label="Mean day"
               value={formatChangePct(b.meanChangePct)}
               testId="pulse-mean"
@@ -373,6 +400,10 @@ function BreadthPanel() {
           <p className="wgt__muted" data-testid="pulse-strong">
             Beyond ±{BREADTH_STRONG_MOVE_PCT}%: {b.strongAdvancers} up, {b.strongDecliners} down
           </p>
+          <p className="wgt__muted" data-testid="pulse-net-note">
+            Net breadth = (advancers − decliners) ÷ priced, from −100 to +100. It measures
+            breadth across the basket; it is not a sentiment score.
+          </p>
         </>
       )}
       <TileFooter source={sourcesOf(views)} asOf={latestAsOf(views)} />
@@ -380,17 +411,44 @@ function BreadthPanel() {
   );
 }
 
+type IndexView = "levels" | "proxies";
+
+const INDEX_VIEW_TABS = [
+  { id: "levels", label: "Index levels" },
+  { id: "proxies", label: "ETF proxies" },
+] as const;
+
 function IndexPanel() {
-  const symbols = INDEX_PROXIES.map((p) => p.symbol);
-  const quotes = useQuotesFor(symbols);
-  const views = symbols.map((s) => quotes[s]).filter((v): v is QuoteView => v != null);
+  const [view, setView] = useState<IndexView>("levels");
+  const rows: readonly { symbol: string; label: string }[] =
+    view === "levels" ? INDEX_LEVELS : INDEX_PROXIES;
+  // One subscription covers both views, so switching tabs never re-subscribes.
+  const raw = useQuotesFor([
+    ...INDEX_LEVELS.map((l) => l.symbol),
+    ...INDEX_PROXIES.map((p) => p.symbol),
+  ]);
+  // A placeholder quote is never shown as a level: it renders as a gap.
+  const quotes: Record<string, QuoteView | undefined> = {};
+  for (const [symbol, v] of Object.entries(raw)) {
+    if (!isPlaceholderQuoteSource(v.source)) quotes[symbol] = v;
+  }
+  const views = rows.map((r) => quotes[r.symbol]).filter((v): v is QuoteView => v != null);
   return (
-    <div className="wgt__stack">
+    <div className="wgt__stack" data-testid="pulse-index-panel">
+      <Tabs
+        items={INDEX_VIEW_TABS.map((t) => ({ id: t.id, label: t.label }))}
+        active={view}
+        onChange={(id) => setView(id as IndexView)}
+        variant="segmented"
+        ariaLabel="Index view"
+      />
       <table className="wgt__table" data-testid="pulse-indices">
-        <caption className="wgt__sr">Index proxies</caption>
+        <caption className="wgt__sr">
+          {view === "levels" ? "Index levels" : "Index ETF proxies"}
+        </caption>
         <thead>
           <tr>
-            <th scope="col">Proxy</th>
+            <th scope="col">{view === "levels" ? "Index" : "Proxy"}</th>
             <th scope="col" className="wgt__num">
               Price
             </th>
@@ -400,11 +458,11 @@ function IndexPanel() {
           </tr>
         </thead>
         <tbody>
-          {INDEX_PROXIES.map((p) => {
-            const v = quotes[p.symbol];
+          {rows.map((r) => {
+            const v = quotes[r.symbol];
             return (
-              <tr key={p.symbol}>
-                <td>{p.label}</td>
+              <tr key={r.symbol} data-testid={`pulse-index-${r.symbol}`}>
+                <td>{r.label}</td>
                 <td className="wgt__num">
                   {v?.price != null ? formatPrice(v.price) : <QuoteState view={v} />}
                 </td>
@@ -416,7 +474,11 @@ function IndexPanel() {
           })}
         </tbody>
       </table>
-      <p className="wgt__muted">Labelled ETF proxies, not index levels.</p>
+      <p className="wgt__muted">
+        {view === "levels"
+          ? "Index levels from the quote feed. Gaps are indices without a live quote."
+          : "Labelled ETF proxies, not index levels."}
+      </p>
       <TileFooter source={sourcesOf(views)} asOf={latestAsOf(views)} />
     </div>
   );
@@ -434,22 +496,39 @@ interface PulseCalendarPayload {
 
 const SESSION_LABEL: Record<SessionState, string> = {
   open: "Open",
+  "pre-open": "Pre-market",
   closed: "Closed",
   "not-calendared": "Not in exchange calendar",
   loading: "Loading",
   unavailable: "Calendar unavailable",
+  unknown: "Calendar unknown",
 };
+
+/** Maps the local NYSE clock onto the three-state board: OPEN, PRE or CLOSED. */
+function localUsState(state: NyseMarketState): UsLocalState {
+  switch (state) {
+    case "open":
+      return "open";
+    case "pre-open":
+      return "pre-open";
+    case "unknown-calendar":
+      return "unknown";
+    default:
+      // After-hours, weekend and holiday closures all read as CLOSED for the regular session.
+      return "closed";
+  }
+}
 
 function HoursPanel() {
   const tick = useVisibilityTick(30_000);
   const now = new Date();
-  const state = getNyseMarketState(now);
-  const display = describeNyseMarketState(state);
-  // Awareness-backed TRDH supplies the other venues. Its own cadence keeps
-  // the countdown honest; the NYSE line above is computed locally.
+  // The US state is the local NYSE session clock (holidays, pre-market, after-hours).
+  const local = localUsState(getNyseMarketState(now));
+  // Awareness-backed TRDH supplies the next change for every venue on the board.
+  const allVenues = [...US_VENUES, ...SESSION_EXCHANGES];
   const calendar = useFunction<PulseCalendarPayload>({
     code: "TRDH",
-    params: { exchanges: SESSION_EXCHANGES.map((e) => e.mic).join(",") },
+    params: { exchanges: allVenues.map((e) => e.mic).join(",") },
     autoRefreshMs: 60_000,
   });
   const payload = calendar.data?.data;
@@ -460,20 +539,19 @@ function HoursPanel() {
   } else if (answered) {
     status = payload?.exchanges ? "ok" : "unavailable";
   }
-  const rows = sessionRows(
-    SESSION_EXCHANGES,
+  const calendarRows = sessionRows(
+    allVenues,
     status === "ok" ? (payload?.exchanges ?? null) : null,
     status,
   );
+  const usRows = US_VENUES.map((v) =>
+    usVenueRow(v.mic, v.label, local, calendarRows.find((r) => r.mic === v.mic)),
+  );
+  const rows = [...usRows, ...calendarRows.filter((r) => !US_VENUES.some((v) => v.mic === r.mic))];
   return (
     <div className="wgt__stack" data-testid="pulse-hours" data-refresh={tick}>
-      <StatCell
-        label="NYSE / Nasdaq regular session"
-        value={display.label}
-        testId="pulse-hours-state"
-      />
       <table className="wgt__table" data-testid="pulse-sessions">
-        <caption className="wgt__sr">Other exchange sessions</caption>
+        <caption className="wgt__sr">Exchange sessions</caption>
         <thead>
           <tr>
             <th scope="col">Exchange</th>
@@ -491,7 +569,7 @@ function HoursPanel() {
       </table>
       <p className="wgt__muted">Crypto trades 24/7 and is not gated by these hours.</p>
       <TileFooter
-        source="NYSE: local clock and exchange calendar; other exchanges: Awareness exchange calendar (TRDH)"
+        source="NYSE and Nasdaq: local NYSE session clock, next change from the Awareness exchange calendar (TRDH); other exchanges: Awareness exchange calendar (TRDH)"
         asOf={asOfLabel(now.getTime())}
       />
     </div>

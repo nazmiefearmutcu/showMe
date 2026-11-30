@@ -154,10 +154,12 @@ export function isPlaceholderQuoteSource(source: string | null | undefined): boo
 /** Session state of one exchange on the Hours board. */
 export type SessionState =
   | "open"
+  | "pre-open"
   | "closed"
   | "not-calendared"
   | "loading"
-  | "unavailable";
+  | "unavailable"
+  | "unknown";
 
 export interface SessionRow {
   mic: string;
@@ -386,4 +388,58 @@ export function distanceFromSpotPct(
 ): number | null {
   if (level == null || spot == null || spot <= 0) return null;
   return ((level - spot) / spot) * 100;
+}
+
+/**
+ * Net breadth of a basket: (advancers − decliners) as a share of the priced
+ * members, from −100 (every priced name fell) to +100 (every priced name rose).
+ * It is a breadth measure from live constituents, not a sentiment score; null
+ * when nothing is priced.
+ */
+export function netBreadthPct(
+  b: Pick<Breadth, "priced" | "advancers" | "decliners">,
+): number | null {
+  if (b.priced <= 0) return null;
+  return ((b.advancers - b.decliners) / b.priced) * 100;
+}
+
+/** Signed whole-number net breadth ("+12", "−4", "0"), or a dash for a gap. */
+export function formatNetBreadth(v: number | null | undefined): string {
+  const f = finiteOrNull(v);
+  if (f == null) return "—";
+  const rounded = Math.round(f);
+  if (rounded === 0) return "0";
+  return `${rounded > 0 ? "+" : "−"}${Math.abs(rounded)}`;
+}
+
+/** The regular-session state of a US venue, computed from the local NYSE clock. */
+export type UsLocalState = "open" | "pre-open" | "closed" | "unknown";
+
+/**
+ * Builds a US venue row (NYSE, Nasdaq): the state comes from the local NYSE
+ * session clock (OPEN / PRE / CLOSED), and the next boundary comes from the
+ * calendar row when TRDH returned one. A calendar outage leaves the state
+ * correct and only the next-change time as a gap.
+ */
+export function usVenueRow(
+  mic: string,
+  label: string,
+  local: UsLocalState,
+  calendar: SessionRow | undefined,
+): SessionRow {
+  const state: SessionState =
+    local === "open"
+      ? "open"
+      : local === "pre-open"
+        ? "pre-open"
+        : local === "closed"
+          ? "closed"
+          : "unknown";
+  return {
+    mic,
+    label,
+    state,
+    nextChangeUtc: calendar?.nextChangeUtc ?? null,
+    nextChangeKind: calendar?.nextChangeKind ?? null,
+  };
 }
