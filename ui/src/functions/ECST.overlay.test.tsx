@@ -183,7 +183,7 @@ describe("ECST recession shading", () => {
           as_of: "2026-04-01",
           periods: [
             { start: "2001-04-01", end: "2001-11-30" },
-            { start: "2020-02-01", end: "2020-04-30" },
+            { start: "2020-03-01", end: "2020-04-30" },
           ],
         },
       }),
@@ -203,7 +203,7 @@ describe("ECST recession shading", () => {
         recessions: {
           status: "ok",
           as_of: "2026-04-01",
-          periods: [{ start: "2026-02-01", end: "2026-04-01" }],
+          periods: [{ start: "2026-03-01", end: "2026-04-01" }],
         },
       }),
     });

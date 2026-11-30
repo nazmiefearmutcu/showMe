@@ -12,9 +12,9 @@
  * first, with its basis. The source and as-of date are shown in the footer.
  *
  * Honesty: a failed report is named with its reason; a series with no figures says
- * so. The NBS release date is not carried by the datacenter, so the pane says so
- * rather than showing a date. Updates arrive automatically; there is no refresh
- * control.
+ * Release dates come from the NBS release list (keyless), matched by title. A month the
+ * list does not name, or a list that was only partly read, says so in its cell rather
+ * than showing an estimate. Updates arrive automatically; there is no refresh control.
  */
 import { useMemo, type CSSProperties } from "react";
 import {
@@ -33,6 +33,11 @@ import { formatMissing } from "@/lib/format";
 import { TimeSeriesChart, Segmented, fileSlug, type TsRefLine, type TsSeries } from "@/viz";
 import type { GridCsvColumn } from "@/design-system/grid-csv";
 import { ExportButtons, withCellSource } from "./macro-panel-kit";
+import {
+  releaseCalendarNote,
+  releaseCell,
+  type ChmaReleaseCalendar,
+} from "./CHMA-math";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 
@@ -78,6 +83,10 @@ interface ChmaObservation {
   date: string;
   period: string;
   value: number | null;
+  /** NBS release date named by the release list; null where the list does not name it. */
+  release_date?: string | null;
+  /** Why a month has or lacks a release date (dated, not_listed, list_incomplete, ...). */
+  release_date_state?: string | null;
 }
 
 interface ChmaSeries {
@@ -90,7 +99,6 @@ interface ChmaSeries {
   status: string;
   reason: string | null;
   as_of: string | null;
-  release_date: string | null;
   pmi_expansion_level: number | null;
   observations: ChmaObservation[];
 }
@@ -101,6 +109,7 @@ interface ChmaPayload {
   source: string | null;
   as_of: string | null;
   series: ChmaSeries[];
+  release_calendar?: ChmaReleaseCalendar | null;
   row_count?: number;
 }
 
@@ -112,11 +121,15 @@ interface TableRow {
   unit: string;
   basis: string;
   source: string;
-  /** NBS release date; empty because the datacenter does not carry it. */
+  /** NBS release date named by the release list; empty where it is not named. */
   releaseDate: string;
+  /** Release-date cell text: the date, or why there is none. */
+  release: string;
+  /** Why the release date is empty (dated, not_listed, ...), for the CSV. */
+  releaseState: string;
 }
 
-/** CSV carries the provenance of every row: basis, unit, source and release date. */
+/** CSV carries the provenance of every row: basis, unit, source and release date with its state. */
 const CHMA_CSV_COLUMNS: GridCsvColumn<TableRow>[] = [
   { key: "period", header: "Period" },
   { key: "date", header: "Reference date (first day of period)" },
@@ -124,6 +137,7 @@ const CHMA_CSV_COLUMNS: GridCsvColumn<TableRow>[] = [
   { key: "unit", header: "Unit" },
   { key: "basis", header: "Basis" },
   { key: "releaseDate", header: "Release date" },
+  { key: "releaseState", header: "Release date state" },
   { key: "source", header: "Source" },
 ];
 
@@ -205,7 +219,9 @@ export function CHMAPane({ code }: FunctionPaneProps) {
       unit: item?.unit ?? "",
       basis: item?.basis ?? "",
       source: item?.source ?? "",
-      releaseDate: item?.release_date ?? "",
+      releaseDate: obs.release_date ?? "",
+      release: releaseCell(obs.release_date, obs.release_date_state),
+      releaseState: obs.release_date ? "dated" : (obs.release_date_state ?? ""),
     }));
   }, [byKey, seriesChoice]);
 
@@ -218,6 +234,12 @@ export function CHMAPane({ code }: FunctionPaneProps) {
         align: "right",
         numeric: true,
         render: (row) => <span style={numericStyle}>{formatValue(row.value)}</span>,
+      },
+      {
+        key: "release",
+        header: "Release date",
+        render: (row) => <span style={numericStyle}>{row.release}</span>,
+        sortable: false,
       },
     ],
     (row) => ({ source: focus?.source ?? null, asOf: row.period }),
@@ -340,8 +362,7 @@ export function CHMAPane({ code }: FunctionPaneProps) {
           <p className="u-text-mute" style={noteStyle}>
             CPI and PPI are year-on-year rates. GDP is the cumulative year-to-date rate at
             each quarter end. PMI is an index level; 50 separates expansion from
-            contraction. A month without a figure is a gap. NBS release dates are not
-            carried by this source, so each row is its reference period.
+            contraction. A month without a figure is a gap. {releaseCalendarNote(payload?.release_calendar)}
           </p>
         </PaneBody>
         <PaneFooter>

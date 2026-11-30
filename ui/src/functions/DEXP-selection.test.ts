@@ -94,14 +94,14 @@ describe("recessionNote", () => {
         as_of: "2026-09-01",
         periods: [
           { start: "2001-03-01", end: "2001-11-01" },
-          { start: "2020-02-01", end: "2020-04-01" },
+          { start: "2020-03-01", end: "2020-04-01" },
         ],
       },
       true,
     );
     expect(note).toContain("through 2026-09-01");
     expect(note).toContain("Last peak 2020-02, last trough 2020-04");
-    expect(note).toContain("not NBER turning-point dates");
+    expect(note).toContain("Peak is the month before the first recession month; trough is the last recession month.");
   });
 
   it("names the series as US recessions, shaded as a reference for any series", () => {
@@ -115,7 +115,7 @@ describe("recessionNote", () => {
       {
         status: "ok",
         as_of: "2026-09-01",
-        periods: [{ start: "2026-06-01", end: "2026-09-01" }],
+        periods: [{ start: "2026-07-01", end: "2026-09-01" }],
       },
       true,
     );

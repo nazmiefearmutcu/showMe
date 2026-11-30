@@ -272,21 +272,34 @@ export function recessionBands(
 }
 
 export interface LastRecession {
-  /** Year-month of the first USREC month of the latest period (shown as the peak). */
+  /**
+   * Year-month of the NBER peak: the month before the first recession month of the latest
+   * period (the expansion ends at the peak, and the recession begins the month after).
+   */
   peak: string;
   /**
-   * Year-month of the last USREC month of the latest period (shown as the trough), or
-   * null when that period still runs into the latest USREC month (no trough yet).
+   * Year-month of the NBER trough: the last recession month of the latest period (USREC
+   * flags the trough month itself). Null when that period still runs into the latest USREC
+   * month, which means the recession has no trough yet.
    */
   trough: string | null;
 }
 
+/** The year-month one calendar month before the given `YYYY-MM...` month, as `YYYY-MM`. */
+function previousYearMonth(yearMonth: string): string {
+  const year = Number(yearMonth.slice(0, 4));
+  const month = Number(yearMonth.slice(5, 7));
+  const index = year * 12 + (month - 1) - 1;
+  const prevYear = Math.floor(index / 12);
+  const prevMonth = (index % 12) + 1;
+  return `${prevYear}-${String(prevMonth).padStart(2, "0")}`;
+}
+
 /**
- * The most recent recession period, as year-month labels. The latest period is the
- * one with the latest start among the readable periods (the last element when the
- * list is in date order). USREC marks recession months, so the peak and trough labels
- * are the first and last recession months, not the NBER turning-point dates.
- * Returns null when no period is readable.
+ * The most recent recession period, as NBER-style year-month labels. The latest period is
+ * the one with the latest start among the readable periods. A USREC run starts in the
+ * first recession month, so the NBER peak is the month before it; the trough is the run's
+ * last month. Returns null when no period is readable.
  */
 export function lastRecession(
   periods: readonly { start: string; end: string }[] | null | undefined,
@@ -303,7 +316,10 @@ export function lastRecession(
   if (latest == null) return null;
   // A run that still reaches the latest USREC month has no trough yet: it is ongoing.
   const ongoing = asOf != null && latest.end.slice(0, 7) === asOf.slice(0, 7);
-  return { peak: latest.start.slice(0, 7), trough: ongoing ? null : latest.end.slice(0, 7) };
+  return {
+    peak: previousYearMonth(latest.start.slice(0, 7)),
+    trough: ongoing ? null : latest.end.slice(0, 7),
+  };
 }
 
 /**

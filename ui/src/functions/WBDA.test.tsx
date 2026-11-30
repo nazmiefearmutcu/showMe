@@ -428,7 +428,7 @@ describe("WBDA recession shading", () => {
     expect(screen.getByTestId("wbda-chart").getAttribute("data-bands")).toBe("2");
     const note = screen.getByRole("note").textContent ?? "";
     expect(note).toContain("FRED USREC through 2026-06-01");
-    expect(note).toContain("peak 2020-03, trough 2020-04");
+    expect(note).toContain("peak 2020-02, trough 2020-04");
   });
 
   it("hides the shading when the user turns it off", () => {

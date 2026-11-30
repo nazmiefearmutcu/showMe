@@ -401,7 +401,7 @@ export function ECSTPane({ code }: FunctionPaneProps) {
   } else if (recession?.status === "ok") {
     noteParts.push(`US recessions (NBER dates, FRED USREC) through ${recession.as_of ?? "—"}`);
     if (lastRecessionLabel) {
-      noteParts.push("peak and trough are the first and last USREC months, not NBER turning-point dates");
+      noteParts.push("peak is the month before the first recession month, trough is the last recession month");
     }
   } else {
     noteParts.push(`recession dates unavailable${recession?.reason ? `: ${recession.reason}` : ""}`);

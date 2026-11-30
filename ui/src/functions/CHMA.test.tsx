@@ -223,11 +223,62 @@ describe("CHMA pane", () => {
     expect(screen.queryByTestId("chma-chart")).toBeNull();
   });
 
-  it("labels the NBS release date as not carried by this source", () => {
+  it("says the release list was not part of an answer that carries none", () => {
     render(<CHMAPane code="CHMA" />);
     expect(
-      screen.getByText(/NBS release dates are not carried by this source/),
+      screen.getByText(/the NBS release list was not part of this answer/),
     ).toBeInTheDocument();
+  });
+
+  it("states how much of the NBS release list was read, and that a missing month is not estimated", () => {
+    h.payload = basePayload({
+      release_calendar: {
+        status: "ok",
+        reason: null,
+        pages_read: 67,
+        pages_total: 67,
+        covers_from: "2021-12-15",
+        as_of: "2026-11-30",
+      },
+    });
+    render(<CHMAPane code="CHMA" />);
+    expect(
+      screen.getByText(
+        /matched by title\. Covers 2021-12-15 to 2026-11-30\. 67 of 67 list pages read/,
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("says a partly read list may still hold a month shown as not in the list", () => {
+    h.payload = basePayload({
+      release_calendar: { status: "partial", reason: "read 40 of 67", pages_read: 40, pages_total: 67 },
+    });
+    render(<CHMAPane code="CHMA" />);
+    expect(
+      screen.getByText(/partly read: a month shown as not in the list may still be listed/),
+    ).toBeInTheDocument();
+  });
+
+  it("names an unreadable release list with its reason and shows no estimate", () => {
+    h.payload = basePayload({
+      release_calendar: { status: "unavailable", reason: "NBS release list did not answer (HTTP 503)." },
+    });
+    render(<CHMAPane code="CHMA" />);
+    expect(
+      screen.getByText(/Release dates unavailable: NBS release list did not answer \(HTTP 503\)\./),
+    ).toBeInTheDocument();
+  });
+
+  it("shows a named release date in the table, and the state of a month the list does not name", () => {
+    const payload = basePayload() as { series: { key: string; observations: unknown[] }[] };
+    payload.series[0].observations = [
+      { date: "2026-08-01", period: "2026-08", value: 0.9, release_date: null, release_date_state: "not_listed" },
+      { date: "2026-10-01", period: "2026-10", value: 0.7, release_date: "2026-11-09", release_date_state: "dated" },
+    ];
+    h.payload = payload;
+    render(<CHMAPane code="CHMA" />);
+    expect(screen.getByText("2026-11-09")).toBeInTheDocument();
+    expect(screen.getByText("not in NBS list")).toBeInTheDocument();
   });
 
   it("has no manual refresh control; updates arrive on their own", () => {
@@ -255,7 +306,7 @@ describe("CHMA table export and cell sources", () => {
     expect(String(writeText.mock.calls[0][0])).toContain("2026-10");
   });
 
-  it("copies every row with its basis, unit, source and an empty release date", async () => {
+  it("copies every row with its basis, unit, release date state and source", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
     render(<CHMAPane code="CHMA" />);
@@ -269,10 +320,12 @@ describe("CHMA table export and cell sources", () => {
       "Unit",
       "Basis",
       "Release date",
+      "Release date state",
       "Source",
     ]);
     expect(lines[1]).toContain("YoY");
     expect(lines[1]).toContain("National Bureau of Statistics");
     expect(lines[1].split("\t")[5]).toBe("");
+    expect(lines[1].split("\t")[6]).toBe("");
   });
 });
