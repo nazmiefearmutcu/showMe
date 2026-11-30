@@ -265,9 +265,10 @@ export function VoiceSection() {
             </p>
           ) : null}
           <p style={{ fontSize: 11, color: "var(--text-mute)", margin: "6px 0 0" }}>
-            The gain shapes this meter and the level shown while dictating. The browser
-            recogniser reads the microphone directly, so recognition itself is not
-            amplified.
+            The gain shapes this meter and the recording that dictation transcribes with
+            the local speech engine. With no local engine installed, dictation uses the
+            browser recogniser, which reads the microphone directly, and the gain is not
+            applied to it.
           </p>
         </CardBody>
       </Card>

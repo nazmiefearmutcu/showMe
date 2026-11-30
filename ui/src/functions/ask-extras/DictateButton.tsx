@@ -2,21 +2,32 @@
  * Push-to-talk dictation for the ASK composer. Press once to listen, press
  * again to stop; the recogniser also stops on its own after a pause. Recognised
  * text goes to the caller, which inserts it into the draft for review. Nothing
- * is sent. The control is not rendered where the webview has no recogniser.
+ * is sent. The control is not rendered where the webview has neither a
+ * recogniser nor a recorder.
  *
- * Microphone gain: when the saved gain is not 1, dictation also opens the gain
- * chain (mic-gain.ts) and shows its level while listening. The recogniser reads
- * the microphone itself, so the gain shapes the meter, not the recognition.
+ * Microphone gain has two paths:
+ *  - gain 1: the browser recogniser reads the microphone (as before).
+ *  - gain not 1: the gained stream (mic-gain.ts) is recorded and the clip is
+ *    transcribed by the local speech engine (gained-dictation.ts). The level
+ *    meter shows the gained signal while recording. When no engine is
+ *    installed, the browser recogniser is used instead and a note says the gain
+ *    was not applied. Nothing is ever faked.
  *
  * Wake phrase: when the wake listener hears its phrase (voice.ts), the button
  * starts one dictation, the same as a press. It never sends anything.
  */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   finalTranscript,
   speechRecognitionCtor,
   type SpeechRecognitionLike,
 } from "@/lib/ask-dictation";
+import {
+  defaultGainedDeps,
+  recognitionLanguage,
+  type GainedDeps,
+  type RecorderLike,
+} from "@/lib/gained-dictation";
 import { openMicGain, readMicGainPref, type MicGainChain, type MicGainDeps } from "@/lib/mic-gain";
 import { WAKE_EVENT } from "@/lib/voice";
 
@@ -29,9 +40,14 @@ export interface DictateButtonProps {
   micDeps?: MicGainDeps;
   /** Test seam: the saved microphone gain (defaults to the Preferences value). */
   micGain?: number;
+  /** Test seam: the gained-recording path (status probe, transcription, recorder). */
+  gainedDeps?: GainedDeps;
 }
 
 const METER_INTERVAL_MS = 100;
+const GAIN_NOT_APPLIED =
+  "Gain is not applied: no local speech engine is installed, so the browser recogniser read the microphone directly.";
+const RECORDING_TIMESLICE_MS = 1000;
 
 export function DictateButton({
   onText,
@@ -39,17 +55,31 @@ export function DictateButton({
   scope,
   micDeps,
   micGain,
+  gainedDeps,
 }: DictateButtonProps) {
-  const [supported] = useState(() => speechRecognitionCtor(scope) !== null);
+  const gained = useMemo(() => gainedDeps ?? defaultGainedDeps(), [gainedDeps]);
+  const [supported] = useState(
+    () => speechRecognitionCtor(scope) !== null || gained.recorderFactory !== null,
+  );
   const [listening, setListening] = useState(false);
+  const [transcribing, setTranscribing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [level, setLevel] = useState(0);
+  const listeningRef = useRef(false);
   const recognizerRef = useRef<SpeechRecognitionLike | null>(null);
+  const recorderRef = useRef<RecorderLike | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
   const chainRef = useRef<MicGainChain | null>(null);
   const meterRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const sessionRef = useRef(0);
   const onTextRef = useRef(onText);
   onTextRef.current = onText;
+
+  const setActive = (on: boolean) => {
+    listeningRef.current = on;
+    setListening(on);
+  };
 
   const stopMeter = () => {
     if (meterRef.current) clearInterval(meterRef.current);
@@ -68,16 +98,29 @@ export function DictateButton({
       sessionRef.current += 1;
       recognizerRef.current?.abort();
       recognizerRef.current = null;
+      const recorder = recorderRef.current;
+      recorderRef.current = null;
+      if (recorder) {
+        recorder.onstop = null;
+        try {
+          recorder.stop();
+        } catch {
+          // Already stopped.
+        }
+      }
       releaseChain();
     };
     // Cleanup runs once, on unmount only.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const start = () => {
+  const beginRecognizer = (session: number, note: string | null) => {
     const Ctor = speechRecognitionCtor(scope);
-    if (!Ctor) return;
-    const session = (sessionRef.current += 1);
+    if (!Ctor) {
+      setActive(false);
+      setError("Dictation could not start in this window.");
+      return;
+    }
     const recognizer = new Ctor();
     recognizer.lang =
       typeof navigator !== "undefined" && navigator.language ? navigator.language : "en-US";
@@ -95,53 +138,151 @@ export function DictateButton({
             ? "No speech was heard."
             : `Dictation stopped (${event.error}).`,
       );
-      setListening(false);
+      setActive(false);
     };
     recognizer.onend = () => {
       if (sessionRef.current !== session) return;
       recognizerRef.current = null;
-      releaseChain();
-      setListening(false);
+      setActive(false);
     };
     recognizerRef.current = recognizer;
     setError(null);
+    setNotice(note);
     try {
       recognizer.start();
-      setListening(true);
+      setActive(true);
     } catch {
       recognizerRef.current = null;
-      setListening(false);
+      setActive(false);
       setError("Dictation could not start in this window.");
+    }
+  };
+
+  const finishRecording = async (session: number, mime: string) => {
+    const chunks = chunksRef.current;
+    chunksRef.current = [];
+    recorderRef.current = null;
+    releaseChain();
+    setActive(false);
+    if (sessionRef.current !== session) return;
+    if (chunks.length === 0) {
+      setError("No audio was recorded.");
       return;
     }
-
-    const gain = micGain ?? readMicGainPref();
-    if (gain !== 1) {
-      void openMicGain(gain, micDeps).then((chain) => {
-        if (!chain) return;
-        if (sessionRef.current !== session || !recognizerRef.current) {
-          chain.dispose();
-          return;
-        }
-        chainRef.current = chain;
-        meterRef.current = setInterval(() => {
-          setLevel(chainRef.current?.level() ?? 0);
-        }, METER_INTERVAL_MS);
-      });
+    setTranscribing(true);
+    const language = recognitionLanguage(
+      typeof navigator !== "undefined" ? navigator.language : undefined,
+    );
+    const result = await gained.transcribe(new Blob(chunks, { type: mime }), language);
+    setTranscribing(false);
+    if (sessionRef.current !== session) return;
+    if (result.state === "ok" && result.text) {
+      setError(null);
+      onTextRef.current(result.text);
+    } else if (result.state === "no_speech") {
+      setError("No speech was heard.");
+    } else {
+      setError(result.error ?? "Transcription did not complete.");
     }
+  };
+
+  const beginRecording = async (session: number, gain: number) => {
+    const mime = gained.mimeType();
+    const factory = gained.recorderFactory;
+    if (!mime || !factory) {
+      beginRecognizer(session, GAIN_NOT_APPLIED);
+      return;
+    }
+    const chain = await openMicGain(gain, micDeps);
+    if (sessionRef.current !== session) {
+      chain?.dispose();
+      return;
+    }
+    if (!chain || !chain.stream) {
+      chain?.dispose();
+      beginRecognizer(session, GAIN_NOT_APPLIED);
+      return;
+    }
+    let recorder: RecorderLike;
+    try {
+      recorder = factory(chain.stream, mime);
+    } catch {
+      chain.dispose();
+      setActive(false);
+      setError("Recording could not start in this window.");
+      return;
+    }
+    chainRef.current = chain;
+    chunksRef.current = [];
+    recorder.ondataavailable = (event) => {
+      if (event.data.size > 0) chunksRef.current.push(event.data);
+    };
+    recorder.onstop = () => {
+      void finishRecording(session, mime);
+    };
+    recorderRef.current = recorder;
+    meterRef.current = setInterval(() => {
+      setLevel(chainRef.current?.level() ?? 0);
+    }, METER_INTERVAL_MS);
+    setError(null);
+    setNotice(null);
+    try {
+      recorder.start(RECORDING_TIMESLICE_MS);
+      setActive(true);
+    } catch {
+      releaseChain();
+      recorderRef.current = null;
+      setActive(false);
+      setError("Recording could not start in this window.");
+    }
+  };
+
+  const start = () => {
+    if (listeningRef.current) return;
+    const session = (sessionRef.current += 1);
+    const gain = micGain ?? readMicGainPref();
+    setActive(true);
+    setError(null);
+    if (gain === 1 || gained.recorderFactory === null) {
+      beginRecognizer(session, null);
+      return;
+    }
+    // The engine probe runs first; a press stopped during the probe cancels it.
+    void gained.probe().then((status) => {
+      if (sessionRef.current !== session) return;
+      if (status?.available) {
+        void beginRecording(session, gain);
+      } else {
+        beginRecognizer(session, GAIN_NOT_APPLIED);
+      }
+    });
+  };
+
+  const stop = () => {
+    if (recorderRef.current) {
+      recorderRef.current.stop();
+      return;
+    }
+    if (recognizerRef.current) {
+      recognizerRef.current.stop();
+      return;
+    }
+    // Stopped while the engine probe was still pending.
+    sessionRef.current += 1;
+    setActive(false);
   };
 
   const startRef = useRef(start);
   startRef.current = start;
-  const listeningRef = useRef(listening);
-  listeningRef.current = listening;
   const disabledRef = useRef(disabled);
   disabledRef.current = disabled;
+  const transcribingRef = useRef(transcribing);
+  transcribingRef.current = transcribing;
 
   // A heard wake phrase starts one dictation, unless one is already running.
   useEffect(() => {
     const onWake = () => {
-      if (listeningRef.current || disabledRef.current) return;
+      if (listeningRef.current || disabledRef.current || transcribingRef.current) return;
       startRef.current();
     };
     window.addEventListener(WAKE_EVENT, onWake);
@@ -152,11 +293,14 @@ export function DictateButton({
 
   const toggle = () => {
     if (listening) {
-      recognizerRef.current?.stop();
+      stop();
       return;
     }
     start();
   };
+
+  const message = error ?? notice;
+  const label = listening ? "Listening…" : transcribing ? "Transcribing…" : "Dictate";
 
   return (
     <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
@@ -164,13 +308,13 @@ export function DictateButton({
         type="button"
         className="btn btn--ghost"
         onClick={toggle}
-        disabled={disabled}
+        disabled={disabled || transcribing}
         aria-pressed={listening}
         aria-label={listening ? "Stop dictation" : "Dictate message"}
         title={listening ? "Stop dictation" : "Dictate one message into the composer"}
         data-testid="ask-dictate"
       >
-        {listening ? "Listening…" : "Dictate"}
+        {label}
       </button>
       {listening && chainRef.current ? (
         <span
@@ -199,9 +343,9 @@ export function DictateButton({
           />
         </span>
       ) : null}
-      {error ? (
+      {message ? (
         <span role="status" style={{ fontSize: 11, color: "var(--text-mute)" }}>
-          {error}
+          {message}
         </span>
       ) : null}
     </span>

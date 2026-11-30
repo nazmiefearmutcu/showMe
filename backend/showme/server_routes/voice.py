@@ -1,0 +1,159 @@
+"""Gained-microphone transcription: GET /api/voice/status and POST /api/voice/transcribe.
+
+The browser speech recogniser opens the microphone itself, so it can never hear
+the gained signal. When the user sets a microphone gain other than 1, the UI
+records the gained stream and posts the clip here. The clip is transcribed by
+the local Whisper tiers in ``showme.engine.services.transcription``.
+
+Honesty: when no local speech engine is installed, ``state`` is ``unavailable``
+and ``error`` names what is missing; no text is invented. A clip with no
+recognised speech is ``no_speech`` with null text. The uploaded clip is written
+under the app runtime folder for the duration of one call and then deleted.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import os
+import re
+import uuid
+from datetime import UTC, datetime
+from typing import Any
+
+from fastapi import APIRouter, FastAPI, HTTPException, Query, Request
+
+from showme.app_paths import runtime_path
+from showme.engine.services import transcription as transcription_service
+
+from . import AppDeps
+
+MAX_AUDIO_BYTES = 8 * 1024 * 1024
+_LANG_RE = re.compile(r"^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})?$")
+_EXTENSIONS: dict[str, str] = {
+    "audio/webm": ".webm",
+    "audio/ogg": ".ogg",
+    "audio/wav": ".wav",
+    "audio/x-wav": ".wav",
+    "audio/mp4": ".m4a",
+    "audio/mpeg": ".mp3",
+}
+# Local engines first. The OpenAI tier is listed last because it sends the
+# clip to a cloud service; it counts only when the user has set OPENAI_API_KEY.
+_LOCAL_ENGINES: tuple[tuple[str, str], ...] = (
+    ("openai-whisper", "whisper"),
+    ("faster-whisper", "faster_whisper"),
+)
+
+
+def _module_available(name: str) -> bool:
+    try:
+        return importlib.util.find_spec(name) is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def _now_iso() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def engine_status() -> dict[str, Any]:
+    """Which speech engines this install can use, with the reason when none can."""
+    engines = [label for label, module in _LOCAL_ENGINES if _module_available(module)]
+    if os.environ.get("OPENAI_API_KEY", "").strip():
+        engines.append("openai-whisper-api")
+    if engines:
+        detail = "Transcription runs on " + ", ".join(engines) + "."
+    else:
+        detail = (
+            "No local speech engine is installed. Install the openai-whisper or "
+            "faster-whisper package to transcribe gained microphone input; until "
+            "then the browser recogniser reads the microphone directly."
+        )
+    return {
+        "available": bool(engines),
+        "engines": engines,
+        "detail": detail,
+        "checked_at": _now_iso(),
+    }
+
+
+def _normalise_result(result: dict[str, Any]) -> dict[str, Any]:
+    if result.get("status") == "provider_unavailable" or (
+        result.get("model") == "stub" and not result.get("text")
+    ):
+        return {
+            "state": "unavailable",
+            "text": None,
+            "model": None,
+            "error": str(result.get("error") or "no transcription backend is installed"),
+            "as_of": _now_iso(),
+        }
+    if result.get("error"):
+        return {
+            "state": "error",
+            "text": None,
+            "model": result.get("model"),
+            "error": str(result["error"]),
+            "as_of": _now_iso(),
+        }
+    text = str(result.get("text") or "").strip()
+    return {
+        "state": "ok" if text else "no_speech",
+        "text": text or None,
+        "model": result.get("model"),
+        "error": None,
+        "as_of": _now_iso(),
+    }
+
+
+async def transcribe_clip(body: bytes, content_type: str, language: str | None) -> dict[str, Any]:
+    status = engine_status()
+    if not status["available"]:
+        return {
+            "state": "unavailable",
+            "text": None,
+            "model": None,
+            "error": status["detail"],
+            "as_of": _now_iso(),
+        }
+    folder = runtime_path("voice/.placeholder").parent
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{uuid.uuid4().hex}{_EXTENSIONS[content_type]}"
+    path.write_bytes(body)
+    try:
+        result = await transcription_service.transcribe(path, language=language)
+    except Exception as exc:  # noqa: BLE001 - the engine error becomes a state
+        result = {"error": str(exc) or type(exc).__name__}
+    finally:
+        path.unlink(missing_ok=True)
+    return _normalise_result(result)
+
+
+def register(app: FastAPI, deps: AppDeps) -> None:
+    router = APIRouter()
+
+    @router.get("/api/voice/status")
+    async def get_voice_status() -> dict[str, Any]:
+        return engine_status()
+
+    @router.post("/api/voice/transcribe")
+    async def post_voice_transcribe(
+        request: Request,
+        language: str | None = Query(default=None, max_length=16),
+    ) -> dict[str, Any]:
+        content_type = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
+        if content_type not in _EXTENSIONS:
+            raise HTTPException(status_code=415, detail="unsupported audio type")
+        declared = request.headers.get("content-length")
+        if declared and declared.isdigit() and int(declared) > MAX_AUDIO_BYTES:
+            raise HTTPException(status_code=413, detail="audio clip is too large")
+        if language and not _LANG_RE.match(language):
+            raise HTTPException(status_code=422, detail="language must be a BCP 47 tag")
+        body = await request.body()
+        if not body:
+            raise HTTPException(status_code=422, detail="audio clip is empty")
+        if len(body) > MAX_AUDIO_BYTES:
+            raise HTTPException(status_code=413, detail="audio clip is too large")
+        return await transcribe_clip(body, content_type, language)
+
+    app.include_router(router)

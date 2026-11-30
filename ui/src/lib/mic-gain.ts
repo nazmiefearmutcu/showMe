@@ -2,11 +2,13 @@
  * Microphone gain: a saved input gain (0 to 2, where 1 is unchanged) applied
  * through the Web Audio API, with a level reading for the input meter.
  *
- * Chain: MediaStream -> MediaStreamSource -> GainNode -> AnalyserNode. The gain
- * never reaches the speakers (there is no destination node), so there is no
- * feedback. The browser speech recogniser opens the microphone by itself and
- * cannot be given this gained stream, so the gain shapes the level meter the
- * user sees while dictating and while checking the microphone in Preferences.
+ * Chain: MediaStream -> MediaStreamSource -> GainNode -> AnalyserNode, plus
+ * GainNode -> MediaStreamAudioDestinationNode. The destination exposes the
+ * gained signal as a MediaStream that is recorded for transcription. Nothing is
+ * routed to the speakers, so there is no feedback. The browser speech
+ * recogniser opens the microphone itself and cannot take this stream; when the
+ * gain is not 1 the dictation path records the gained stream and transcribes
+ * the clip with the local speech engine (see gained-dictation.ts).
  */
 
 export const MIC_GAIN_KEY = "showme.voice.micGain";
@@ -58,6 +60,8 @@ export interface AudioContextLike {
   createMediaStreamSource(stream: MediaStream): { connect(node: unknown): unknown };
   createGain(): GainNodeLike;
   createAnalyser(): AnalyserLike;
+  /** Optional: absent in contexts that cannot record (the chain then has no stream). */
+  createMediaStreamDestination?: () => { stream: MediaStream };
   close(): Promise<void> | void;
 }
 
@@ -69,6 +73,8 @@ export interface MicGainDeps {
 export interface MicGainChain {
   /** The gain currently applied, always inside [0, 2]. */
   readonly gain: number;
+  /** The gained signal as a stream to record, or null when the context cannot record. */
+  readonly stream: MediaStream | null;
   setGain: (value: number) => number;
   /** RMS level of the gained signal, 0 to 1. Zero when silent. */
   level: () => number;
@@ -128,11 +134,20 @@ export async function openMicGain(
   const buffer = new Float32Array(analyser.fftSize);
   source.connect(gainNode);
   gainNode.connect(analyser);
+  let recordStream: MediaStream | null = null;
+  if (typeof ctx.createMediaStreamDestination === "function") {
+    const destination = ctx.createMediaStreamDestination();
+    gainNode.connect(destination);
+    recordStream = destination.stream;
+  }
 
   let disposed = false;
   return {
     get gain() {
       return current;
+    },
+    get stream() {
+      return disposed ? null : recordStream;
     },
     setGain(value: number) {
       current = clampMicGain(value);

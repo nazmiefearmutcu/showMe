@@ -66,6 +66,7 @@ def register_routes(app: FastAPI, *, deps: AppDeps) -> None:
         exchange,
         flowmap_ws,
         fx_rates,
+        voice,
         function_index,
         health,
         indicators,
@@ -99,6 +100,7 @@ def register_routes(app: FastAPI, *, deps: AppDeps) -> None:
     alerts_feed.register(app, deps)
     logging_settings.register(app, deps)
     fx_rates.register(app, deps)
+    voice.register(app, deps)
     storage.register(app, deps)
     indicators.register(app, deps)
     llm_config.register(app, deps)

@@ -139,3 +139,38 @@ describe("openMicGain", () => {
     expect(chain!.level()).toBe(0);
   });
 });
+
+describe("openMicGain recording stream", () => {
+  it("exposes the gained signal as a recordable stream, and clears it on dispose", async () => {
+    const { ctx, gainNode } = fakeContext([0.2]);
+    const recordStream = { getTracks: () => [] } as unknown as MediaStream;
+    const destination = vi.fn(() => ({ stream: recordStream }));
+    const withDestination: AudioContextLike = {
+      ...ctx,
+      createMediaStreamDestination: destination,
+    };
+    const deps: MicGainDeps = {
+      getUserMedia: vi.fn(async () => fakeStream() as unknown as MediaStream),
+      createAudioContext: () => withDestination,
+    };
+    const chain = await openMicGain(1.5, deps);
+    expect(chain).not.toBeNull();
+    expect(destination).toHaveBeenCalledTimes(1);
+    expect(chain!.stream).toBe(recordStream);
+    expect(gainNode.gain.value).toBe(1.5);
+    chain!.dispose();
+    expect(chain!.stream).toBeNull();
+  });
+
+  it("has no stream when the context cannot record, so the caller falls back", async () => {
+    const { ctx } = fakeContext([0.2]);
+    const deps: MicGainDeps = {
+      getUserMedia: vi.fn(async () => fakeStream() as unknown as MediaStream),
+      createAudioContext: () => ctx,
+    };
+    const chain = await openMicGain(1, deps);
+    expect(chain).not.toBeNull();
+    expect(chain!.stream).toBeNull();
+    chain!.dispose();
+  });
+});
