@@ -20,7 +20,7 @@ from .base import (
     Position,
     TimeInForce,
 )
-from .rest_base import RestBroker, as_float, filter_status, position_from, side_of
+from .rest_base import RestBroker, as_float, check_prices, filter_status, position_from, side_of
 
 DEFAULT_BASE_URL = "https://api.upstox.com/v2"
 
@@ -108,6 +108,7 @@ class UpstoxBroker(RestBroker):
         notes: str = "",
     ) -> Order:
         self._require("trade")
+        check_prices(order_type, limit_price, stop_price)
         if "|" not in symbol:
             raise BrokerError("upstox: symbol must be an instrument key such as NSE_EQ|INE002A01018")
         if float(quantity) <= 0 or float(quantity) != int(float(quantity)):

@@ -25,7 +25,7 @@ from .base import (
     Position,
     TimeInForce,
 )
-from .rest_base import RestBroker, as_float, filter_status, position_from, side_of
+from .rest_base import RestBroker, as_float, check_prices, expect_rows, filter_status, position_from, side_of
 
 DEFAULT_BASE_URL = "https://apiconnect.angelone.in"
 
@@ -100,7 +100,7 @@ class AngelOneBroker(RestBroker):
             "getPosition",
         ) or []
         out: list[Position] = []
-        for row in rows if isinstance(rows, list) else []:
+        for row in expect_rows(rows, "angel_one positions"):
             size = as_float(row.get("netqty"), 0.0) or 0.0
             if size == 0:
                 continue
@@ -140,6 +140,7 @@ class AngelOneBroker(RestBroker):
         notes: str = "",
     ) -> Order:
         self._require("trade")
+        check_prices(order_type, limit_price, stop_price)
         parts = symbol.split("|")
         if len(parts) != 3 or not all(parts):
             raise BrokerError("angel_one: symbol must be EXCHANGE|SYMBOLTOKEN|TRADINGSYMBOL, e.g. NSE|3045|SBIN-EQ")

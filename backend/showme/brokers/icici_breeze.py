@@ -33,7 +33,7 @@ from .base import (
     Position,
     TimeInForce,
 )
-from .rest_base import RestBroker, as_float, filter_status, position_from
+from .rest_base import RestBroker, as_float, check_prices, filter_status, position_from
 
 DEFAULT_BASE_URL = "https://api.icicidirect.com/breezeapi/api/v1"
 LOGIN_URL = "https://api.icicidirect.com/apiuser/login?api_key={api_key}"
@@ -206,6 +206,7 @@ class ICICIBreezeBroker(RestBroker):
         notes: str = "",
     ) -> Order:
         self._require("trade")
+        check_prices(order_type, limit_price, stop_price)
         exchange, code = _split_symbol(symbol)
         if exchange not in ORDER_EXCHANGES:
             raise NotSupported(f"icici_breeze: exchange {exchange} is not placed by this adapter (cash only)")

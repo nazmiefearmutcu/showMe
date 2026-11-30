@@ -25,7 +25,7 @@ from .base import (
     Position,
     TimeInForce,
 )
-from .rest_base import RestBroker, as_float, filter_status, position_from
+from .rest_base import RestBroker, as_float, check_prices, filter_status, position_from
 
 DEFAULT_BASE_URL = "https://ttblaze.iifl.com/interactive"
 PRODUCT = "CNC"  # delivery; intraday product is not exposed by this adapter yet
@@ -204,6 +204,7 @@ class IIFLXTSBroker(RestBroker):
         notes: str = "",
     ) -> Order:
         self._require("trade")
+        check_prices(order_type, limit_price, stop_price)
         segment, instrument_id = _split_symbol(symbol)
         if float(quantity) <= 0 or float(quantity) != int(float(quantity)):
             raise BrokerError("iifl: quantity must be a positive whole number")

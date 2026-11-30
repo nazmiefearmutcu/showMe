@@ -132,8 +132,8 @@ def test_supertrend_keltner_mfi_series_match_the_engine_verdict_on_the_last_bar(
     df = _ohlcv(220)
     data = _tech(df, studies=["Supertrend", "Keltner", "MFI"])
     st_raw = SupertrendIndicator({}).calculate(df).raw_values
-    # TECH uses one window for the EMA, the ATR and the Bollinger reference.
-    kc_cfg = {"ema_period": 20, "atr_period": 20, "bb_period": 20}
+    # TECH: EMA(20) midline and the catalog ATR(10) band width (see _KELTNER_ATR_PERIOD).
+    kc_cfg = {"ema_period": 20, "atr_period": 10, "bb_period": 20}
     kc_raw = KeltnerIndicator({"indicator_thresholds": {"keltner": kc_cfg}}).calculate(df).raw_values
     mfi_raw = MFIIndicator({}).calculate(df).raw_values
     assert math.isclose(data["summary"]["supertrend"], st_raw["supertrend"], rel_tol=1e-6)

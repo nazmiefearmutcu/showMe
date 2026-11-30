@@ -30,6 +30,10 @@ from showme.engine.indicators.mfi import mfi_series
 from showme.engine.indicators.roc import roc_series
 from showme.engine.indicators.supertrend import supertrend_series
 
+# Keltner ATR window: the catalog default (indicators.yml atr_period = 10), the same
+# value strategies/compute.py uses, so a rule and the chart show identical bands.
+_KELTNER_ATR_PERIOD = 10
+
 # Family -> default window. Each one is overridable through a
 # ``<family lower>_period`` parameter (validated to 2..500).
 DEFAULT_PERIODS: dict[str, int] = {
@@ -68,8 +72,8 @@ _FORMULAS: dict[str, str] = {
     "Donchian": "highest high and lowest low over n bars, midline = mean of both",
     "CMF": "sum(money-flow multiplier * volume, n) / sum(volume, n)",
     "Supertrend": "ATR(n) bands around the median price, trend flips on close",
-    "Keltner": "EMA(n) midline with ATR(n) channels; Bollinger squeeze flag",
-    "MFI": "100 - 100 / (1 + positive money flow / negative money flow) over n bars",
+    "Keltner": "EMA(n) midline with 2 x ATR(10) channels",
+    "MFI": "100 - 100 / (1 + positive money flow / negative money flow) over n bars; 100 when the window has no negative flow",
     "CCI": "(typical price - SMA(n)) / (0.015 * mean absolute deviation)",
     "WilliamsR": "-100 * (highest high(n) - close) / (highest high(n) - lowest low(n))",
     "ROC": "100 * (close - close[n]) / close[n]",
@@ -132,7 +136,7 @@ def series_columns(
         cols["supertrend"] = pd.Series(st, index=df.index).where(warm)
         cols["supertrend_trend"] = pd.Series(trend, index=df.index).astype(float).where(warm)
     if wanted("Keltner"):
-        bands = keltner_series(df, periods["Keltner"], periods["Keltner"], 2.0)
+        bands = keltner_series(df, periods["Keltner"], _KELTNER_ATR_PERIOD, 2.0)
         cols["keltner_mid"] = bands["mid"]
         cols["keltner_upper"] = bands["upper"]
         cols["keltner_lower"] = bands["lower"]

@@ -23,7 +23,7 @@ from .base import (
     Position,
     TimeInForce,
 )
-from .rest_base import RestBroker, as_float, filter_status, position_from, side_of
+from .rest_base import RestBroker, as_float, check_prices, expect_rows, filter_status, position_from, side_of
 
 DEFAULT_BASE_URL = "https://api.dhan.co/v2"
 
@@ -77,7 +77,7 @@ class DhanBroker(RestBroker):
     async def list_positions(self) -> list[Position]:
         rows = await self._request("GET", "/positions")
         out: list[Position] = []
-        for row in rows if isinstance(rows, list) else []:
+        for row in expect_rows(rows, "dhan positions"):
             if str(row.get("positionType") or "").upper() == "CLOSED":
                 continue
             size = as_float(row.get("netQty"), 0.0) or 0.0
@@ -99,7 +99,7 @@ class DhanBroker(RestBroker):
 
     async def list_orders(self, *, status: str = "open", limit: int = 100) -> list[Order]:
         rows = await self._request("GET", "/orders")
-        orders = [self._to_order(row) for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+        orders = [self._to_order(row) for row in expect_rows(rows, "dhan orders")]
         return filter_status(orders, status)[: max(0, int(limit))]
 
     async def submit_order(
@@ -115,6 +115,7 @@ class DhanBroker(RestBroker):
         notes: str = "",
     ) -> Order:
         self._require("trade")
+        check_prices(order_type, limit_price, stop_price)
         if ":" not in symbol:
             raise BrokerError("dhan: symbol must be EXCHANGE_SEGMENT:SECURITY_ID, e.g. NSE_EQ:1333")
         segment, security_id = symbol.split(":", 1)

@@ -30,7 +30,7 @@ from .base import (
     Position,
     TimeInForce,
 )
-from .rest_base import RestBroker, as_float, filter_status, position_from
+from .rest_base import RestBroker, as_float, check_prices, filter_status, position_from
 
 GATEWAYS: dict[str, str] = {
     "live": "https://gateway.saxobank.com/openapi",
@@ -179,6 +179,7 @@ class SaxoBroker(RestBroker):
         notes: str = "",
     ) -> Order:
         self._require("trade")
+        check_prices(order_type, limit_price, stop_price)
         uic, asset = _split_instrument(symbol)
         if float(quantity) <= 0:
             raise BrokerError("saxo: quantity must be positive")

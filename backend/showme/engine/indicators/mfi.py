@@ -11,7 +11,8 @@ from showme.engine.indicators.base import BaseIndicator, IndicatorResult, Signal
 def mfi_series(df: pd.DataFrame, period: int = 14) -> pd.Series:
     """Money Flow Index per bar over a rolling ``period`` window.
 
-    A window with no negative money flow yields NaN (a gap). Shared by
+    A window with no negative money flow is 100; a flat window (no flow at all)
+    is a gap. Shared by
     :class:`MFIIndicator` and the TECH per-bar series.
     """
     typical_price = (df["high"] + df["low"] + df["close"]) / 3.0
@@ -23,10 +24,12 @@ def mfi_series(df: pd.DataFrame, period: int = 14) -> pd.Series:
 
     positive_sum = positive_flow.rolling(window=period).sum()
     negative_sum = negative_flow.rolling(window=period).sum()
-    negative_sum = negative_sum.replace(0, np.nan)
 
-    money_ratio = positive_sum / negative_sum
-    return 100.0 - (100.0 / (1.0 + money_ratio))
+    # Textbook MFI: a window with money flow up and no money flow down is 100.
+    # Both sums zero (flat window) has no ratio, so it stays a gap.
+    ratio = positive_sum / negative_sum.replace(0, np.nan)
+    ratio = ratio.where(~((negative_sum == 0) & (positive_sum > 0)), np.inf)
+    return 100.0 - (100.0 / (1.0 + ratio))
 
 
 class MFIIndicator(BaseIndicator):

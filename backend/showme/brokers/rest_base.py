@@ -218,6 +218,31 @@ def position_from(
     )
 
 
+def check_prices(order_type: OrderType, limit_price: float | None, stop_price: float | None) -> None:
+    """Refuse a LIMIT or STOP order whose price is missing or not positive.
+
+    An adapter must never send ``0`` as a price to a live exchange: the vendor
+    would either reject it or fill at a price the user never chose.
+    """
+    kind = getattr(order_type, "value", order_type)
+    if order_type in (OrderType.LIMIT, OrderType.STOP_LIMIT):
+        if limit_price is None or not float(limit_price) > 0:
+            raise BrokerError(f"{kind} order needs a positive limit price")
+    if order_type in (OrderType.STOP, OrderType.STOP_LIMIT):
+        if stop_price is None or not float(stop_price) > 0:
+            raise BrokerError(f"{kind} order needs a positive stop price")
+
+
+def expect_rows(payload: Any, label: str) -> list[dict[str, Any]]:
+    """Vendor row list. ``None``/empty means an empty book; a list keeps its dict
+    rows; any other payload is an error, never a silent flat account."""
+    if payload is None or payload == {} or payload == "":
+        return []
+    if not isinstance(payload, list):
+        raise BrokerError(f"{label}: unexpected payload (expected a list of rows)")
+    return [row for row in payload if isinstance(row, dict)]
+
+
 def filter_status(orders: list[Order], status: str) -> list[Order]:
     """``open`` keeps working orders, ``closed`` keeps finished ones, and any
     other value matches the normalised status name."""
@@ -233,6 +258,8 @@ __all__ = [
     "RestBroker",
     "OPEN_STATUSES",
     "as_float",
+    "check_prices",
+    "expect_rows",
     "filter_status",
     "position_from",
     "side_of",

@@ -24,7 +24,7 @@ from .base import (
     Position,
     TimeInForce,
 )
-from .rest_base import RestBroker, as_float, filter_status, position_from, side_of
+from .rest_base import RestBroker, as_float, check_prices, expect_rows, filter_status, position_from, side_of
 
 DEFAULT_BASE_URL = "https://api.shoonya.com/NorenWClientTP"
 
@@ -87,7 +87,7 @@ class ShoonyaBroker(RestBroker):
     async def list_positions(self) -> list[Position]:
         rows = await self._post("/PositionBook", "PositionBook", {})
         out: list[Position] = []
-        for row in rows if isinstance(rows, list) else []:
+        for row in expect_rows(rows, "shoonya positions"):
             size = as_float(row.get("netqty"), 0.0) or 0.0
             if size == 0:
                 continue
@@ -107,7 +107,7 @@ class ShoonyaBroker(RestBroker):
 
     async def list_orders(self, *, status: str = "open", limit: int = 100) -> list[Order]:
         rows = await self._post("/OrderBook", "OrderBook", {})
-        orders = [self._to_order(row) for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+        orders = [self._to_order(row) for row in expect_rows(rows, "shoonya orders")]
         return filter_status(orders, status)[: max(0, int(limit))]
 
     async def submit_order(
@@ -123,6 +123,7 @@ class ShoonyaBroker(RestBroker):
         notes: str = "",
     ) -> Order:
         self._require("trade")
+        check_prices(order_type, limit_price, stop_price)
         if ":" not in symbol:
             raise BrokerError("shoonya: symbol must be EXCHANGE:TRADINGSYMBOL, e.g. NSE:SBIN-EQ")
         exch, tsym = symbol.split(":", 1)

@@ -23,7 +23,7 @@ from .base import (
     Position,
     TimeInForce,
 )
-from .rest_base import RestBroker, as_float, filter_status, position_from
+from .rest_base import RestBroker, as_float, check_prices, filter_status, position_from
 
 DEFAULT_BASE_URL = "https://api-t1.fyers.in/api/v3"
 
@@ -127,6 +127,7 @@ class FyersBroker(RestBroker):
         notes: str = "",
     ) -> Order:
         self._require("trade")
+        check_prices(order_type, limit_price, stop_price)
         if ":" not in symbol:
             raise BrokerError("fyers: symbol must be EXCHANGE:SYMBOL, e.g. NSE:SBIN-EQ")
         if float(quantity) <= 0 or float(quantity) != int(float(quantity)):

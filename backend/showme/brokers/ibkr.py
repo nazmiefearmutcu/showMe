@@ -30,7 +30,7 @@ from .base import (
     Position,
     TimeInForce,
 )
-from .rest_base import RestBroker, as_float, filter_status, position_from, side_of
+from .rest_base import RestBroker, as_float, check_prices, expect_rows, filter_status, position_from, side_of
 
 DEFAULT_GATEWAY = "https://localhost:5000/v1/api"
 
@@ -126,7 +126,7 @@ class IBKRBroker(RestBroker):
         acct = await self._session()
         rows = await self._request("GET", f"/portfolio/{acct}/positions/0")
         out: list[Position] = []
-        for row in rows if isinstance(rows, list) else []:
+        for row in expect_rows(rows, "ibkr positions"):
             size = as_float(row.get("position"), 0.0) or 0.0
             if size == 0:
                 continue
@@ -145,8 +145,10 @@ class IBKRBroker(RestBroker):
     async def list_orders(self, *, status: str = "open", limit: int = 100) -> list[Order]:
         await self._session()
         data = await self._request("GET", "/iserver/account/orders")
-        rows = data.get("orders", []) if isinstance(data, dict) else []
-        orders = [self._to_order(row) for row in rows if isinstance(row, dict)]
+        if isinstance(data, dict) and data and "orders" not in data:
+            raise BrokerError("ibkr orders: unexpected payload")
+        rows = expect_rows(data.get("orders", []) if isinstance(data, dict) else data, "ibkr orders")
+        orders = [self._to_order(row) for row in rows]
         return filter_status(orders, status)[: max(0, int(limit))]
 
     async def submit_order(
@@ -162,6 +164,7 @@ class IBKRBroker(RestBroker):
         notes: str = "",
     ) -> Order:
         self._require("trade")
+        check_prices(order_type, limit_price, stop_price)
         acct = await self._session()
         if float(quantity) <= 0:
             raise BrokerError("ibkr: quantity must be positive")
