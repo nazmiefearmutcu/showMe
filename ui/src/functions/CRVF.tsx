@@ -602,8 +602,6 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
 
 /* ── overlay ───────────────────────────────────────────────────────── */
 
-/** Curves as a shared grid: rows = curves (one line each), columns = tenors by maturity. */
-/** Caption for the overlay: what is drawn, how each curve is dated, and what was not drawn. */
 /**
  * Why CRVF fell back, one line per cause for the inspector Log: an unavailable request keeps the
  * backend's reason; a labelled computed model names its cause; each overlay curve that did not draw
@@ -622,6 +620,8 @@ export function crvfFallbackReason(input: {
   return parts.length ? parts.join("; ") : null;
 }
 
+/** Curves as a shared grid: rows = curves (one line each), columns = tenors by maturity. */
+/** Caption for the overlay: what is drawn, how each curve is dated, and what was not drawn. */
 function overlayNote(
   curves: CRVFCurve[],
   sourceMode: string,
