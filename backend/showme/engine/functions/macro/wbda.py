@@ -197,7 +197,8 @@ class WBDAFunction(BaseFunction):
                 blocks.append({"iso3": iso, "name": names.get(iso, iso), "data_state": "ok",
                                "reason": None, "result": outcome})
         await self._add_ranks(blocks, raw_code, start, end)
-        if recessions_wanted(params):
+        # Read here so the pane-parameter audit sees it; the shared helper interprets the value.
+        if recessions_wanted({"recessions": params.get("recessions", "on")}):
             recessions = await fetch_recessions(
                 fred_with_keyless_fallback(None),
                 start_date=f"{start}-01-01",
