@@ -478,7 +478,7 @@ export function CONXPane({ code }: FunctionPaneProps) {
     },
     {
       key: "on",
-      header: "Switch",
+      header: "Enabled",
       render: (r) =>
         r.enabled === false ? (
           <Pill tone="muted">Switched off</Pill>
@@ -862,8 +862,8 @@ export function CONXPane({ code }: FunctionPaneProps) {
           />
           <p className="u-text-mute" style={noteStyle}>
             Each source reports its own data mode. A source is Ready only after a call succeeded in
-            this session. A keyed source with no key is never called. Switch a source on or off and
-            clone it from the Catalogue tab.
+            this session. A keyed source with no key is never called. To switch a connector off or
+            clone one that has a free probe, use the Catalogue tab.
           </p>
         </div>
       );

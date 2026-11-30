@@ -575,6 +575,9 @@ def _smb_probe(get: Getter, mod: ModuleType) -> dict[str, Any]:
 
 # --------------------------------------------------------------------------- registry
 
+# Upper bound on one driver-backed probe call (seconds). Past it the test reports a status, never hangs.
+PROBE_TIMEOUT_S = 25.0
+
 # name -> (module to import, env names that must be set, probe)
 PROBES: dict[str, tuple[str, tuple[str, ...], SyncProbe]] = {
     "postgres": ("psycopg", ("SHOWME_POSTGRES_URL",), _pg_probe("SHOWME_POSTGRES_URL", "PostgreSQL")),
@@ -647,7 +650,11 @@ async def run(name: str, get: Getter) -> dict[str, Any] | None:
         return _down(f"The {module_name} driver is installed but failed to load ({type(exc).__name__}).")
     secrets = tuple(get(env) for env in env_names)
     try:
-        return await asyncio.to_thread(_call, probe, get, module, secrets)
+        # Some drivers have no connect timeout of their own; the probe thread is abandoned past this bound.
+        return await asyncio.wait_for(asyncio.to_thread(_call, probe, get, module, secrets),
+                                      timeout=PROBE_TIMEOUT_S)
+    except TimeoutError:
+        return _down(f"The {name} probe did not answer within {PROBE_TIMEOUT_S:.0f} seconds.")
     except Exception as exc:  # noqa: BLE001 - never escape the catalogue
         return _down(_reason(exc, *secrets))
 
