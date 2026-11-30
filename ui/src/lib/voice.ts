@@ -228,6 +228,14 @@ export function writeSpokenRepliesPref(on: boolean): void {
 export const WAKE_ENABLED_KEY = "showme.voice.wakeEnabled";
 export const WAKE_PHRASE_KEY = "showme.voice.wakePhrase";
 export const TTS_VOICE_KEY = "showme.voice.ttsVoice";
+export const WAKE_ENGINE_KEY = "showme.voice.wakeEngine";
+/**
+ * Which listener hears the wake phrase at microphone gain 1. "browser" (the default)
+ * uses the webview recogniser; "local" uses the local speech engine in short clips,
+ * for webviews whose recogniser is missing or unreliable. Other gains always use the
+ * local engine (the recogniser cannot hear the gain).
+ */
+export type WakeEngine = "browser" | "local";
 /** Window event fired when the wake phrase is heard. Composer listeners start dictation. */
 export const WAKE_EVENT = "showme:voice-wake";
 export const DEFAULT_WAKE_PHRASE = "hey showme";
@@ -308,6 +316,28 @@ function writeWakeEnabledPref(on: boolean): void {
   } catch {
     // Blocked storage: the toggle still works for this view.
   }
+}
+
+/** The wake listener at gain 1. Storage errors and unknown values read as "browser". */
+export function readWakeEnginePref(): WakeEngine {
+  try {
+    return typeof localStorage !== "undefined" && localStorage.getItem(WAKE_ENGINE_KEY) === "local"
+      ? "local"
+      : "browser";
+  } catch {
+    return "browser";
+  }
+}
+
+/** Saves the wake listener choice and returns the value that was saved. */
+export function writeWakeEnginePref(engine: WakeEngine): WakeEngine {
+  const saved: WakeEngine = engine === "local" ? "local" : "browser";
+  try {
+    if (typeof localStorage !== "undefined") localStorage.setItem(WAKE_ENGINE_KEY, saved);
+  } catch {
+    // Blocked storage: the choice applies to this view only.
+  }
+  return saved;
 }
 
 export interface WakeListenerOptions {
@@ -489,9 +519,12 @@ function startLocalWake(
       if (token !== wakeToken) return;
       wakeHandle = null;
       if (browserAvailable) {
+        const atUnitGain = readMicGainPref() === MIC_GAIN_DEFAULT;
         startBrowserWake(
           phrase,
-          `Gain is not applied: ${detail} The browser recogniser read the microphone directly.`,
+          atUnitGain
+            ? `The local speech engine is not ready: ${detail} The browser recogniser read the microphone instead.`
+            : `Gain is not applied: ${detail} The browser recogniser read the microphone directly.`,
         );
       } else {
         setWakeState(
@@ -506,9 +539,10 @@ function startLocalWake(
 
 /**
  * Turns wake listening on or off and saves the choice. With the microphone gain
- * at 1 and a browser recogniser, the browser listens (as before). With a gain
- * other than 1, or no browser recogniser, the gained clips go to the local
- * speech engine. `localDeps` is a test seam for the engine, microphone and recorder.
+ * at 1, a browser recogniser and the "browser" listener choice, the browser listens
+ * (as before). With a gain other than 1, no browser recogniser, or the "local"
+ * listener choice, the gained clips go to the local speech engine. `localDeps` is a
+ * test seam for the engine, microphone and recorder.
  */
 export function setWakeListening(on: boolean, localDeps?: Partial<LocalWakeDeps>): void {
   wakeHandle?.stop();
@@ -522,7 +556,11 @@ export function setWakeListening(on: boolean, localDeps?: Partial<LocalWakeDeps>
   }
   const phrase = readWakePhrase();
   const browserAvailable = isDictationSupported();
-  if (browserAvailable && readMicGainPref() === MIC_GAIN_DEFAULT) {
+  const browserListens =
+    browserAvailable &&
+    readMicGainPref() === MIC_GAIN_DEFAULT &&
+    readWakeEnginePref() === "browser";
+  if (browserListens) {
     startBrowserWake(phrase, null);
     return;
   }

@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { VoiceSection } from "./voice";
 import { writeMicGainPref } from "@/lib/mic-gain";
@@ -74,5 +74,25 @@ describe("VoiceSection wake listening through the local engine", () => {
       ).toBeTruthy(),
     );
     expect(screen.getByText(/Transcribing 3-second clips/)).toBeTruthy();
+  });
+
+  it("offers the listener choice at gain 1 and saves the local engine when picked", () => {
+    w().MediaRecorder = FakeMediaRecorder;
+    w().SpeechRecognition = class {};
+    render(<VoiceSection />);
+    const local = screen.getByRole("radio", { name: /Local speech engine/ });
+    const browser = screen.getByRole("radio", { name: /Browser recogniser/ });
+    expect((browser as HTMLInputElement).checked).toBe(true);
+    expect(local).not.toBeDisabled();
+    fireEvent.click(local);
+    expect(localStorage.getItem("showme.voice.wakeEngine")).toBe("local");
+    expect((local as HTMLInputElement).checked).toBe(true);
+  });
+
+  it("disables the local listener choice when the webview cannot record the microphone", () => {
+    w().SpeechRecognition = class {};
+    render(<VoiceSection />);
+    expect(screen.getByRole("radio", { name: /Local speech engine/ })).toBeDisabled();
+    expect(screen.getByRole("radio", { name: /Browser recogniser/ })).not.toBeDisabled();
   });
 });

@@ -9,15 +9,18 @@ import {
   normalizeWakePhrase,
   readTtsVoicePref,
   readWakeEnabledPref,
+  readWakeEnginePref,
   readWakePhrase,
   setWakeListening,
   speakText,
   startWakeListener,
   wakePhraseHeard,
   writeTtsVoicePref,
+  writeWakeEnginePref,
   writeWakePhrase,
   type RecognitionLike,
   type RecognitionResultEvent,
+  type WakeEngine,
 } from "./voice";
 
 type Win = Record<string, unknown>;
@@ -286,5 +289,40 @@ describe("spoken reply voice choice", () => {
     expect(utter.voice).toBe(voice);
     delete w().speechSynthesis;
     delete w().SpeechSynthesisUtterance;
+  });
+});
+
+describe("wake listener choice at gain 1", () => {
+  it("defaults to the browser recogniser and reads unknown values as browser", () => {
+    expect(readWakeEnginePref()).toBe("browser");
+    localStorage.setItem("showme.voice.wakeEngine", "cloud");
+    expect(readWakeEnginePref()).toBe("browser");
+  });
+
+  it("saves the local choice and normalises anything else to browser", () => {
+    expect(writeWakeEnginePref("local")).toBe("local");
+    expect(readWakeEnginePref()).toBe("local");
+    expect(writeWakeEnginePref("nonsense" as WakeEngine)).toBe("browser");
+    expect(readWakeEnginePref()).toBe("browser");
+  });
+
+  it("keeps the browser recogniser listening at gain 1 when browser is chosen", () => {
+    w().SpeechRecognition = FakeWakeRecognition;
+    setWakeListening(true);
+    expect(FakeWakeRecognition.instances).toHaveLength(1);
+    expect(getWakeState().status).toBe("listening");
+  });
+
+  it("routes gain 1 to the local engine when local is chosen, and falls back to the browser when the engine is not ready", async () => {
+    w().SpeechRecognition = FakeWakeRecognition;
+    writeWakeEnginePref("local");
+    setWakeListening(true, { probe: async () => null });
+    // The browser recogniser must not open while the local engine is being checked.
+    expect(FakeWakeRecognition.instances).toHaveLength(0);
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    expect(FakeWakeRecognition.instances).toHaveLength(1);
+    expect(getWakeState().status).toBe("listening");
+    expect(getWakeState().detail).toContain("The local speech engine is not ready");
+    expect(getWakeState().detail).not.toContain("Gain is not applied");
   });
 });
