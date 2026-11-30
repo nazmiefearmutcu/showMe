@@ -7,6 +7,7 @@
  * browser recogniser and says the gain was not applied.
  */
 import { sidecarFetch } from "./sidecar";
+import { clipToWav } from "./wav-clip";
 
 export interface VoiceStatus {
   available: boolean;
@@ -97,19 +98,33 @@ function errorResult(message: string): TranscribeResult {
   };
 }
 
-/** Posts one recorded clip. Failures become an "error" state, never a guessed text. */
+/**
+ * Posts one recorded clip as WAV (the local engine reads WAV without ffmpeg). A clip
+ * that cannot be converted is reported as an error; it is never sent in another format.
+ * Failures become an "error" state, never a guessed text.
+ */
 export async function transcribeClip(
   blob: Blob,
   language: string,
+  convert: (clip: Blob) => Promise<Blob> = clipToWav,
 ): Promise<TranscribeResult> {
-  const type = (blob.type.split(";")[0] ?? "").trim() || "audio/webm";
   const query =
     language && BCP47_RE.test(language) ? `?language=${encodeURIComponent(language)}` : "";
+  let wav: Blob;
+  try {
+    wav = await convert(blob);
+  } catch (err) {
+    return errorResult(
+      `The recording could not be converted for transcription: ${
+        err instanceof Error && err.message ? err.message : "unknown error"
+      }.`,
+    );
+  }
   try {
     return await sidecarFetch<TranscribeResult>(`/api/voice/transcribe${query}`, {
       method: "POST",
-      headers: { "Content-Type": type },
-      body: blob,
+      headers: { "Content-Type": "audio/wav" },
+      body: wav,
     });
   } catch (err) {
     return errorResult(

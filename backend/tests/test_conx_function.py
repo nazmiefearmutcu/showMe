@@ -497,7 +497,8 @@ def test_clone_copies_the_probe_under_a_new_custom_id_and_is_testable():
     assert out["status"] == "ok"
     assert out["connector_id"] == "custom/btc-mirror"
     clone = _row("custom/btc-mirror")
-    assert clone["category"] == "custom" and clone["origin"] == "clones"
+    assert clone["category"] == "providers" and clone["source_group"] == "custom"
+    assert clone["origin"] == "clones"
     assert clone["clone_of"] == "crypto/coingecko"
     assert clone["probe"] is True
     assert clone["endpoints"][0]["id"] == "simple_price"

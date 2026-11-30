@@ -217,6 +217,39 @@ def _category_for(origin: str, module_name: str) -> str:
     return "core"
 
 
+# The ten categories the catalogue shows. Each source group (the adapter module folder,
+# or the declared spec group) maps to exactly one of them, so the filter stays short.
+# ``source_group`` on every row keeps the module folder for traceability.
+DISPLAY_CATEGORIES: tuple[str, ...] = (
+    "markets", "crypto", "macro", "news", "alternative", "reference",
+    "database", "cloud_storage", "streaming", "providers",
+)
+_GROUP_TO_DISPLAY: dict[str, str] = {
+    "equity": "markets",
+    "fx": "markets",
+    "commodity": "markets",
+    "bond": "markets",
+    "crypto": "crypto",
+    "macro": "macro",
+    "news": "news",
+    "feeds": "news",
+    "alt": "alternative",
+    "reference": "reference",
+    "database": "database",
+    "nosql": "database",
+    "cloud_storage": "cloud_storage",
+    "streaming": "streaming",
+    "providers": "providers",
+    "core": "providers",
+    "custom": "providers",
+}
+
+
+def display_category(source_group: str) -> str:
+    """The user-facing category of a source group; an unknown group reads as a provider."""
+    return _GROUP_TO_DISPLAY.get(source_group, "providers")
+
+
 def _key_state_for_provider(instance: ProviderAdapter | None) -> tuple[bool | None, str | None]:
     if instance is None:
         return None, None
@@ -269,12 +302,14 @@ def _connector_rows() -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
             name = getattr(obj, "name", None)
             if not isinstance(name, str) or not name or name == "base":
                 continue
-            category = _category_for(origin, module_name)
-            conn_id = f"{category}/{name}"
+            group = _category_for(origin, module_name)
+            conn_id = f"{group}/{name}"
             if conn_id in seen:
                 conn_id = f"{conn_id}#{obj.__name__}"
             seen.add(conn_id)
-            rows.append(_describe(obj, name, category, conn_id, module_name, is_source, REGISTRY))
+            row = _describe(obj, name, display_category(group), conn_id, module_name, is_source, REGISTRY)
+            row["source_group"] = group
+            rows.append(row)
     rows = _merge_provider_wrappers(rows)
     rows.extend(_declared_rows())
     state = _load_state()
@@ -359,7 +394,8 @@ def _declared_rows() -> list[dict[str, Any]]:
             "id": f"{category}/{name}",
             "name": name,
             "label": spec["label"],
-            "category": category,
+            "category": display_category(category),
+            "source_group": category,
             "class_name": "DeclaredConnector",
             "module": "connector_declared",
             "origin": "declared",
@@ -512,7 +548,8 @@ def _clone_row(clone_id: str, clone: dict[str, Any], enabled: bool) -> dict[str,
     return {
         "id": clone_id,
         "name": name,
-        "category": "custom",
+        "category": display_category("custom"),
+        "source_group": "custom",
         "class_name": "ClonedConnector",
         "module": _STATE_FILE,
         "origin": "clones",
@@ -638,7 +675,7 @@ def _clone_slug(text: str) -> str:
 def clone_connector(connector_id: str, label: str | None = None) -> dict[str, Any]:
     """Copy a probed connector's free probe (its ping and endpoints) under a new id.
 
-    The copy is a catalogue row of its own (category ``custom``) that can be switched,
+    The copy is a catalogue row of its own (source group ``custom``) that can be switched,
     tested and run. Its probe is the same free URLs, so a clone never adds a key.
     """
     conn = connector_by_id(connector_id)

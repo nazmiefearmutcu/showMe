@@ -174,7 +174,7 @@ def test_coinbase_and_kraken_are_listed_as_keyless_with_a_free_ping():
 
 def test_csv_feed_is_listed_under_feeds_without_a_probe():
     rows = {r["name"]: r for r in cc._connector_rows()[0]}
-    assert rows["csv_feed"]["category"] == "feeds"
+    assert rows["csv_feed"]["source_group"] == "feeds" and rows["csv_feed"]["category"] == "news"
     assert rows["csv_feed"]["key_required"] is False
     assert rows["csv_feed"]["probe"] is False
 

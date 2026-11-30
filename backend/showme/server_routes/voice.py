@@ -18,6 +18,7 @@ import os
 import re
 import uuid
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, FastAPI, HTTPException, Query, Request
@@ -52,6 +53,35 @@ def _module_available(name: str) -> bool:
         return False
 
 
+# The in-process Whisper tier runs on transformers, and needs the large-v3 weights in the
+# Hugging Face hub cache. Both are checked on disk: no download happens here.
+TRANSFORMERS_ENGINE = "transformers-whisper-large-v3"
+_WHISPER_REPO_DIR = "models--openai--whisper-large-v3"
+_WEIGHT_FILES = ("model.safetensors", "pytorch_model.bin")
+
+
+def _hf_hub_root() -> Path:
+    explicit = os.environ.get("HF_HUB_CACHE", "").strip()
+    if explicit:
+        return Path(explicit)
+    home = os.environ.get("HF_HOME", "").strip()
+    if home:
+        return Path(home) / "hub"
+    return Path.home() / ".cache" / "huggingface" / "hub"
+
+
+def _whisper_weights_cached() -> bool:
+    """True when a whisper-large-v3 snapshot with weights sits in the local hub cache."""
+    snapshots = _hf_hub_root() / _WHISPER_REPO_DIR / "snapshots"
+    try:
+        for snap in snapshots.iterdir():
+            if any((snap / name).is_file() for name in _WEIGHT_FILES):
+                return True
+    except OSError:
+        return False
+    return False
+
+
 def _now_iso() -> str:
     return datetime.now(UTC).isoformat()
 
@@ -59,6 +89,8 @@ def _now_iso() -> str:
 def engine_status() -> dict[str, Any]:
     """Which speech engines this install can use, with the reason when none can."""
     engines = [label for label, module in _LOCAL_ENGINES if _module_available(module)]
+    if _module_available("transformers") and _whisper_weights_cached():
+        engines.append(TRANSFORMERS_ENGINE)
     if os.environ.get("OPENAI_API_KEY", "").strip():
         engines.append("openai-whisper-api")
     if engines:
@@ -69,8 +101,9 @@ def engine_status() -> dict[str, Any]:
     else:
         detail = (
             "No local speech engine is installed. Install the openai-whisper or "
-            "faster-whisper package to transcribe gained microphone input; until "
-            "then the browser recogniser reads the microphone directly."
+            "faster-whisper package, or keep the whisper-large-v3 weights in the "
+            "Hugging Face cache with transformers installed, to transcribe gained "
+            "microphone input; until then the browser recogniser reads the microphone directly."
         )
     return {
         "available": bool(engines),

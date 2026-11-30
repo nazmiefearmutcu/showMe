@@ -46,7 +46,9 @@ def test_conx_still_registered_under_its_code():
 def test_catalogue_lists_declared_connectors_in_their_categories_as_not_configured():
     cat = cc.catalogue()
     categories = {g["category"] for g in cat["groups"]}
-    assert {"database", "cloud_storage", "nosql", "streaming"} <= categories
+    assert {"database", "cloud_storage", "streaming"} <= categories
+    # NoSQL keeps its own source group and shows under the database category
+    assert _row("nosql/redis")["source_group"] == "nosql"
     row = _row("nosql/redis")
     assert row["origin"] == "declared"
     # no variable set: the honest state is "Key missing", not a guessed Ready or Error
