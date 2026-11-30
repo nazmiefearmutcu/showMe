@@ -444,6 +444,10 @@ export interface StreamChannelStats {
   /** Milliseconds since the last tick, measured by the backend clock. */
   last_tick_age_ms?: number | null;
   last_publish_at?: string | null;
+  /** Last refresh of the channel state (tick, reconnect, error or drop note), ISO time from the backend clock. */
+  last_refresh_at?: string | null;
+  /** Milliseconds since that refresh, measured by the backend clock (absent on older payloads). */
+  last_refresh_age_ms?: number | null;
   error_count?: number | null;
   dropped_tick_count?: number | null;
   reconnect_count?: number | null;

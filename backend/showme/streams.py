@@ -520,6 +520,11 @@ class _Channel:
     last_error: str | None = None
     # Clock time of the latest error or drop note; drives the recent-error window in the UI.
     last_error_at: float | None = None
+    # Clock time of the latest refresh of this channel's state: a tick received, a
+    # reconnect or error transition, or a dropped-tick note. Unlike ``last_tick_received_at``
+    # it also moves on state changes that carry no tick, so the diagnostics table can
+    # show when the channel was last re-evaluated by the pump.
+    last_refresh_at: float | None = None
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
 
@@ -643,6 +648,16 @@ class StreamHub:
                         if channel.last_error_at is not None
                         else None
                     ),
+                    "last_refresh_at": (
+                        datetime.fromtimestamp(channel.last_refresh_at, tz=timezone.utc).isoformat()
+                        if channel.last_refresh_at is not None
+                        else None
+                    ),
+                    "last_refresh_age_ms": (
+                        max(0, int((now - channel.last_refresh_at) * 1000))
+                        if channel.last_refresh_at is not None
+                        else None
+                    ),
                     "created_at": channel.created_at,
                     "updated_at": channel.updated_at,
                 }
@@ -720,6 +735,7 @@ class StreamHub:
                             channel.last_tick = tick
                             channel.last_tick_received_at = self._now()
                             channel.updated_at = channel.last_tick_received_at
+                            channel.last_refresh_at = channel.last_tick_received_at
                             channel.status = "live"
                             channel.publish_count += 1
                         any_dropped_this_tick = False
@@ -750,6 +766,7 @@ class StreamHub:
                                     f"(slow consumer)"
                                 )
                                 channel.last_error_at = self._now()
+                                channel.last_refresh_at = channel.last_error_at
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:  # noqa: BLE001
@@ -759,6 +776,7 @@ class StreamHub:
                         channel.error_count += 1
                         channel.last_error = str(exc) or exc.__class__.__name__
                         channel.last_error_at = self._now()
+                        channel.last_refresh_at = channel.last_error_at
                         channel.status = "reconnecting"
                         channel.updated_at = self._now()
                     LOG.warning(
@@ -774,6 +792,7 @@ class StreamHub:
                     with self._stats_snapshot_lock:
                         channel.status = "reconnecting"
                         channel.updated_at = self._now()
+                        channel.last_refresh_at = channel.updated_at
                     LOG.debug(
                         "source for %s ended without a tick; reconnect in %.1fs",
                         channel.symbol, backoff,

@@ -119,7 +119,7 @@ function streamRow(channel: StreamChannelStats): DataHubTopicRow {
     subscribers: nonNegative(channel.subscribers),
     publishes: nonNegative(channel.publish_count),
     lastPublishAgeMs: nonNegative(channel.last_tick_age_ms),
-    lastRefreshAgeMs: null,
+    lastRefreshAgeMs: nonNegative(channel.last_refresh_age_ms),
     errors: nonNegative(channel.error_count),
     lastError: channel.last_error ?? null,
     lastErrorAgeMs: nonNegative(channel.last_error_age_ms),

@@ -105,6 +105,25 @@ describe("buildDataHubRows", () => {
     expect(rows.map((r) => r.stateTone)).toEqual(["positive", "warn", "negative", "muted"]);
   });
 
+  it("shows the backend last refresh age for a stream channel and a gap when it is absent", () => {
+    const rows = buildDataHubRows(
+      [],
+      {
+        channels: [
+          channel({ symbol: "BTCUSDT", last_refresh_age_ms: 4_000, last_tick_age_ms: 900 }),
+          channel({ symbol: "ADAUSDT", last_refresh_age_ms: null }),
+          channel({ symbol: "DOGEUSDT" }),
+        ],
+        websocket: [],
+      },
+      NOW,
+    );
+    expect(byId(rows, "stream:BTCUSDT").lastRefreshAgeMs).toBe(4_000);
+    expect(byId(rows, "stream:BTCUSDT").lastPublishAgeMs).toBe(900);
+    expect(byId(rows, "stream:ADAUSDT").lastRefreshAgeMs).toBeNull();
+    expect(byId(rows, "stream:DOGEUSDT").lastRefreshAgeMs).toBeNull();
+  });
+
   it("reports stream channel gaps as null, never as zero, and marks status error", () => {
     const rows = buildDataHubRows(
       [],
