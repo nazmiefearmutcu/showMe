@@ -279,3 +279,58 @@ td[data-gap="true"] {
     flex: none !important;
   }
 }
+
+/* Sortable table headers and the table settings menu. */
+.mkt-sort {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.mkt-sort:hover {
+  color: var(--text-primary);
+}
+.mkt-sort:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.mkt-sort__mark {
+  display: inline-block;
+  min-width: 0.9em;
+  margin-left: 3px;
+  font-size: 9px;
+  color: var(--accent);
+}
+th[aria-sort] .mkt-sort {
+  color: var(--text-primary);
+}
+.mkt-colmenu {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  margin-bottom: 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--surface-1);
+}
+.mkt-colmenu__items {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.mkt-colmenu__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-primary);
+}
+.mkt-colmenu .mkt-editor__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}

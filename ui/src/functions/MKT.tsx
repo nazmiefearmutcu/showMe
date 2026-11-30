@@ -23,6 +23,23 @@ import { Empty, Pane, PaneBody, PaneFooter, PaneHeader, Skeleton } from "@/desig
 import { useFunction } from "@/lib/useFunction";
 import { useLiveQuotes, type QuoteView } from "@/lib/market-data";
 import { symbolSuggestions } from "@/lib/symbol-suggest";
+import {
+  describeMktSort,
+  MKT_COLUMN_LABELS,
+  MKT_HIDEABLE_COLUMNS,
+  mktTableWriter,
+  nextSortFor,
+  queueMktTableSettings,
+  readMktTableSettings,
+  resetMktTableSettings,
+  sortMktRows,
+  toggleMktHidden,
+  visibleMktColumns,
+  type MktHideableColumn,
+  type MktSort,
+  type MktSortKey,
+  type MktTableSettings,
+} from "@/lib/mkt-table-settings";
 import { applySplitDragDelta } from "@/shell/Workspace";
 import {
   addPanel,
@@ -182,6 +199,15 @@ export function MKTPane(_props: FunctionPaneProps) {
   const [resetArmed, setResetArmed] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
+  // Table sort and hidden columns: shared by every panel table, persisted through the debounced writer.
+  const [table, setTable] = useState<MktTableSettings>(() => readMktTableSettings());
+  const [columnsOpen, setColumnsOpen] = useState(false);
+  const updateTable = useCallback((next: MktTableSettings) => {
+    setTable(next);
+    queueMktTableSettings(next);
+  }, []);
+  useEffect(() => () => mktTableWriter.flush(), []);
+
   const closeEditor = () => {
     setEditor(null);
     setNotice(null);
@@ -211,6 +237,8 @@ export function MKTPane(_props: FunctionPaneProps) {
   }
 
   const totalPanels = board.panels.length;
+  const visibleColumns = visibleMktColumns(table);
+  const sortLabel = describeMktSort(table.sort);
   const sourceLabel = payload?.source ?? "keyless quote service";
   const asOf = payload?.as_of ? new Date(payload.as_of).toLocaleTimeString() : null;
   const current = (): MarketBoard => stored ?? board;
@@ -223,6 +251,15 @@ export function MKTPane(_props: FunctionPaneProps) {
         subtitle={`${totalPanels} panel${totalPanels === 1 ? "" : "s"} · ${symbols.length} symbols`}
         trailing={
           <div className="mkt-toolbar">
+            <button
+              type="button"
+              className="mkt-btn mkt-btn--ghost"
+              aria-expanded={columnsOpen}
+              aria-controls="mkt-columns-menu"
+              onClick={() => setColumnsOpen((open) => !open)}
+            >
+              Columns
+            </button>
             <button
               type="button"
               className="mkt-btn"
@@ -285,6 +322,16 @@ export function MKTPane(_props: FunctionPaneProps) {
               closeEditor();
               if (parsed.rejected.length)
                 setNotice(`Added. Skipped invalid: ${parsed.rejected.join(", ")}.`);
+            }}
+          />
+        )}
+        {columnsOpen && (
+          <ColumnsMenu
+            table={table}
+            onToggle={(column) => updateTable(toggleMktHidden(table, column))}
+            onBoardOrder={() => updateTable({ ...table, sort: null })}
+            onReset={() => {
+              setTable(resetMktTableSettings());
             }}
           />
         )}
@@ -389,6 +436,11 @@ export function MKTPane(_props: FunctionPaneProps) {
                           onRemoveSymbol={(symbol) =>
                             commit(removeSymbolFromPanel(board, panel.id, symbol).board)
                           }
+                          columns={visibleColumns}
+                          sort={table.sort}
+                          onHeaderSort={(key) =>
+                            updateTable({ ...table, sort: nextSortFor(table.sort, key) })
+                          }
                         />
                         {index < columnPanels.length - 1 && (
                           <Splitter<{ board: MarketBoard; weights: number[] }>
@@ -426,8 +478,8 @@ export function MKTPane(_props: FunctionPaneProps) {
       <PaneFooter>
         <span>Quotes: {sourceLabel}</span>
         <span>
-          {board.panels.reduce((n, p) => n + p.symbols.length, 0)} symbol slots · layout
-          saved in this browser
+          Sorted by {sortLabel} · gaps last · {board.panels.reduce((n, p) => n + p.symbols.length, 0)}{" "}
+          symbol slots · layout saved in this browser
         </span>
       </PaneFooter>
     </Pane>
@@ -509,10 +561,22 @@ interface PanelBlockProps {
   onRemove: () => void;
   onAddSymbol: (raw: string) => void;
   onRemoveSymbol: (symbol: string) => void;
+  /** Columns that show, in table order (from the board-wide table settings). */
+  columns: MktSortKey[];
+  /** The board-wide sort, or null for board order. */
+  sort: MktSort | null;
+  onHeaderSort: (key: MktSortKey) => void;
+}
+
+/** Plain-language state of one header for assistive tech. */
+function ariaSortFor(sort: MktSort | null, key: MktSortKey): "ascending" | "descending" | "none" {
+  if (!sort || sort.key !== key) return "none";
+  return sort.dir;
 }
 
 function PanelBlock(props: PanelBlockProps) {
-  const { panel, view, editing } = props;
+  const { panel, view, editing, columns, sort } = props;
+  const sortedRows = useMemo(() => sortMktRows(view.rows, sort), [view.rows, sort]);
   const [draft, setDraft] = useState("");
   const [armed, setArmed] = useState(false);
   const suggestions = useMemo(
@@ -584,33 +648,74 @@ function PanelBlock(props: PanelBlockProps) {
       {view.rows.length === 0 ? (
         <div className="mkt-muted">No symbols on this panel yet.</div>
       ) : (
-        <table className="mkt-table">
+        <table className="mkt-table" data-sort={sort ? `${sort.key}:${sort.dir}` : "board"}>
           <thead>
             <tr>
-              <th scope="col">Symbol</th>
-              <th scope="col">Name</th>
-              <th scope="col" className="mkt-num">
-                Last
-              </th>
-              <th scope="col" className="mkt-num">
-                Chg
-              </th>
+              {columns.map((key) => {
+                const numeric = key === "last" || key === "chg";
+                const mark =
+                  sort && sort.key === key ? (sort.dir === "ascending" ? "▲" : "▼") : "";
+                return (
+                  <th
+                    key={key}
+                    scope="col"
+                    className={numeric ? "mkt-num" : undefined}
+                    aria-sort={ariaSortFor(sort, key)}
+                  >
+                    <button
+                      type="button"
+                      className="mkt-sort"
+                      onClick={() => props.onHeaderSort(key)}
+                      title={`Sort by ${MKT_COLUMN_LABELS[key]}`}
+                    >
+                      {MKT_COLUMN_LABELS[key]}
+                      <span aria-hidden="true" className="mkt-sort__mark">
+                        {mark}
+                      </span>
+                    </button>
+                  </th>
+                );
+              })}
               <th scope="col">
                 <span className="mkt-sr">Remove</span>
               </th>
             </tr>
           </thead>
           <tbody>
-            {view.rows.map((row) => (
+            {sortedRows.map((row) => (
               <tr key={row.symbol} data-symbol={row.symbol}>
-                <td className="mkt-sym">{row.symbol}</td>
-                <td className="mkt-name">{props.names[row.symbol] ?? row.name}</td>
-                <td className="mkt-num" data-gap={row.price == null ? "true" : undefined}>
-                  {formatPrice(row.price)}
-                </td>
-                <td className={`mkt-num ${changeTone(row.changePct)}`}>
-                  {formatChange(row.changePct)}
-                </td>
+                {columns.map((key) => {
+                  if (key === "symbol") {
+                    return (
+                      <td key={key} className="mkt-sym">
+                        {row.symbol}
+                      </td>
+                    );
+                  }
+                  if (key === "name") {
+                    return (
+                      <td key={key} className="mkt-name">
+                        {props.names[row.symbol] ?? row.name}
+                      </td>
+                    );
+                  }
+                  if (key === "last") {
+                    return (
+                      <td
+                        key={key}
+                        className="mkt-num"
+                        data-gap={row.price == null ? "true" : undefined}
+                      >
+                        {formatPrice(row.price)}
+                      </td>
+                    );
+                  }
+                  return (
+                    <td key={key} className={`mkt-num ${changeTone(row.changePct)}`}>
+                      {formatChange(row.changePct)}
+                    </td>
+                  );
+                })}
                 <td>
                   <button
                     type="button"
@@ -738,6 +843,59 @@ function PanelEditor({
         {extra}
       </div>
     </form>
+  );
+}
+
+/**
+ * Table settings menu. Opens in place, like the panel editor: one checkbox per
+ * hideable column, a board-order action and a reset that restores the default sort
+ * and columns. Changes persist through the debounced writer.
+ */
+function ColumnsMenu({
+  table,
+  onToggle,
+  onBoardOrder,
+  onReset,
+}: {
+  table: MktTableSettings;
+  onToggle: (column: MktHideableColumn) => void;
+  onBoardOrder: () => void;
+  onReset: () => void;
+}) {
+  return (
+    <section
+      id="mkt-columns-menu"
+      className="mkt-colmenu"
+      aria-label="Table columns and sort"
+    >
+      <strong className="mkt-editor__heading">Table columns</strong>
+      <div className="mkt-colmenu__items" role="group" aria-label="Show columns">
+        {MKT_HIDEABLE_COLUMNS.map((column) => (
+          <label key={column} className="mkt-colmenu__item">
+            <input
+              type="checkbox"
+              checked={!table.hidden.includes(column)}
+              onChange={() => onToggle(column)}
+            />
+            <span>{MKT_COLUMN_LABELS[column]}</span>
+          </label>
+        ))}
+      </div>
+      <div className="mkt-editor__actions">
+        <span className="mkt-muted">Sort: {describeMktSort(table.sort)}</span>
+        <button
+          type="button"
+          className="mkt-btn mkt-btn--ghost"
+          disabled={table.sort === null}
+          onClick={onBoardOrder}
+        >
+          Board order
+        </button>
+        <button type="button" className="mkt-btn mkt-btn--ghost" onClick={onReset}>
+          Reset columns
+        </button>
+      </div>
+    </section>
   );
 }
 
