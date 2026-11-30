@@ -309,3 +309,13 @@ def test_handler_reports_the_true_rejected_line_count():
     assert res.data["status"] == "ok"
     assert res.data["error_count"] == 60
     assert len(res.data["errors"]) == 50
+
+
+def test_handler_all_rows_rejected_reports_the_true_rejected_line_count():
+    # Semicolon file with decimal commas: every row fails, so no row is accepted (input_error).
+    # The true rejected total must reach the UI, not the 50 listed errors.
+    lines = ["strike;dte;iv"] + [f"{100 + i};30;0,20" for i in range(75)]
+    res = _run(surface="custom_csv", csv_text="\n".join(lines) + "\n", schema="ivol")
+    assert res.data["status"] == "input_error"
+    assert res.data["error_count"] == 75
+    assert len(res.data["errors"]) == 50
