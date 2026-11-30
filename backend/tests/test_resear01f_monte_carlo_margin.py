@@ -140,3 +140,17 @@ def test_margin_band_keeps_the_growth_draws_of_the_growth_only_band():
     assert np.array_equal(growth_only["growth"], with_margin["growth"])
     assert "margin" in with_margin and "margin" not in growth_only
     assert with_margin["margin"].shape == (200,)
+
+
+def test_zero_base_margin_keeps_the_band_growth_only_as_the_manifest_says():
+    zero = _band(margin_base=0.0, mc_growth_sd=0.02).data["simulation"]
+    growth_only = _band(mc_growth_sd=0.02).data["simulation"]
+    assert zero["status"] == "ok"
+    assert zero["margin_sampled"] is False and zero["dimensions"] == ["growth"]
+    assert zero["percentiles"] == growth_only["percentiles"]
+
+
+def test_base_margin_above_one_is_an_input_error():
+    sim = _band(margin_base=1.5).data["simulation"]
+    assert sim["status"] == "input_error"
+    assert sim["percentiles"] is None

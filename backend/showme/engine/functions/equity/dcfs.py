@@ -334,7 +334,9 @@ def _simulation_band(params: dict[str, Any], base_data: dict[str, Any], growth_h
     sd_raw = _first_number(params, "mc_growth_sd")
     sd = sd_raw if sd_raw is not None else MC_GROWTH_SD_DEFAULT
     sd_source = "input" if sd_raw is not None else "default"
-    margin_base = _first_number(params, "margin_base")
+    # A base margin of 0 (or blank) keeps the band growth-only, as the manifest says.
+    margin_base_raw = _first_number(params, "margin_base")
+    margin_base = margin_base_raw if margin_base_raw is not None and margin_base_raw > 0 else None
     margin_mean_raw = _first_number(params, "mc_margin_mean")
     margin_sd_raw = _first_number(params, "mc_margin_sd")
     margin_on = margin_base is not None or margin_mean_raw is not None or margin_sd_raw is not None
@@ -378,8 +380,10 @@ def _simulation_band(params: dict[str, Any], base_data: dict[str, Any], growth_h
         return {**base, "status": "needs_input", "reason": "The share count, discount rate or growth inputs are missing from the DCF base case.", "percentiles": None, "samples_per_share": None}
     if rate <= g_term:
         return {**base, "status": "not_applicable", "reason": "The discount rate does not exceed terminal growth, so the terminal value is undefined.", "percentiles": None, "samples_per_share": None}
-    if margin_on and (margin_base is None or margin_base <= 0):
+    if margin_on and margin_base is None:
         return {**base, "status": "needs_input", "reason": "The margin band needs margin_base: the FCFE margin (a decimal share of revenue) that the starting FCFE implies. Enter it to sample margin.", "percentiles": None, "samples_per_share": None}
+    if margin_on and margin_base is not None and margin_base > 1:
+        return {**base, "status": "input_error", "reason": "margin_base must be a decimal share of revenue no greater than 1.", "percentiles": None, "samples_per_share": None}
     if not (1 <= samples <= 20000) or sd < 0 or sd > 1:
         return {**base, "status": "input_error", "reason": "mc_samples must be 1 to 20000 and mc_growth_sd 0 to 1.", "percentiles": None, "samples_per_share": None}
     if margin_on and (margin_mean is None or not (-1 <= margin_mean <= 1) or not (0 <= margin_sd <= 1)):
