@@ -439,7 +439,7 @@ export function CRVFPane({ code, symbol }: FunctionPaneProps) {
         <PaneHeader
           code={code}
           title={`Yield Curve — ${summary?.country ?? "US"}`}
-          subtitle={`${effectiveSymbol || "—"} · ${rows.length} tenors${asOf ? ` · as of ${asOf}` : ""}`}
+          subtitle={`${rows.length} tenors${asOf ? ` · as of ${asOf}` : ""}`}
           trailing={
             <FunctionControlGroup>
               <Pill tone="muted" variant="soft" withDot={false}>
