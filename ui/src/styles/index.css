@@ -1604,6 +1604,7 @@ html[data-platform="linux"] .titlebar {
 }
 .u-py-2 {
   padding-block: var(--space-1);
+  border-radius: var(--radius-sm);
 }
 .u-py-4 {
   padding-block: var(--space-2);
@@ -3601,6 +3602,18 @@ html[data-platform="linux"] .titlebar {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-3);
+  min-width: 0;
+}
+/* Warnings are sentences, not tags: they wrap in sentence case instead of stretching the pane. */
+.portfolio-warning-strip .ds-pill {
+  height: auto;
+  max-width: 100%;
+  white-space: normal;
+  text-transform: none;
+  letter-spacing: normal;
+  line-height: 1.4;
+  padding-block: var(--space-1);
+  border-radius: var(--radius-sm);
 }
 .stress-shock-editor {
   border: 1px solid var(--border-subtle);
