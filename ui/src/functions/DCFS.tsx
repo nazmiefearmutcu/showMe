@@ -14,7 +14,7 @@
  * never fabricates a grid of zeros. Grid cells whose fair value is null
  * render as "—".
  */
-import { useMemo, type CSSProperties } from "react";
+import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import {
   DataGrid,
   type DataGridColumn,
@@ -41,7 +41,7 @@ import {
   type GridCsvColumn,
 } from "@/design-system/grid-csv";
 import { usePersistentNumber, usePersistentOption, usePersistentString } from "./function-control-state";
-import { NumberField } from "./DDM";
+import { NumberField, numFieldLabelStyle, numFieldStyle, numInputStyle } from "./DDM";
 import type { FunctionPaneProps } from "./registry-types";
 
 interface DCFSGridCell {
@@ -300,7 +300,7 @@ export function DCFSPane({ code, symbol }: FunctionPaneProps) {
         marginSd={mcMarginSd}
         onMarginSd={setMcMarginSd}
         marginMean={mcMarginMean}
-        onMarginMean={(v) => setMcMarginMeanText(String(v))}
+        onMarginMean={(v) => setMcMarginMeanText(v == null ? "" : String(v))}
         samples={mcSamples}
         onSamples={setMcSamples}
         asOf={payload?.as_of ?? null}
@@ -406,7 +406,7 @@ function SimulationBand({
   marginSd: number;
   onMarginSd: (v: number) => void;
   marginMean: number | null;
-  onMarginMean: (v: number) => void;
+  onMarginMean: (v: number | null) => void;
   samples: number;
   onSamples: (v: number) => void;
   asOf: string | null;
@@ -467,15 +467,7 @@ function SimulationBand({
             step={0.005}
             onCommit={onMarginSd}
           />
-          <NumberField
-            label="margin mean"
-            ariaLabel="Margin mean for the simulation band"
-            value={marginMean ?? marginBase}
-            min={-1}
-            max={1}
-            step={0.005}
-            onCommit={onMarginMean}
-          />
+          <MarginMeanField base={marginBase} mean={marginMean} onCommit={onMarginMean} />
           <SegmentedControl
             label="draws"
             value={samples}
@@ -498,7 +490,9 @@ function SimulationBand({
               simulation?.margin_sampled
                 ? ` · margin base ${((simulation.margin_base ?? 0) * 100).toFixed(1)}% · margin σ ${(
                     (simulation.margin_sd ?? 0) * 100
-                  ).toFixed(1)}% (${simulation.margin_sd_source === "input" ? "set here" : "default"})`
+                  ).toFixed(1)}% (${simulation.margin_sd_source === "input" ? "set here" : "default"}) · margin mean ${(
+                    (simulation.margin_mean ?? 0) * 100
+                  ).toFixed(1)}% (${marginMean != null ? "set here" : "base"})`
                 : ""
             }. ${simulation?.label ?? ""}${symbol ? ` Symbol ${symbol}.` : ""}`}
           </p>
@@ -749,6 +743,65 @@ function fmtPct(v: unknown): string {
 function fmtSignedPct(v: number): string {
   if (!Number.isFinite(v)) return "—";
   return `${v >= 0 ? "+" : ""}${v.toFixed(2)}%`;
+}
+
+/**
+ * Margin centre for the simulation band. Blank (or typing the base margin) means "follow the
+ * base margin", so changing the base margin keeps moving the centre; clearing the field never
+ * sets a zero centre by accident.
+ */
+function MarginMeanField({
+  base,
+  mean,
+  onCommit,
+}: {
+  base: number;
+  mean: number | null;
+  onCommit: (next: number | null) => void;
+}) {
+  const shown = mean ?? base;
+  const [draft, setDraft] = useState(() => String(shown));
+  useEffect(() => {
+    setDraft(String(shown));
+  }, [shown]);
+  const commit = () => {
+    const trimmed = draft.trim();
+    let next: number | null;
+    if (trimmed === "") {
+      next = null;
+    } else {
+      const n = Number(trimmed);
+      if (!Number.isFinite(n)) {
+        setDraft(String(shown));
+        return;
+      }
+      const clamped = Math.min(1, Math.max(-1, n));
+      next = clamped === base ? null : clamped;
+    }
+    setDraft(String(next ?? base));
+    if (next !== mean) onCommit(next);
+  };
+  return (
+    <label className="fn-numfield" style={numFieldStyle}>
+      <span style={numFieldLabelStyle}>margin mean</span>
+      <input
+        type="number"
+        aria-label="Margin mean for the simulation band"
+        value={draft}
+        min={-1}
+        max={1}
+        step={0.005}
+        placeholder={String(base)}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") e.currentTarget.blur();
+          if (e.key === "Escape") setDraft(String(shown));
+        }}
+        style={numInputStyle}
+      />
+    </label>
+  );
 }
 
 /** Parses the stored margin centre; "" or a non-finite value means "use the base margin". */

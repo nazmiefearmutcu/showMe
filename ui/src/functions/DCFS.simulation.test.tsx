@@ -246,4 +246,54 @@ describe("DCFS simulated band", () => {
     expect(lastParams()).toMatchObject({ margin_base: 0.25, mc_margin_mean: 0.18 });
     expect(localStorage.getItem("showme.dcfs.mcMarginMean")).toBe("0.18");
   });
+
+  it("clearing the margin mean returns to the base margin instead of a zero centre", () => {
+    localStorage.setItem("showme.dcfs.marginBase", "0.25");
+    localStorage.setItem("showme.dcfs.mcMarginMean", "0.2");
+    mockFn.data = { data: okPayload(SIM_OK) };
+    render(<DCFSPane code="DCFS" symbol="AAPL" />);
+    const band = screen.getByRole("region", { name: "DCFS simulated band" });
+    const input = within(band).getByLabelText(
+      "Margin mean for the simulation band",
+    ) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "" } });
+    fireEvent.blur(input);
+    expect(localStorage.getItem("showme.dcfs.mcMarginMean")).toBe("");
+    expect(input.value).toBe("0.25");
+    expect(lastParams()).not.toHaveProperty("mc_margin_mean");
+    expect(lastParams()).toHaveProperty("margin_base", 0.25);
+  });
+
+  it("typing the base margin as the centre keeps the centre following the base", () => {
+    localStorage.setItem("showme.dcfs.marginBase", "0.25");
+    localStorage.setItem("showme.dcfs.mcMarginMean", "0.2");
+    mockFn.data = { data: okPayload(SIM_OK) };
+    render(<DCFSPane code="DCFS" symbol="AAPL" />);
+    const band = screen.getByRole("region", { name: "DCFS simulated band" });
+    const input = within(band).getByLabelText(
+      "Margin mean for the simulation band",
+    ) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "0.25" } });
+    fireEvent.blur(input);
+    expect(localStorage.getItem("showme.dcfs.mcMarginMean")).toBe("");
+    expect(lastParams()).not.toHaveProperty("mc_margin_mean");
+  });
+
+  it("states the margin mean and whether it was set here in the band caption", () => {
+    localStorage.setItem("showme.dcfs.marginBase", "0.25");
+    localStorage.setItem("showme.dcfs.mcMarginMean", "0.2");
+    mockFn.data = {
+      data: okPayload({
+        ...SIM_OK,
+        margin_sampled: true,
+        margin_base: 0.25,
+        margin_mean: 0.2,
+        margin_sd: 0,
+        margin_sd_source: "default",
+      }),
+    };
+    render(<DCFSPane code="DCFS" symbol="AAPL" />);
+    const band = screen.getByRole("region", { name: "DCFS simulated band" });
+    expect(within(band).getByText(/margin mean 20\.0% \(set here\)/)).toBeTruthy();
+  });
 });
