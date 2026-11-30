@@ -362,13 +362,23 @@ export function RPTPane({ code }: FunctionPaneProps) {
   const currentChartCapture = (): ChartCapture =>
     mode === "edit" ? captureChartCapture(canvasRef.current ?? document) : chartCapture;
 
-  /** Notice text for charts that fell back to their data table because the picture was too large. */
-  const tooLargeNote = (capture: ChartCapture): string => {
-    const count = countTooLarge(capture.skipped);
-    if (count === 0) return "";
-    return count === 1
-      ? " One chart picture is over the size limit, so its data table is shown instead."
-      : ` ${count} chart pictures are over the size limit, so their data tables are shown instead.`;
+  /**
+   * Notice text naming every chart left without a picture (too large even when reduced, unreadable
+   * or not drawn), so an export that lacks one never looks complete by accident.
+   */
+  const skippedNote = (capture: ChartCapture): string => {
+    const total = Object.keys(capture.skipped).length;
+    if (total === 0) return "";
+    const tooLarge = countTooLarge(capture.skipped);
+    const head =
+      total === 1 ? " One chart picture is left out" : ` ${total} chart pictures are left out`;
+    const size =
+      tooLarge === 0
+        ? ""
+        : tooLarge === total
+          ? " (over the size limit even when reduced)"
+          : ` (${tooLarge} over the size limit even when reduced)`;
+    return `${head}${size}; each chart's data table is shown instead and says why.`;
   };
 
   const showPreview = () => {
@@ -389,8 +399,8 @@ export function RPTPane({ code }: FunctionPaneProps) {
     setNotice(
       ok
         ? {
-            tone: "ok",
-            text: `HTML exported. It opens offline and carries each block's source and as-of time.${tooLargeNote(capture)}`,
+            tone: skippedNote(capture) ? "warn" : "ok",
+            text: `HTML exported. It opens offline and carries each block's source and as-of time.${skippedNote(capture)}`,
           }
         : {
             tone: "error",
@@ -418,8 +428,8 @@ export function RPTPane({ code }: FunctionPaneProps) {
     setNotice(
       ok
         ? {
-            tone: "ok",
-            text: `Sent to the print dialog. Choose Save as PDF to write a PDF with page numbers.${tooLargeNote(capture)}`,
+            tone: skippedNote(capture) ? "warn" : "ok",
+            text: `Sent to the print dialog. Choose Save as PDF to write a PDF with page numbers.${skippedNote(capture)}`,
           }
         : { tone: "error", text: "Printing is not available in this environment." },
     );

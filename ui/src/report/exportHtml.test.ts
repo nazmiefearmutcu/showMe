@@ -282,6 +282,28 @@ describe("chart images and freshness in the export", () => {
     expect(html).toContain("<table>");
   });
 
+  it("says why a chart has no picture, beside its data table", () => {
+    const html = buildReportHtml(docWith([chartBlock]), {
+      generatedAt: GEN,
+      snapshots: snapshot(GEN),
+      chartSkipped: { [chartBlock.id]: "unreadable" },
+    });
+    expect(html).not.toContain('<figure class="chart-image">');
+    expect(html).toContain("The chart picture could not be read from the page");
+    expect(html).toContain("<table>");
+  });
+
+  it("does not print a picture note when the picture is present", () => {
+    const html = buildReportHtml(docWith([chartBlock]), {
+      generatedAt: GEN,
+      snapshots: snapshot(GEN),
+      chartImages: { [chartBlock.id]: PNG },
+      chartSkipped: { [chartBlock.id]: "too-large" },
+    });
+    expect(html).toContain('<figure class="chart-image">');
+    expect(html).not.toContain("larger than the export limit");
+  });
+
   it("keeps the data table alone when no chart image was captured", () => {
     const html = buildReportHtml(docWith([chartBlock]), {
       generatedAt: GEN,

@@ -444,10 +444,16 @@ export interface StreamChannelStats {
   /** Milliseconds since the last tick, measured by the backend clock. */
   last_tick_age_ms?: number | null;
   last_publish_at?: string | null;
+  /** Last refresh of the channel state (tick, reconnect, error or drop note), ISO time from the backend clock. */
+  last_refresh_at?: string | null;
+  /** Milliseconds since that refresh, measured by the backend clock (absent on older payloads). */
+  last_refresh_age_ms?: number | null;
   error_count?: number | null;
   dropped_tick_count?: number | null;
   reconnect_count?: number | null;
   last_error?: string | null;
+  /** Milliseconds since the last backend error, measured by the backend clock (absent on older payloads). */
+  last_error_age_ms?: number | null;
 }
 
 /** One websocket endpoint (e.g. /ws/quote): open connections, messages sent, last send and errors. */
@@ -458,8 +464,12 @@ export interface WebSocketTopicStats {
   publish_count: number | null;
   last_publish_at?: string | null;
   last_publish_age_ms?: number | null;
+  /** Last connect, disconnect or error on this endpoint (the "last refresh" of the diagnostics table). */
+  last_refresh_at?: string | null;
+  last_refresh_age_ms?: number | null;
   error_count?: number | null;
   last_error?: string | null;
+  last_error_age_ms?: number | null;
 }
 
 export interface StreamStats {

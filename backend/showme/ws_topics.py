@@ -21,8 +21,23 @@ TOPIC_CRYPTO_TICKER = "/ws/crypto-ticker"
 _MAX_ERROR_CHARS = 240
 
 
+def _age_ms(now: datetime, at: datetime | None) -> int | None:
+    """Milliseconds from ``at`` to ``now`` on the backend clock; None (a gap) when never recorded."""
+    if at is None:
+        return None
+    return max(0, int((now - at).total_seconds() * 1000))
+
+
 class _TopicState:
-    __slots__ = ("subscribers", "publish_count", "last_publish_at", "error_count", "last_error")
+    __slots__ = (
+        "subscribers",
+        "publish_count",
+        "last_publish_at",
+        "error_count",
+        "last_error",
+        "last_error_at",
+        "last_refresh_at",
+    )
 
     def __init__(self) -> None:
         self.subscribers = 0
@@ -30,6 +45,9 @@ class _TopicState:
         self.last_publish_at: datetime | None = None
         self.error_count = 0
         self.last_error: str | None = None
+        self.last_error_at: datetime | None = None
+        # Last connection-state change: a connect, a disconnect or an error.
+        self.last_refresh_at: datetime | None = None
 
 
 class WebSocketTopics:
@@ -54,13 +72,18 @@ class WebSocketTopics:
         return state
 
     def connect(self, topic: str) -> None:
+        now = self._clock()
         with self._lock:
-            self._state(topic).subscribers += 1
+            state = self._state(topic)
+            state.subscribers += 1
+            state.last_refresh_at = now
 
     def disconnect(self, topic: str) -> None:
+        now = self._clock()
         with self._lock:
             state = self._state(topic)
             state.subscribers = max(0, state.subscribers - 1)
+            state.last_refresh_at = now
 
     def publish(self, topic: str) -> None:
         now = self._clock()
@@ -73,10 +96,13 @@ class WebSocketTopics:
         text = (message or "").strip() or "error"
         if len(text) > _MAX_ERROR_CHARS:
             text = text[: _MAX_ERROR_CHARS - 1] + "…"
+        now = self._clock()
         with self._lock:
             state = self._state(topic)
             state.error_count += 1
             state.last_error = text
+            state.last_error_at = now
+            state.last_refresh_at = now
 
     def snapshot(self) -> list[dict[str, Any]]:
         now = self._clock()
@@ -85,18 +111,19 @@ class WebSocketTopics:
             for topic in sorted(self._topics):
                 state = self._topics[topic]
                 last = state.last_publish_at
-                age_ms = None
-                if last is not None:
-                    age_ms = max(0, int((now - last).total_seconds() * 1000))
+                refresh = state.last_refresh_at
                 rows.append(
                     {
                         "topic": topic,
                         "subscribers": state.subscribers,
                         "publish_count": state.publish_count,
                         "last_publish_at": last.isoformat() if last is not None else None,
-                        "last_publish_age_ms": age_ms,
+                        "last_publish_age_ms": _age_ms(now, last),
+                        "last_refresh_at": refresh.isoformat() if refresh is not None else None,
+                        "last_refresh_age_ms": _age_ms(now, refresh),
                         "error_count": state.error_count,
                         "last_error": state.last_error,
+                        "last_error_age_ms": _age_ms(now, state.last_error_at),
                     }
                 )
             return rows

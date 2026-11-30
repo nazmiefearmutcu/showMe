@@ -392,3 +392,105 @@ def test_last_error_age_is_null_when_no_error_was_recorded() -> None:
             assert ch["last_error_age_ms"] is None
 
     asyncio.run(_run())
+
+
+# ── last_refresh_at / last_refresh_age_ms (per-channel refresh age) ─────────
+
+
+class _GatedRaiseSource(Source):
+    """Yields one tick, waits for the gate, then raises once."""
+
+    def __init__(self, symbol: str, gate: asyncio.Event) -> None:
+        super().__init__(symbol)
+        self._gate = gate
+
+    async def run(self) -> AsyncIterator[Tick]:
+        yield Tick(symbol=self.symbol, price=1.0, source="gated")
+        await self._gate.wait()
+        raise RuntimeError("gated failure")
+
+
+class _EmptySource(Source):
+    """Ends immediately without yielding a tick, which forces a reconnect."""
+
+    async def run(self) -> AsyncIterator[Tick]:
+        if False:  # pragma: no cover - keeps this an async generator
+            yield Tick(symbol=self.symbol, price=0.0, source="empty")
+        return
+
+
+def test_last_refresh_is_null_before_any_pump_activity() -> None:
+    async def _run() -> None:
+        hub = StreamHub(crypto_factory=lambda s: _ScriptedSource(s, []), now=lambda: 5_000.0)
+        sub = await hub.subscribe("ETHUSDT")
+        async with sub:
+            ch = hub.stats()["channels"][0]
+            assert ch["last_refresh_at"] is None
+            assert ch["last_refresh_age_ms"] is None
+
+    asyncio.run(_run())
+
+
+def test_last_refresh_age_tracks_the_tick_and_a_reconnect_without_a_tick() -> None:
+    async def _run() -> None:
+        clock = {"t": 2_000.0}
+        hub = StreamHub(
+            crypto_factory=lambda s: _EmptySource(s),
+            now=lambda: clock["t"],
+            backoff_jitter=0.0,
+        )
+        sub = await hub.subscribe("SOLUSDT")
+        async with sub:
+            for _ in range(200):
+                await asyncio.sleep(0.005)
+                ch = hub.stats()["channels"][0]
+                if ch["status"] == "reconnecting":
+                    break
+            ch = hub.stats()["channels"][0]
+            assert ch["status"] == "reconnecting"
+            assert ch["last_tick_age_ms"] is None
+            assert ch["last_refresh_age_ms"] == 0
+            assert ch["last_refresh_at"] is not None
+            clock["t"] += 7.0
+            assert hub.stats()["channels"][0]["last_refresh_age_ms"] == 7_000
+
+    asyncio.run(_run())
+
+
+def test_last_refresh_moves_past_last_publish_when_an_error_follows_the_tick() -> None:
+    async def _run() -> None:
+        clock = {"t": 1_000.0}
+        gate = asyncio.Event()
+        built: list[Source] = []
+
+        def factory(symbol: str) -> Source:
+            src: Source = (
+                _GatedRaiseSource(symbol, gate)
+                if not built
+                else _ScriptedSource(symbol, [])
+            )
+            built.append(src)
+            return src
+
+        hub = StreamHub(crypto_factory=factory, now=lambda: clock["t"])
+        sub = await hub.subscribe("BNBUSDT")
+        async with sub:
+            for _ in range(200):
+                await asyncio.sleep(0.005)
+                if hub.stats()["channels"][0]["publish_count"] == 1:
+                    break
+            clock["t"] = 1_002.0
+            gate.set()
+            for _ in range(200):
+                await asyncio.sleep(0.005)
+                if hub.stats()["channels"][0]["last_error"]:
+                    break
+            ch = hub.stats()["channels"][0]
+            assert ch["last_error"] == "gated failure"
+            assert ch["last_refresh_age_ms"] == 0
+            clock["t"] = 1_005.0
+            ch = hub.stats()["channels"][0]
+            assert ch["last_tick_age_ms"] == pytest.approx(5_000.0, abs=0.01)
+            assert ch["last_refresh_age_ms"] == 3_000
+
+    asyncio.run(_run())

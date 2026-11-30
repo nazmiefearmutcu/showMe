@@ -1,70 +1,76 @@
 /**
- * Data-hub inspector: a developer table of the client-side quote topics.
+ * Data-hub inspector: the developer table of every data topic the app runs.
  *
- * Each row is one shared quote subscription (`quote:<SYMBOL>`) from the
- * multiplexer registry (lib/datahub-inspector.ts). Columns: subscribers,
- * publishes, last publish, last transport refresh, errors with the last error
- * and its age, and a derived state (push, in-flight, error, idle).
+ * Rows come from three sources (see datahub-topics.ts): client quote topics read
+ * from the multiplexer registry, backend stream channels and backend websocket
+ * endpoints from GET /api/stream/stats (passed in by the Streams pane). Columns:
+ * origin, subscribers, publishes, last publish, last refresh, errors with the last
+ * error and its age, and the state in the source's own vocabulary.
  *
- * It re-reads the registry once a second while Preferences is visible. That
- * timer only re-reads local state; it never fetches or subscribes. Sorting is
- * numeric (null sorts last) and the filter is a substring over the topic name.
+ * It re-reads the client registry once a second while Preferences is visible. That
+ * timer only re-reads local state; it never fetches or subscribes. Backend numbers
+ * are whatever the Streams pane last fetched. Sorting is numeric (null sorts last),
+ * the filter is a substring over the topic name, and a missing value is a gap ("—").
  */
 import { useEffect, useState, type CSSProperties } from "react";
 import { Pill } from "@/design-system";
 import { usePaneIsVisible } from "@/lib/pane-visibility";
+import { snapshotDataHub } from "@/lib/datahub-inspector";
 import {
-  filterTopicRows,
-  snapshotDataHub,
-  sortTopicRows,
-  type InspectorState,
-  type TopicRow,
-  type TopicSortKey,
-} from "@/lib/datahub-inspector";
-import { formatTickAge } from "@/lib/tape-health";
+  buildDataHubRows,
+  filterDataHubRows,
+  ORIGIN_LABEL,
+  sortDataHubRows,
+  type BackendTopicInput,
+  type DataHubTopicRow,
+  type TopicNumericKey,
+} from "./datahub-topics";
+import { streamAgeText } from "./stream-health";
 
 const TICK_MS = 1_000;
 
-const STATE_LABEL: Record<InspectorState, string> = {
-  push: "PUSH",
-  "in-flight": "IN-FLIGHT",
-  error: "ERROR",
-  idle: "IDLE",
-};
+export interface DataHubInspectorProps {
+  /** Backend stream state from the Streams pane. Omit for a client-only table. */
+  backend?: BackendTopicInput | null;
+}
 
-const STATE_TONE: Record<InspectorState, "positive" | "warn" | "negative" | "muted"> = {
-  push: "positive",
-  "in-flight": "warn",
-  error: "negative",
-  idle: "muted",
-};
-
-const COLUMNS: { key: string; label: string; numeric?: boolean; sortable: boolean }[] = [
-  { key: "topic", label: "Topic", sortable: false },
-  { key: "subscribers", label: "Subs", numeric: true, sortable: true },
-  { key: "publishes", label: "Publishes", numeric: true, sortable: true },
-  { key: "lastPublishAt", label: "Last publish", numeric: true, sortable: true },
-  { key: "lastRefreshAt", label: "Last refresh", numeric: true, sortable: true },
-  { key: "errors", label: "Errors", numeric: true, sortable: true },
-  { key: "state", label: "State", sortable: false },
+const COLUMNS: { key: string; label: string; numeric?: boolean; sortKey?: TopicNumericKey }[] = [
+  { key: "topic", label: "Topic" },
+  { key: "origin", label: "Origin" },
+  { key: "subscribers", label: "Subs", numeric: true, sortKey: "subscribers" },
+  { key: "publishes", label: "Publishes", numeric: true, sortKey: "publishes" },
+  { key: "lastPublish", label: "Last publish", numeric: true, sortKey: "lastPublishAgeMs" },
+  { key: "lastRefresh", label: "Last refresh", numeric: true, sortKey: "lastRefreshAgeMs" },
+  { key: "errors", label: "Errors", numeric: true, sortKey: "errors" },
+  { key: "state", label: "State" },
 ];
 
 const numCell: CSSProperties = { textAlign: "right", fontVariantNumeric: "tabular-nums" };
 
-function ageText(at: number | null, nowMs: number): string {
-  if (at === null) return "never";
-  return `${formatTickAge(Math.max(0, nowMs - at))} ago`;
+function count(value: number | null): string {
+  return value == null ? "—" : value.toLocaleString("en-US");
+}
+
+function ageCell(ms: number | null, nullText: string): string {
+  return ms == null ? nullText : streamAgeText(ms);
 }
 
 function utcClock(at: number): string {
   return new Date(at).toISOString().slice(11, 19);
 }
 
-export function DataHubInspector() {
+/** Test ids used by the Streams tests: stream- for channels, ws- for websocket endpoints. */
+function testPrefix(row: DataHubTopicRow): string | null {
+  if (row.origin === "stream") return "stream";
+  if (row.origin === "websocket") return "ws";
+  return null;
+}
+
+export function DataHubInspector({ backend = null }: DataHubInspectorProps) {
   const visible = usePaneIsVisible();
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [query, setQuery] = useState("");
-  const [sort, setSort] = useState<{ key: TopicSortKey; dir: "asc" | "desc" }>({
+  const [sort, setSort] = useState<{ key: TopicNumericKey; dir: "asc" | "desc" }>({
     key: "publishes",
     dir: "desc",
   });
@@ -76,20 +82,24 @@ export function DataHubInspector() {
     return () => window.clearInterval(id);
   }, [visible]);
 
-  const all = snapshotDataHub();
-  const rows = sortTopicRows(filterTopicRows(all, query), sort.key, sort.dir);
-  const live = all.filter((r) => r.subscribers > 0).length;
+  const all = buildDataHubRows(snapshotDataHub(), backend, nowMs);
+  const rows = sortDataHubRows(filterDataHubRows(all, query), sort.key, sort.dir);
+  const live = all.filter((r) => r.subscribers !== null && r.subscribers > 0).length;
+  const channelsReported = backend !== null && backend.channels.length === 0;
+  const websocketMissing = backend !== null && backend.websocket === undefined;
+  const sortLabel = COLUMNS.find((c) => c.sortKey === sort.key)?.label ?? sort.key;
 
-  const onSort = (key: TopicSortKey) => {
+  const onSort = (key: TopicNumericKey) => {
     setSort((s) =>
-      s.key === key
-        ? { key, dir: s.dir === "desc" ? "asc" : "desc" }
-        : { key, dir: "desc" },
+      s.key === key ? { key, dir: s.dir === "desc" ? "asc" : "desc" } : { key, dir: "desc" },
     );
   };
 
+  const sources = ["client quote multiplexer (this session)"];
+  if (backend) sources.push("stream hub and websocket registry (GET /api/stream/stats)");
+
   return (
-    <section aria-label="Data-hub inspector" className="datahub-inspector">
+    <section aria-label="Data-hub topics" className="datahub-inspector">
       <div className="u-flex u-gap-6 u-items-center" style={{ flexWrap: "wrap" }}>
         <input
           type="search"
@@ -106,6 +116,15 @@ export function DataHubInspector() {
         </Pill>
       </div>
 
+      {channelsReported ? (
+        <p className="u-text-mute u-text-12">no active stream channels</p>
+      ) : null}
+      {websocketMissing ? (
+        <p className="u-text-mute u-text-12" data-testid="ws-topics-unavailable">
+          this backend build does not report websocket endpoints
+        </p>
+      ) : null}
+
       {all.length === 0 ? (
         <p className="u-text-mute u-text-12">
           No quote topics yet. A topic appears once a pane subscribes to a symbol.
@@ -114,37 +133,28 @@ export function DataHubInspector() {
         <p className="u-text-mute u-text-12">No topic matches this filter.</p>
       ) : (
         <div style={{ overflowX: "auto" }}>
-          <table
-            className="u-text-12"
-            style={{ width: "100%", borderCollapse: "collapse" }}
-          >
+          <table className="u-text-12" style={{ width: "100%", borderCollapse: "collapse" }}>
             <caption className="u-text-mute" style={{ textAlign: "left" }}>
-              Client quote topics, sorted by{" "}
-              {COLUMNS.find((c) => c.key === sort.key)?.label ?? sort.key} (
-              {sort.dir === "desc" ? "high first" : "low first"})
+              Data-hub topics, sorted by {sortLabel} ({sort.dir === "desc" ? "high first" : "low first"})
             </caption>
             <thead>
               <tr>
                 {COLUMNS.map((c) => {
-                  const active = c.sortable && sort.key === c.key;
+                  const active = c.sortKey !== undefined && sort.key === c.sortKey;
                   return (
                     <th
                       key={c.key}
                       scope="col"
                       style={c.numeric ? numCell : { textAlign: "left" }}
                       aria-sort={
-                        active
-                          ? sort.dir === "asc"
-                            ? "ascending"
-                            : "descending"
-                          : undefined
+                        active ? (sort.dir === "asc" ? "ascending" : "descending") : undefined
                       }
                     >
-                      {c.sortable ? (
+                      {c.sortKey !== undefined ? (
                         <button
                           type="button"
                           className="u-text-12"
-                          onClick={() => onSort(c.key as TopicSortKey)}
+                          onClick={() => onSort(c.sortKey as TopicNumericKey)}
                           aria-label={`Sort by ${c.label}`}
                           style={{
                             background: "none",
@@ -166,41 +176,70 @@ export function DataHubInspector() {
               </tr>
             </thead>
             <tbody>
-              {rows.map((r: TopicRow) => (
-                <tr key={r.topic} style={{ borderTop: "1px solid var(--border-subtle)" }}>
-                  <td className="u-mono">{r.topic}</td>
-                  <td style={numCell}>{r.subscribers}</td>
-                  <td style={numCell}>{r.publishes}</td>
-                  <td style={numCell}>{ageText(r.lastPublishAt, nowMs)}</td>
-                  <td style={numCell}>{ageText(r.lastRefreshAt, nowMs)}</td>
-                  <td style={numCell}>
-                    {r.errors}
-                    {r.lastError ? (
-                      <div
-                        className="u-text-mute"
-                        title={r.lastError.message}
-                        style={{ textAlign: "right" }}
+              {rows.map((r) => {
+                const prefix = testPrefix(r);
+                return (
+                  <tr key={r.id} style={{ borderTop: "1px solid var(--border-subtle)" }}>
+                    <td className="u-mono">
+                      {r.topic}
+                      {r.detail ? (
+                        <div className="u-text-mute" style={{ fontFamily: "inherit" }}>
+                          {r.detail}
+                        </div>
+                      ) : null}
+                    </td>
+                    <td className="u-text-mute">{ORIGIN_LABEL[r.origin]}</td>
+                    <td style={numCell}>{count(r.subscribers)}</td>
+                    <td style={numCell}>{count(r.publishes)}</td>
+                    <td style={numCell}>
+                      <span
+                        className="u-text-secondary"
+                        data-testid={prefix ? `${prefix}-last-publish-${r.topic}` : undefined}
                       >
-                        {r.lastError.message.slice(0, 80)} ·{" "}
-                        {ageText(r.lastError.at, nowMs)}
-                      </div>
-                    ) : null}
-                  </td>
-                  <td>
-                    <Pill tone={STATE_TONE[r.state]}>{STATE_LABEL[r.state]}</Pill>
-                    {r.transport ? (
-                      <span className="u-text-mute"> {r.transport}</span>
-                    ) : null}
-                  </td>
-                </tr>
-              ))}
+                        {ageCell(r.lastPublishAgeMs, "never")}
+                      </span>
+                    </td>
+                    <td style={numCell}>{ageCell(r.lastRefreshAgeMs, "—")}</td>
+                    <td style={numCell}>
+                      {count(r.errors)}
+                      {r.lastError ? (
+                        <div
+                          className="u-text-negative"
+                          title={r.lastError}
+                          data-testid={prefix ? `${prefix}-last-error-${r.topic}` : undefined}
+                          style={{ textAlign: "right" }}
+                        >
+                          {r.lastError.length > 80 ? `${r.lastError.slice(0, 80)}…` : r.lastError}
+                          {r.lastErrorAgeMs != null ? ` · ${streamAgeText(r.lastErrorAgeMs)}` : ""}
+                        </div>
+                      ) : null}
+                    </td>
+                    <td>
+                      <span data-testid={prefix ? `${prefix}-state-${r.topic}` : undefined}>
+                        <Pill tone={r.stateTone} withDot={false}>
+                          {r.stateLabel}
+                        </Pill>
+                      </span>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
       )}
 
+      {backend?.error ? (
+        <p role="alert" className="u-text-negative u-text-12" data-testid="backend-poll-error">
+          Backend poll failed: {backend.error}. Backend rows are from the last good poll
+          {backend.fetchedAtMs != null ? ` (${utcClock(backend.fetchedAtMs)} UTC)` : ""}.
+        </p>
+      ) : null}
       <p className="u-text-mute u-text-12">
-        Source: client quote multiplexer in this session. Counters restart with the app.
+        Source: {sources.join("; ")}. Counters restart with the app.
+        {backend?.fetchedAtMs != null
+          ? ` Backend ages are measured from its poll at ${utcClock(backend.fetchedAtMs)} UTC and advance with the clock.`
+          : ""}
         {all.length > 0 ? ` As of ${utcClock(nowMs)} UTC.` : ""}
       </p>
     </section>

@@ -26,8 +26,11 @@ export const CHART_TESTID_PREFIX = "rpt-chart-";
 /** Largest embedded picture, in characters of its data URL (about 8 MB of PNG). */
 export const MAX_CHART_IMAGE_CHARS = 8_000_000;
 
-/** Scales tried, in order, when a picture is over the limit. */
-const DOWNSCALE_STEPS = [0.5, 0.35, 0.25] as const;
+/**
+ * Scales tried, in order, when a picture is over the limit. A chart at 75 % still reads
+ * well on a page; the last step is the smallest picture the export keeps.
+ */
+const DOWNSCALE_STEPS = [0.75, 0.5, 0.35] as const;
 
 const PNG_DATA_URL = /^data:image\/png;base64,[A-Za-z0-9+/]+=*$/;
 
