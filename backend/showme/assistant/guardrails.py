@@ -226,14 +226,21 @@ class ToolGuardReport:
         }
 
 
+# Sentinel for a leaf the text budget cannot hold: the parent drops the key or item.
+_DROP = object()
+
+
 def scan_tool_result(payload: Any, *, max_chars: int = MAX_TOOL_OUTPUT_CHARS) -> ToolGuardReport:
     """Treat a tool result as data: scan every string leaf, cap the total output.
 
     Walks dicts and lists, applies :func:`scan_untrusted` to each string leaf,
-    and stops once ``max_chars`` of text has been returned (later leaves become
-    empty and set ``truncated``). Numbers, booleans and nulls pass through. Keys
-    are kept as they are because they come from showMe's own schemas. The input
-    is never mutated.
+    and spends ``max_chars`` of text across the payload. A string that is cut
+    keeps its first characters. Once the budget is spent, string leaves are
+    dropped (a dict key is removed, a list is cut before the next row that
+    holds text) and ``truncated`` is set, so a missing value is shown as absent
+    and never as an empty string. Numbers, booleans and nulls pass through and
+    never use the budget. Keys are kept as they are because they come from
+    showMe's own schemas. The input is never mutated.
     """
     flags: set[str] = set()
     removed = 0
@@ -245,8 +252,11 @@ def scan_tool_result(payload: Any, *, max_chars: int = MAX_TOOL_OUTPUT_CHARS) ->
         nonlocal removed, truncated, leaves, budget
         if depth > MAX_TOOL_DEPTH:
             truncated = True
-            return None
+            return _DROP
         if isinstance(node, str):
+            if budget <= 0:
+                truncated = True
+                return _DROP
             leaves += 1
             report = scan_untrusted(node, max_chars=budget)
             budget -= len(report.text)
@@ -255,12 +265,27 @@ def scan_tool_result(payload: Any, *, max_chars: int = MAX_TOOL_OUTPUT_CHARS) ->
             truncated = truncated or report.truncated
             return report.text
         if isinstance(node, dict):
-            return {str(key): walk(value, depth + 1) for key, value in node.items()}
+            out: dict[str, Any] = {}
+            for key, value in node.items():
+                item = walk(value, depth + 1)
+                if item is not _DROP:
+                    out[str(key)] = item
+            return out
         if isinstance(node, (list, tuple)):
-            return [walk(value, depth + 1) for value in node]
+            items: list[Any] = []
+            for value in node:
+                if budget <= 0 and _has_text(value, depth + 1):
+                    truncated = True
+                    break
+                item = walk(value, depth + 1)
+                if item is not _DROP:
+                    items.append(item)
+            return items
         return node
 
     cleaned = walk(payload, 0)
+    if cleaned is _DROP:
+        cleaned = None
     return ToolGuardReport(
         payload=cleaned,
         flags=tuple(sorted(flags)),
@@ -268,6 +293,20 @@ def scan_tool_result(payload: Any, *, max_chars: int = MAX_TOOL_OUTPUT_CHARS) ->
         truncated=truncated,
         leaves=leaves,
     )
+
+
+
+def _has_text(node: Any, depth: int) -> bool:
+    """True when a subtree holds at least one string leaf (bounded by MAX_TOOL_DEPTH)."""
+    if depth > MAX_TOOL_DEPTH:
+        return False
+    if isinstance(node, str):
+        return True
+    if isinstance(node, dict):
+        return any(_has_text(v, depth + 1) for v in node.values())
+    if isinstance(node, (list, tuple)):
+        return any(_has_text(v, depth + 1) for v in node)
+    return False
 
 
 def plan_step_blocked(step_code: str, destructive_codes: Iterable[str] = ()) -> str | None:

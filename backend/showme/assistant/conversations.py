@@ -360,9 +360,13 @@ class ConversationStore:
 
         Aggregation runs inside SQLite (``json_each`` over each answer's ``calls``),
         so trace JSON is never loaded into Python. The result is cached under a
-        fingerprint of the saved answers (count, newest id, total trace size): a
-        new, deleted or changed answer changes the fingerprint and the next call
-        recomputes. Without the JSON1 functions the old per-answer scan is used.
+        fingerprint of the saved answers (count of answers that carry a trace, and
+        the newest id). Ids are AUTOINCREMENT, so an insert always moves the newest
+        id, and a delete moves the count. Trace JSON is never rewritten in place
+        (plan edits touch meta_json only), so the fingerprint is complete as long as
+        every delete and insert goes through this store. Each of those calls
+        ``_invalidate_usage`` as well. Without the JSON1 functions the old per-answer
+        scan is used.
         """
         with self._connect() as conn:
             fp = conn.execute(_USAGE_FINGERPRINT_SQL).fetchone()

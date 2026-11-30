@@ -32,7 +32,13 @@ from typing import Any
 from ..agents.orchestrator import set_event_sink
 from ..llm import CostEntry, CostLedger, Provider, build_default_providers, cost_for, daily_cap_usd
 from .conversations import ConversationStore
-from .guardrails import COMPLIANCE_MESSAGE, ComplianceDecision, compliance_decision, scan_untrusted
+from .guardrails import (
+    COMPLIANCE_MESSAGE,
+    ComplianceDecision,
+    compliance_decision,
+    scan_tool_result,
+    scan_untrusted,
+)
 from .grounding import (
     NARRATION_SYSTEM_PROMPT,
     Evidence,
@@ -96,40 +102,70 @@ def _now_iso() -> str:
     return datetime.now(tz=timezone.utc).isoformat()
 
 
-def _planner_evidence(res: Any, start_n: int) -> list[Evidence]:
-    """Evidence from the planner's own function legs (fan-out or single search)."""
+def _planner_evidence(res: Any, start_n: int, guard_log: list[dict[str, Any]] | None = None) -> list[Evidence]:
+    """Evidence from the planner's own function legs (fan-out or single search).
+
+    Planner output is a function result like any tool result, so it passes the
+    same guard: labels, sources, warnings and payloads are scanned, and every
+    flagged span is recorded in ``guard_log`` (stage ``planner_output``).
+    """
     search = getattr(res, "search", None) or {}
     out: list[Evidence] = []
     n = start_n
+
+    def record(code: str, report: Any) -> None:
+        if guard_log is not None and (report.flags or report.truncated):
+            guard_log.append({"stage": "planner_output", "code": code, **report.to_dict()})
+
     if search.get("kind") == "fanout":
         for ev in search.get("evidence") or []:
             if not isinstance(ev, dict):
                 continue
             rows = ev.get("rows")
             elapsed = ev.get("elapsed_ms")
+            code = str(ev.get("code") or ev.get("branch") or "?")
+            sources = []
+            for src in ev.get("sources") or []:
+                report = scan_untrusted(str(src), max_chars=500)
+                record(code, report)
+                sources.append(report.text)
             item = evidence_from_call(
                 n,
-                code=str(ev.get("code") or ev.get("branch") or "?"),
+                code=code,
                 origin="planner",
                 status=str(ev.get("status") or "ok"),
                 rows=rows if isinstance(rows, int) else None,
                 elapsed_ms=elapsed if isinstance(elapsed, (int, float)) else None,
                 as_of=str(ev.get("as_of") or ev.get("fetched_at") or "") or None,
-                sources=ev.get("sources") or [],
+                sources=sources,
                 data_mode=ev.get("data_mode"),
             )
-            item.sample = [{"label": str(t)} for t in (ev.get("top") or [])[:5]]
+            labels = []
+            for raw in (ev.get("top") or [])[:5]:
+                report = scan_untrusted(str(raw), max_chars=500)
+                record(code, report)
+                labels.append({"label": report.text})
+            item.sample = labels
+            warnings = []
+            for raw in ev.get("warnings") or []:
+                report = scan_untrusted(str(raw), max_chars=500)
+                record(code, report)
+                warnings.append(report.text)
+            item.warnings = warnings
             out.append(item)
             n += 1
     elif search.get("code"):
         data = search.get("data")
         payload = data.get("data") if isinstance(data, dict) and "data" in data else data
+        code = str(search.get("code"))
+        guarded = scan_tool_result(payload)
+        record(code, guarded)
         out.append(evidence_from_call(
             n,
-            code=str(search.get("code")),
+            code=code,
             origin="planner",
             status=str(search.get("kind") or "ok"),
-            payload=payload,
+            payload=guarded.payload,
             sources=(data or {}).get("sources") if isinstance(data, dict) else None,
             warnings=search.get("warnings") or [],
         ))
@@ -429,7 +465,7 @@ async def stream_answer(
         })
 
     evidence: list[Evidence] = []
-    for item in _planner_evidence(res, 1):
+    for item in _planner_evidence(res, 1, guard_log):
         evidence.append(item)
         yield ("function", _trace_event(item))
 
