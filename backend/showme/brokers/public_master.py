@@ -8,6 +8,7 @@ quantity, it never passes an unchecked one.
 """
 from __future__ import annotations
 
+import asyncio
 import gzip
 import time
 from collections.abc import Callable
@@ -59,20 +60,25 @@ async def load_master(
         raise BrokerError(f"{label}: instrument master unreachable ({type(exc).__name__})") from exc
     if res.status_code != 200:
         raise BrokerError(f"{label}: instrument master returned HTTP {res.status_code}")
-    body = res.content
+    # Decompressing and indexing a multi-megabyte master takes over a second of CPU: it runs
+    # in a worker thread so the event loop keeps serving other requests meanwhile.
+    index = await asyncio.to_thread(_parse_body, res.content, parse, label)
+    _cache[key] = (now, index)
+    return index
+
+
+def _parse_body(body: bytes, parse: Callable[[bytes], Any], label: str) -> Any:
     if body[:2] == _GZIP_MAGIC:
         try:
             body = gzip.decompress(body)
         except (OSError, EOFError) as exc:
             raise BrokerError(f"{label}: instrument master is not readable gzip") from exc
     try:
-        index = parse(body)
+        return parse(body)
     except BrokerError:
         raise
     except (ValueError, TypeError, KeyError, AttributeError) as exc:
         raise BrokerError(f"{label}: instrument master has an unexpected layout") from exc
-    _cache[key] = (now, index)
-    return index
 
 
 def decode_json(body: bytes, label: str) -> Any:

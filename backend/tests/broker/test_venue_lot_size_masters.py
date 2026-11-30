@@ -289,6 +289,33 @@ def test_angel_one_unexpected_layout_is_refused():
         asyncio.run(_angel(routes).instrument_meta("NSE|1|X"))
 
 
+def test_angel_one_matches_a_mixed_case_master_symbol_against_the_upper_cased_order_key():
+    # The submit route upper-cases the order symbol; the master spells some symbols in lower case.
+    routes = {angel_mod.SCRIP_MASTER_URL: (200, _raw([
+        {"token": "1234", "symbol": "Abc-Eq", "name": "ABC", "exch_seg": "NSE", "lotsize": "5"},
+    ]))}
+    meta = asyncio.run(_angel(routes).instrument_meta("NSE|1234|ABC-EQ"))
+    assert meta["lot_size"] == 5.0
+
+
+def test_shared_master_loader_parses_off_the_event_loop_thread():
+    import threading
+
+    seen: list[str] = []
+
+    def parse(body: bytes):
+        seen.append(threading.current_thread().name)
+        return {"ok": True}
+
+    routes = {"https://masters.test/x.json": (200, b"{}")}
+    index = asyncio.run(
+        public_master.load_master("test:offloop", "https://masters.test/x.json", parse, label="t",
+                                  transport=_route(routes))
+    )
+    assert index == {"ok": True}
+    assert seen and seen[0] != threading.current_thread().name
+
+
 def test_angel_one_master_unreachable_fails_closed_in_the_gate():
     with pytest.raises(HTTPException) as exc:
         asyncio.run(_enforce_venue_lot_size(_angel({}), "NSE|3045|SBIN-EQ", 1))

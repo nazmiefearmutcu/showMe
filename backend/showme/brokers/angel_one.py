@@ -50,7 +50,8 @@ def _index_scrip_master(body: bytes) -> dict[tuple[str, str, str], dict[str, Any
         symbol = str(row.get("symbol") or "").strip()
         if not (exch and token and symbol):
             continue
-        key = (exch, token, symbol)
+        # Order symbols are upper-cased before they reach the adapter, so the index is too.
+        key = (exch, token, symbol.upper())
         if key not in index:
             index[key] = {"lot_size": as_float(row.get("lotsize"))}
     return index
@@ -134,7 +135,7 @@ class AngelOneBroker(RestBroker):
             _SCRIP_MASTER_KEY, SCRIP_MASTER_URL, _index_scrip_master,
             label="angel_one", transport=self._transport,
         )
-        record = index.get((exchange.upper(), token, tradingsymbol))
+        record = index.get((exchange.upper(), token, tradingsymbol.upper()))
         if record is None:
             raise BrokerError(f"angel_one: {symbol} is not in the instrument master")
         lot = record.get("lot_size")
