@@ -24,6 +24,7 @@ import {
 } from "@/design-system";
 import { BarChart, TimeSeriesChart, type TsSeries } from "@/viz";
 import { useFunction } from "@/lib/useFunction";
+import { useDebouncedValue } from "@/lib/useDebouncedValue";
 import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
 import { downloadEvalCsv, downloadEvalHtml } from "./EVALRPT-export";
@@ -325,13 +326,40 @@ function SkippedList({ payload }: { payload: EvalPayload }) {
   );
 }
 
+function CoverCards({ payload }: { payload: EvalPayload }) {
+  const cover = payload.cover ?? null;
+  return (
+    <div style={GRID_STYLE}>
+      <StatCard label="Data source" value={cover?.data_source ?? payload.source ?? "—"} />
+      <StatCard
+        label="Date range"
+        value={
+          cover?.date_range?.start && cover?.date_range?.end
+            ? `${cover.date_range.start} to ${cover.date_range.end}`
+            : "—"
+        }
+        caption={cover ? `${fmtCount(cover.date_range.bars)} bars` : undefined}
+      />
+      <StatCard label="Costs" value={fmtCosts(cover)} />
+      <StatCard
+        label="Sample size"
+        value={fmtSampleSize(cover)}
+        caption={cover ? fmtRange(cover) : undefined}
+      />
+    </div>
+  );
+}
+
 export function EVALRPTPane({ symbol }: FunctionPaneProps) {
   const [form, setForm] = useState<EvalrptForm>({
     ...DEFAULT_EVALRPT_FORM,
     universe: symbol ? symbol.toUpperCase() : "",
   });
   const [chosen, setChosen] = useState<string | null>(null);
-  const params = useMemo(() => buildEvalrptParams(form), [form]);
+  // Typing in the universe or a parameter box only moves the request once the value settles,
+  // so each keystroke does not start a provider fetch for the whole universe.
+  const settledForm = useDebouncedValue(form, 400);
+  const params = useMemo(() => buildEvalrptParams(settledForm), [settledForm]);
   const { state, data } = useFunction<EvalPayload>({
     code: "EVALRPT",
     params,
@@ -340,7 +368,6 @@ export function EVALRPTPane({ symbol }: FunctionPaneProps) {
   const payload = data?.data as EvalPayload | undefined;
   const sections = computedSections(payload);
   const active = sections.find((s) => s.id === chosen) ?? sections[0] ?? null;
-  const cover = payload?.cover ?? null;
   const exportable = sections.length > 0;
 
   let body: ReactNode;
@@ -357,6 +384,7 @@ export function EVALRPTPane({ symbol }: FunctionPaneProps) {
   } else if (!isEvalComputed(payload.status) && sections.length === 0) {
     body = (
       <>
+        <CoverCards payload={payload} />
         <Empty
           title={evalStatusText(payload.status)}
           body={payload.reason ?? "No section could be computed. No values are shown."}
@@ -367,27 +395,7 @@ export function EVALRPTPane({ symbol }: FunctionPaneProps) {
   } else {
     body = (
       <>
-        <div style={GRID_STYLE}>
-          <StatCard
-            label="Data source"
-            value={cover?.data_source ?? payload.source ?? "—"}
-          />
-          <StatCard
-            label="Date range"
-            value={
-              cover?.date_range?.start && cover?.date_range?.end
-                ? `${cover.date_range.start} to ${cover.date_range.end}`
-                : "—"
-            }
-            caption={cover ? `${fmtCount(cover.date_range.bars)} bars` : undefined}
-          />
-          <StatCard label="Costs" value={fmtCosts(cover)} />
-          <StatCard
-            label="Sample size"
-            value={fmtSampleSize(cover)}
-            caption={cover ? fmtRange(cover) : undefined}
-          />
-        </div>
+        <CoverCards payload={payload} />
         {sections.length > 0 ? (
           <Tabs
             variant="segmented"
