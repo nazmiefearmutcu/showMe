@@ -119,3 +119,33 @@ def test_usage_route_pages_and_detail_carries_usage(client: TestClient, tmp_path
     assert detail["usage"]["calls"] == 2
     assert detail["usage"]["source"] == "saved ASK conversations only"
     assert client.get("/api/ask/tools/usage", params={"limit": 0}).status_code == 422
+
+
+def test_usage_cache_is_dropped_when_a_turn_is_deleted_then_replaced(tmp_path: Path) -> None:
+    """Delete the newest turn, then store another: the count and newest id can match the
+    old fingerprint, so the cache must be dropped by the write path itself."""
+    store = _store(tmp_path)
+    sid = store.create_session()["id"]
+    _answer(store, sid, ["DES"])
+    _answer(store, sid, ["DES"])
+    rows, _ = store.usage_rows()
+    assert rows[0]["calls"] == 2
+    store.delete_last_turn(sid)
+    rows_after_delete, cached = store.usage_rows()
+    assert cached is False
+    assert rows_after_delete[0]["calls"] == 1
+    _answer(store, sid, ["GP"])
+    rows_replaced, cached_replaced = store.usage_rows()
+    assert cached_replaced is False
+    assert {r["code"]: r["calls"] for r in rows_replaced} == {"DES": 1, "GP": 1}
+
+
+def test_usage_cache_is_dropped_when_a_session_is_deleted(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    sid = store.create_session()["id"]
+    _answer(store, sid, ["DES"])
+    assert store.usage_rows()[0][0]["calls"] == 1
+    assert store.delete_session(sid) is True
+    rows, cached = store.usage_rows()
+    assert cached is False
+    assert rows == []

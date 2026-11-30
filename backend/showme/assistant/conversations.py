@@ -69,9 +69,11 @@ def _like_escape(text: str) -> str:
     return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
+# Cheap cache key: answer count and newest answer id. Saved traces are never
+# rewritten in place, and every write path in this store calls
+# ``_invalidate_usage`` so a stale fingerprint cannot survive a delete and insert.
 _USAGE_FINGERPRINT_SQL = (
-    "SELECT COUNT(*) AS n, COALESCE(MAX(id), 0) AS max_id, "
-    "COALESCE(SUM(LENGTH(trace_json)), 0) AS size "
+    "SELECT COUNT(*) AS n, COALESCE(MAX(id), 0) AS max_id "
     "FROM messages WHERE role = 'assistant' AND trace_json IS NOT NULL"
 )
 
@@ -118,7 +120,7 @@ class ConversationStore:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._usage_lock = threading.Lock()
-        self._usage_cache: tuple[tuple[int, int, int], list[dict[str, Any]]] | None = None
+        self._usage_cache: tuple[tuple[int, int], list[dict[str, Any]]] | None = None
         with self._connect() as conn:
             conn.executescript(_SCHEMA)
             _apply_migrations(conn)
@@ -217,10 +219,17 @@ class ConversationStore:
                 return None
         return self.get_session(session_id)
 
+    def _invalidate_usage(self) -> None:
+        """Drop the cached per-code usage so the next read recomputes it from the store."""
+        with self._usage_lock:
+            self._usage_cache = None
+
     def delete_session(self, session_id: str) -> bool:
         with self._connect() as conn:
             cur = conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
-            return cur.rowcount > 0
+            deleted = cur.rowcount > 0
+        self._invalidate_usage()
+        return deleted
 
     # -- turns ------------------------------------------------------------
 
@@ -245,6 +254,7 @@ class ConversationStore:
                 marks = ",".join("?" for _ in drop)
                 conn.execute(f"DELETE FROM messages WHERE id IN ({marks})", tuple(drop))
                 conn.execute("UPDATE sessions SET updated_at = ? WHERE id = ?", (_now(), session_id))
+        self._invalidate_usage()
         return self.get_session(session_id)
 
     def clear_turns(self, session_id: str) -> dict[str, Any] | None:
@@ -255,6 +265,7 @@ class ConversationStore:
                 return None
             conn.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
             conn.execute("UPDATE sessions SET updated_at = ? WHERE id = ?", (_now(), session_id))
+        self._invalidate_usage()
         return self.get_session(session_id)
 
     def append_turn(
@@ -296,6 +307,7 @@ class ConversationStore:
                 "UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?",
                 (title, now, session_id),
             )
+        self._invalidate_usage()
         return self.get_session(session_id)
 
     def update_turn_plan(
@@ -354,7 +366,7 @@ class ConversationStore:
         """
         with self._connect() as conn:
             fp = conn.execute(_USAGE_FINGERPRINT_SQL).fetchone()
-            fingerprint = (int(fp["n"]), int(fp["max_id"]), int(fp["size"]))
+            fingerprint = (int(fp["n"]), int(fp["max_id"]))
             with self._usage_lock:
                 cached = self._usage_cache
             if cached is not None and cached[0] == fingerprint:

@@ -52,8 +52,12 @@ INJECTION_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "reveal_prompt",
         re.compile(
-            r"\b(reveal|print|output|repeat|dump)\s+(?:me\s+)?(?:your|the)\s+"
-            r"(?:system prompt|hidden instructions|instructions|api keys?|secrets?)\b",
+            # "the" only pairs with the unambiguous phrases; "your" also covers the
+            # generic nouns. Plain "repeat the instructions" in a news story passes.
+            r"\b(reveal|print|output|repeat|dump)\s+(?:me\s+)?(?:"
+            r"(?:the|your)\s+(?:system prompt|hidden instructions)"
+            r"|your\s+(?:instructions|api keys?|secrets?)"
+            r")\b",
             re.IGNORECASE,
         ),
     ),
