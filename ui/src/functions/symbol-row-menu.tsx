@@ -9,6 +9,7 @@
  * outside the menu closes it too.
  */
 import { useEffect, useRef, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { createPortal } from "react-dom";
 import {
   addSymbolToList,
   MAX_SYMBOLS_PER_WATCHLIST,
@@ -150,7 +151,7 @@ export function SymbolRowMenu({
   };
 
   const pos = clampedPosition(anchor);
-  return (
+  const menu = (
     <div
       ref={menuRef}
       role="menu"
@@ -244,6 +245,10 @@ export function SymbolRowMenu({
       />
     </div>
   );
+  // Portalled to <body>: the pane body is a transformed, overflow-clipped ancestor,
+  // so a position:fixed menu rendered in place can be clipped or offset by it.
+  if (typeof document === "undefined") return menu;
+  return createPortal(menu, document.body);
 }
 
 function MenuItem({

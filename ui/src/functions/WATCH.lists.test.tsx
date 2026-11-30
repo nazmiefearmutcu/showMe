@@ -139,9 +139,12 @@ describe("WATCH — filter, columns and CSV", () => {
     expect(
       screen.queryAllByRole("columnheader").map((h) => h.textContent ?? ""),
     ).not.toContain("Notional");
-    const saved = JSON.parse(localStorage.getItem("showme.watch.hiddenColumns") ?? "{}");
-    const activeId = Object.keys(saved)[0];
-    expect(saved[activeId]).toContain("notional");
+    // The hide choice is written after the debounce window, so wait for the stored map.
+    await waitFor(() => {
+      const saved = JSON.parse(localStorage.getItem("showme.watch.hiddenColumns") ?? "{}");
+      const activeId = Object.keys(saved)[0];
+      expect(saved[activeId]).toContain("notional");
+    });
   });
 
   it("imports a CSV file and reports added, duplicate and invalid tickers", async () => {

@@ -48,8 +48,11 @@ import {
   MAX_SYMBOLS_PER_WATCHLIST,
 } from "@/lib/watchlist";
 import {
+  DEFAULT_EQS_SORT,
+  EQS_SORT_OPTIONS,
   compileCriteria,
   newCriterion,
+  readFacetCoverage,
   readFacets,
   type Criterion,
 } from "@/lib/screener/criteria";
@@ -170,6 +173,12 @@ export function EQSPane({ code }: FunctionPaneProps) {
   const [builderOpen, setBuilderOpen] = useState(true);
   const [savedScreens, setSavedScreens] = useState<SavedScreen[]>(() => readSavedScreens());
   const [activeScreen, setActiveScreen] = useState<string | null>(null);
+  // Backend sort (`sort_by`): decides which rows the row limit keeps. Persisted per user.
+  const [sortBy, setSortBy] = usePersistentOption<string>(
+    "showme.eqs.sortBy",
+    EQS_SORT_OPTIONS.map((o) => o.key),
+    DEFAULT_EQS_SORT,
+  );
   const [saveName, setSaveName] = useState("");
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
   const [pendingReplace, setPendingReplace] = useState<string | null>(null);
@@ -194,10 +203,16 @@ export function EQSPane({ code }: FunctionPaneProps) {
     writeSavedScreens(next);
   };
 
-  const run = async (override?: { query: string; universe: string; screen: string | null }) => {
+  const run = async (override?: {
+    query: string;
+    universe: string;
+    screen: string | null;
+    sortBy?: string;
+  }) => {
     const q = override ? override.query : query;
     const u = override ? override.universe : universe;
     const screen = override ? override.screen : activeScreen;
+    const sort = override?.sortBy ?? sortBy;
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
@@ -215,6 +230,7 @@ export function EQSPane({ code }: FunctionPaneProps) {
         params: {
           query: q,
           limit,
+          sort_by: sort,
           // Session 16 BugHunt: without `live_screen` (or `deep`) the
           // backend short-circuits to `_screen_template_rows` and serves
           // five hard-coded sample rows. The dedicated EQS pane must run
@@ -412,6 +428,10 @@ export function EQSPane({ code }: FunctionPaneProps) {
   const isModeled = result?.metadata?.template === true;
   // Region / exchange / sector values the last scan reported, for the builder pickers.
   const facets = useMemo(() => readFacets(result?.metadata?.facets), [result?.metadata]);
+  const facetCoverage = useMemo(
+    () => readFacetCoverage(result?.metadata?.facet_coverage),
+    [result?.metadata],
+  );
   // Provider as-of and cache age from the backend. Modeled rows have none.
   const freshness = useMemo(() => readFreshness(result?.metadata), [result?.metadata]);
   const freshnessText = isModeled ? "" : freshnessClause(freshness);
@@ -818,6 +838,15 @@ export function EQSPane({ code }: FunctionPaneProps) {
                         <EQSCriteriaBuilder
                           criteria={criteria}
                           facets={facets}
+                          facetCoverage={facetCoverage}
+                          sortBy={sortBy}
+                          onSortByChange={(key) => {
+                            setSortBy(key);
+                            // The sort is applied by the scan, so a finished scan is re-run in the new order.
+                            if (result && !running) {
+                              void run({ query, universe, screen: activeScreen, sortBy: key });
+                            }
+                          }}
                           onChange={setCriteria}
                           onUseDsl={(dsl) => {
                             setQuery(dsl);

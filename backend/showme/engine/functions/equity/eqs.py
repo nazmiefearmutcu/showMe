@@ -140,6 +140,10 @@ def _eval(node: Any, row: dict[str, Any]) -> bool:
         v = row.get(node.field)
         if _is_missing(v):
             return False
+        if node.field == "exchange" and node.op in ("=", "==", "!=") and isinstance(v, str):
+            # Compare venues, not spellings: "NasdaqGS", "NASDAQ" and "XNAS" are one venue.
+            same = _canonical_exchange(v) == _canonical_exchange(node.value)
+            return same if node.op != "!=" else not same
         try:
             if node.op in ("=", "=="): return v == node.value
             if node.op == "!=": return v != node.value
@@ -300,6 +304,7 @@ class EQSFunction(BaseFunction):
         # Provider as-of and cache age for the rows that were scanned (live only).
         freshness = _freshness_metadata(stamps, _frame_symbols(df), live)
         facets = _facets(df) if live else {"country": [], "exchange": [], "sector": []}
+        facet_coverage = _facet_coverage(df) if live else _facet_coverage(pd.DataFrame())
         try:
             filtered = filter_dataframe(df, query)
         except Exception as e:
@@ -361,6 +366,7 @@ class EQSFunction(BaseFunction):
                     "enrichment_coverage": coverage,
                     **freshness,
                     "facets": facets,
+                    "facet_coverage": facet_coverage,
                 },
             )
         # S05 BUGHUNT B6: surface the actual universe label + size so the UI
@@ -371,6 +377,11 @@ class EQSFunction(BaseFunction):
             warnings.append(
                 "Template mode: rows are model fixtures, not live market data."
             )
+        # The sort runs before the row limit, so a limit keeps the top rows of the
+        # requested order rather than the first rows the scan happened to return.
+        filtered, sort_applied, sort_warning = _apply_sort(filtered, params.get("sort_by"))
+        if sort_warning:
+            warnings.append(sort_warning)
         # EQS#1: the pane's row limit caps the returned rows; ``matched`` keeps
         # the full count so the UI can say "N matched, showing M".
         row_limit = _row_limit(params)
@@ -393,8 +404,10 @@ class EQSFunction(BaseFunction):
                 "universe": universe_label,
                 "universe_size": len(universe),
                 "enrichment_coverage": coverage,
+                "sort_by": sort_applied,
                 **freshness,
                 "facets": facets,
+                "facet_coverage": facet_coverage,
             },
         )
 
@@ -500,7 +513,7 @@ class EQSFunction(BaseFunction):
                 stamps[str(sym).upper()] = fetch_started
             rows.append({
                 "symbol": sym,
-                "exchange": _clean_text(raw.get("fullExchangeName") or raw.get("exchange")),
+                "exchange": _canonical_exchange(raw.get("fullExchangeName") or raw.get("exchange")),
                 "sector": result.sector or raw.get("sector"),
                 "industry": result.industry or raw.get("industry"),
                 "marketCap": result.market_cap or raw.get("marketCap"),
@@ -656,7 +669,7 @@ def _normalize_raw_fields(raw: dict[str, Any]) -> dict[str, Any]:
         "sector": raw.get("sector"),
         "industry": raw.get("industry"),
         "country": raw.get("country"),
-        "exchange": _clean_text(raw.get("fullExchangeName") or raw.get("exchange")),
+        "exchange": _canonical_exchange(raw.get("fullExchangeName") or raw.get("exchange")),
     }
 
 
@@ -728,9 +741,10 @@ def _compose_live_row(
         "beta": beta,
         "country": ref.get("country") or master.get("country") or batch.get("country"),
         # Exchange: the quote record's full exchange name (e.g. "NYSE", "NasdaqGS") or its code.
-        "exchange": (
+        "exchange": _canonical_exchange(
             ref.get("exchange")
-            or _clean_text(batch.get("fullExchangeName") or batch.get("exchange"))
+            or batch.get("fullExchangeName")
+            or batch.get("exchange")
         ),
     }
 
@@ -765,6 +779,130 @@ def _clean_text(value: Any) -> str | None:
     if isinstance(value, str) and value.strip():
         return value.strip()
     return None
+
+
+# Yahoo reports an exchange two ways: the full name on the quote record ("NasdaqGS",
+# "NYSEArca") and a short code ("NMS", "NYQ", "PCX"). One value per venue keeps the
+# Exchange picker and the ``exchange = "..."`` DSL clause consistent across the batch
+# and per-symbol paths. Keys are lower-case letters only (see _canonical_exchange).
+_EXCHANGE_CANONICAL: dict[str, str] = {
+    "nms": "NASDAQ",
+    "ngs": "NASDAQ",
+    "ngm": "NASDAQ",
+    "ncm": "NASDAQ",
+    "nasdaq": "NASDAQ",
+    "nasdaqgs": "NASDAQ",
+    "nasdaqgm": "NASDAQ",
+    "nasdaqcm": "NASDAQ",
+    "nasdaqglobalselect": "NASDAQ",
+    "nyse": "NYSE",
+    "nyq": "NYSE",
+    "newyorkstockexchange": "NYSE",
+    "ase": "NYSE American",
+    "nyseamerican": "NYSE American",
+    "amex": "NYSE American",
+    "pcx": "NYSE Arca",
+    "nysearca": "NYSE Arca",
+    "bats": "Cboe BZX",
+    "bts": "Cboe BZX",
+    "bzx": "Cboe BZX",
+    "pnk": "OTC",
+    "obb": "OTC",
+    "otc": "OTC",
+    "otcmarkets": "OTC",
+    "lse": "LSE",
+    "lon": "LSE",
+    "londonstockexchange": "LSE",
+    "tyo": "TSE",
+    "jpx": "TSE",
+    "tokyo": "TSE",
+    "tor": "TSX",
+    "tsx": "TSX",
+    "xtse": "TSX",
+    "toronto": "TSX",
+    "hkg": "HKEX",
+    "hkse": "HKEX",
+    "xhkg": "HKEX",
+    "hongkong": "HKEX",
+    # ISO 10383 market identifier codes (MIC), as some reference records carry them.
+    "xnys": "NYSE",
+    "xnas": "NASDAQ",
+    "xnms": "NASDAQ",
+    "xngs": "NASDAQ",
+    "xncm": "NASDAQ",
+    "xngm": "NASDAQ",
+    "arcx": "NYSE Arca",
+    "xase": "NYSE American",
+    "batq": "Cboe BZX",
+    "xlon": "LSE",
+    "xtks": "TSE",
+    "xetr": "XETRA",
+    "xpar": "Euronext Paris",
+    "otcm": "OTC",
+    "xotc": "OTC",
+}
+
+
+def _canonical_exchange(value: Any) -> str | None:
+    """One venue label for a Yahoo exchange name or code; unknown text is kept as given."""
+    text = _clean_text(value)
+    if text is None:
+        return None
+    key = re.sub(r"[^a-z]", "", text.lower())
+    return _EXCHANGE_CANONICAL.get(key, text)
+
+
+# Sort keys the EQS sort control sends (seed ``sort_by`` options) mapped to the row
+# column and direction. ``matched_score`` keeps the scan order, since no score is
+# computed. Any other key, or a key whose column the scan did not return, is reported
+# as a warning instead of being applied silently.
+EQS_SORT_KEYS: dict[str, tuple[str, bool]] = {
+    "market_cap_desc": ("marketCap", False),
+    "pe_asc": ("pe", True),
+    "div_yield_desc": ("dividend_yield", False),
+}
+_EQS_SCAN_ORDER_KEYS = frozenset({"matched_score"})
+
+
+def _apply_sort(df: pd.DataFrame, sort_by: Any) -> tuple[pd.DataFrame, str | None, str | None]:
+    """Sort the matched rows by ``sort_by``. Returns (frame, applied key, warning)."""
+    key = _clean_text(sort_by)
+    if key is None or key in _EQS_SCAN_ORDER_KEYS:
+        return df, None, None
+    spec = EQS_SORT_KEYS.get(key)
+    if spec is None:
+        return df, None, f"Sort '{key}' is not supported; rows keep the scan order."
+    column, ascending = spec
+    if column not in df.columns:
+        return df, None, (
+            f"Sort '{key}' needs the {column} field, which this scan did not return; "
+            "rows keep the scan order."
+        )
+    if df.empty:
+        return df, key, None
+    numeric = pd.to_numeric(df[column], errors="coerce")
+    if column == "pe":
+        # A loss-making company has no meaningful P/E. A negative value must not
+        # rank as the "lowest P/E", so non-positive values sort with the missing ones.
+        numeric = numeric.where(numeric > 0)
+    ordered = (
+        df.assign(_eqs_sort=numeric)
+        .sort_values("_eqs_sort", ascending=ascending, na_position="last", kind="mergesort")
+        .drop(columns="_eqs_sort")
+    )
+    return ordered, key, None
+
+
+def _facet_coverage(df: pd.DataFrame) -> dict[str, dict[str, int]]:
+    """How many scanned rows reported each facet, so the picker can say what is missing."""
+    total = int(len(df))
+    out: dict[str, dict[str, int]] = {}
+    for column in _FACET_COLUMNS:
+        reported = 0
+        if column in df.columns:
+            reported = sum(1 for value in df[column].tolist() if _clean_text(value))
+        out[column] = {"reported": int(reported), "rows": total}
+    return out
 
 
 def _iso_utc(epoch_s: float) -> str:

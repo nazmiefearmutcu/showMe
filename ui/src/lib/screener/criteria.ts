@@ -66,7 +66,7 @@ export const CRITERION_FIELDS: readonly CriterionField[] = [
     label: "Exchange",
     dsl: "exchange",
     kind: "text",
-    unit: "exchange name or code, e.g. NYSE",
+    unit: "exchange name, code or MIC, e.g. NYSE or NasdaqGS",
   },
 ];
 
@@ -124,8 +124,14 @@ const SUFFIX: Record<string, number> = { K: 1e3, M: 1e6, B: 1e9, T: 1e12 };
  * anything else so the caller can name the bad criterion.
  */
 export function parseCriterionNumber(input: string, allowSuffix: boolean): number | null {
-  const text = input.trim().replace(/,/g, "");
-  if (!text) return null;
+  const raw = input.trim();
+  if (!raw) return null;
+  // A comma is accepted only as thousands grouping ("1,000", "12,345.5"). Read as
+  // a separator everywhere, a decimal comma ("1,5") would silently become 15.
+  if (raw.includes(",") && !/^-?\d{1,3}(,\d{3})+(\.\d+)?$/.test(raw.replace(/[KMBTkmbt]$/, ""))) {
+    return null;
+  }
+  const text = raw.replace(/,/g, "");
   const m = /^(-?\d+(?:\.\d+)?|-?\.\d+)([KMBTkmbt])?$/.exec(text);
   if (!m) return null;
   if (m[2] && !allowSuffix) return null;
@@ -223,6 +229,70 @@ export interface ScreenerFacets {
 }
 
 export const EMPTY_FACETS: ScreenerFacets = { country: [], exchange: [], sector: [] };
+
+/** How many scanned rows reported a facet, out of how many rows were scanned. */
+export interface FacetCount {
+  reported: number;
+  rows: number;
+}
+
+/** Per-facet coverage from the scan metadata; null when the scan did not report it. */
+export type FacetCoverage = Record<UniversePickerField, FacetCount | null>;
+
+export const EMPTY_FACET_COVERAGE: FacetCoverage = { country: null, exchange: null, sector: null };
+
+/** Reads `facet_coverage` from a response's metadata, dropping anything malformed. */
+export function readFacetCoverage(raw: unknown): FacetCoverage {
+  const out: FacetCoverage = { ...EMPTY_FACET_COVERAGE };
+  if (!raw || typeof raw !== "object") return out;
+  for (const key of UNIVERSE_PICKER_FIELDS) {
+    const entry = (raw as Record<string, unknown>)[key];
+    if (!entry || typeof entry !== "object") continue;
+    const { reported, rows } = entry as Record<string, unknown>;
+    if (
+      typeof reported === "number" &&
+      typeof rows === "number" &&
+      Number.isFinite(reported) &&
+      Number.isFinite(rows) &&
+      reported >= 0 &&
+      rows >= reported
+    ) {
+      out[key] = { reported, rows };
+    }
+  }
+  return out;
+}
+
+/**
+ * The line under a picker that says what the last scan could and could not tell
+ * us. Null when every row reported the facet. A picker whose values come from the
+ * scan never shows an invented option, and a partial report says how many rows
+ * it covers.
+ */
+export function pickerCoverageNote(
+  values: readonly string[],
+  count: FacetCount | null,
+): string | null {
+  if (count == null) return values.length === 0 ? "run a screen to list values" : null;
+  // A scan ran but returned no rows: there is nothing to list, and running it again is not the fix.
+  if (count.rows === 0) return "the last scan matched no rows";
+  if (count.reported === 0) return "no scanned row reported this field";
+  if (count.reported < count.rows) {
+    const missing = count.rows - count.reported;
+    return `${count.reported} of ${count.rows} rows report this field; the other ${missing} match no value here`;
+  }
+  return null;
+}
+
+/** Sort keys the screener's sort control sends as `sort_by`. Mirrors EQS_SORT_KEYS in the backend. */
+export const EQS_SORT_OPTIONS: ReadonlyArray<{ key: string; label: string }> = [
+  { key: "market_cap_desc", label: "Market cap, largest first" },
+  { key: "pe_asc", label: "P/E, lowest first" },
+  { key: "div_yield_desc", label: "Dividend yield, highest first" },
+  { key: "matched_score", label: "Scan order" },
+];
+
+export const DEFAULT_EQS_SORT = "market_cap_desc";
 
 /** Reads the facet lists from a response's metadata, dropping anything malformed. */
 export function readFacets(raw: unknown): ScreenerFacets {

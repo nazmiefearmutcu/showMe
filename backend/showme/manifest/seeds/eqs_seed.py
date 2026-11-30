@@ -82,7 +82,8 @@ def eqs() -> FunctionManifest:
                 control=ControlKind.SELECT,
                 required=False,
                 description="Sort key for the result table.",
-                options=["matched_score", "market_cap_desc", "pe_asc", "div_yield_desc", "change_pct_desc"],
+                # Keys the handler applies (engine/functions/equity/eqs.py EQS_SORT_KEYS).
+                options=["matched_score", "market_cap_desc", "pe_asc", "div_yield_desc"],
             ),
             InputSpec(
                 name="live_screen",
