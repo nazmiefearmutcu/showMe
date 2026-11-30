@@ -40,7 +40,7 @@ import {
   gridCsvFilename,
   type GridCsvColumn,
 } from "@/design-system/grid-csv";
-import { usePersistentNumber, usePersistentOption } from "./function-control-state";
+import { usePersistentNumber, usePersistentOption, usePersistentString } from "./function-control-state";
 import { NumberField } from "./DDM";
 import type { FunctionPaneProps } from "./registry-types";
 
@@ -126,6 +126,9 @@ export function DCFSPane({ code, symbol }: FunctionPaneProps) {
   // Margin sampling is off until a base FCFE margin is entered (0 = off).
   const [marginBase, setMarginBase] = usePersistentNumber("showme.dcfs.marginBase", 0);
   const [mcMarginSd, setMcMarginSd] = usePersistentNumber("showme.dcfs.mcMarginSd", 0);
+  // Margin centre for the sampled margin, stored as text so "" can mean "same as the base margin".
+  const [mcMarginMeanText, setMcMarginMeanText] = usePersistentString("showme.dcfs.mcMarginMean", "");
+  const mcMarginMean = parseMarginMean(mcMarginMeanText);
   const [mcSamples, setMcSamples] = usePersistentOption<number>(
     "showme.dcfs.mcSamples",
     SAMPLE_IDS,
@@ -138,11 +141,17 @@ export function DCFSPane({ code, symbol }: FunctionPaneProps) {
       mc_growth_sd: mcSd,
       mc_samples: mcSamples,
       mc_seed: SIM_SEED,
-      ...(marginBase > 0 ? { margin_base: marginBase, mc_margin_sd: mcMarginSd } : {}),
+      ...(marginBase > 0
+        ? {
+            margin_base: marginBase,
+            mc_margin_sd: mcMarginSd,
+            ...(mcMarginMean != null ? { mc_margin_mean: mcMarginMean } : {}),
+          }
+        : {}),
       ...(wacc > 0 ? { wacc } : {}),
       ...(fcfe > 0 ? { fcfe } : {}),
     }),
-    [years, wacc, fcfe, mcSd, mcSamples, marginBase, mcMarginSd],
+    [years, wacc, fcfe, mcSd, mcSamples, marginBase, mcMarginSd, mcMarginMean],
   );
   const { state, data, error, refetch } = useFunction<DCFSData>({
     code,
@@ -290,6 +299,8 @@ export function DCFSPane({ code, symbol }: FunctionPaneProps) {
         onMarginBase={setMarginBase}
         marginSd={mcMarginSd}
         onMarginSd={setMcMarginSd}
+        marginMean={mcMarginMean}
+        onMarginMean={(v) => setMcMarginMeanText(String(v))}
         samples={mcSamples}
         onSamples={setMcSamples}
         asOf={payload?.as_of ?? null}
@@ -379,6 +390,8 @@ function SimulationBand({
   onMarginBase,
   marginSd,
   onMarginSd,
+  marginMean,
+  onMarginMean,
   samples,
   onSamples,
   asOf,
@@ -392,6 +405,8 @@ function SimulationBand({
   onMarginBase: (v: number) => void;
   marginSd: number;
   onMarginSd: (v: number) => void;
+  marginMean: number | null;
+  onMarginMean: (v: number) => void;
   samples: number;
   onSamples: (v: number) => void;
   asOf: string | null;
@@ -451,6 +466,15 @@ function SimulationBand({
             max={1}
             step={0.005}
             onCommit={onMarginSd}
+          />
+          <NumberField
+            label="margin mean"
+            ariaLabel="Margin mean for the simulation band"
+            value={marginMean ?? marginBase}
+            min={-1}
+            max={1}
+            step={0.005}
+            onCommit={onMarginMean}
           />
           <SegmentedControl
             label="draws"
@@ -725,6 +749,13 @@ function fmtPct(v: unknown): string {
 function fmtSignedPct(v: number): string {
   if (!Number.isFinite(v)) return "—";
   return `${v >= 0 ? "+" : ""}${v.toFixed(2)}%`;
+}
+
+/** Parses the stored margin centre; "" or a non-finite value means "use the base margin". */
+function parseMarginMean(text: string): number | null {
+  if (text.trim() === "") return null;
+  const n = Number(text);
+  return Number.isFinite(n) ? n : null;
 }
 
 function SectionTitle({ children }: { children: string }) {
