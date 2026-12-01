@@ -11,6 +11,8 @@
  * not state.
  */
 import {
+  gridNode,
+  gridTile,
   leaf,
   loadWorkspace,
   split,
@@ -57,6 +59,17 @@ function macroTree(): WorkspaceNode {
   );
 }
 
+/** A 12-column free-form grid of pane tiles; drag and resize are on the tiles themselves. */
+function freeGridTree(): WorkspaceNode {
+  return gridNode([
+    gridTile("WEI", { x: 0, y: 0, w: 6, h: 4 }),
+    gridTile("WCRS", { x: 6, y: 0, w: 6, h: 4 }),
+    gridTile("GLCO", { x: 0, y: 4, w: 6, h: 4 }),
+    gridTile("TOP", { x: 6, y: 4, w: 6, h: 4 }),
+    gridTile("ECO", { x: 0, y: 8, w: 12, h: 4 }),
+  ]);
+}
+
 export const BUILTIN_PRESETS: BuiltinPreset[] = [
   {
     id: "markets-overview",
@@ -75,6 +88,12 @@ export const BUILTIN_PRESETS: BuiltinPreset[] = [
     label: "Macro Watch",
     description: "WEI + WCRS + GLCO + ECO (cross-asset macro grid)",
     build: macroTree,
+  },
+  {
+    id: "free-grid",
+    label: "Free-form grid",
+    description: "Drag and resize tiles on a 12-column grid (no seeded data)",
+    build: freeGridTree,
   },
   {
     // Canonical default/HOME desk (UI-finish wave F, 2026-09-09): the

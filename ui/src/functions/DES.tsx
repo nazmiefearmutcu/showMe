@@ -22,7 +22,7 @@ import {
   StatusDivider,
 } from "@/design-system";
 import { useFunction } from "@/lib/useFunction";
-import { useTickFlash } from "@/design-system";
+import { ResizableChartFrame, useTickFlash } from "@/design-system";
 import { tickFlashClass } from "@/lib/tick-flash";
 import { defaultSymbolForFunction } from "@/lib/symbols";
 import { useLiveQuote, type TransportState } from "@/lib/market-data";
@@ -30,7 +30,7 @@ import { SymbolBar } from "@/shell/SymbolBar";
 import { Chart } from "@/chart/Chart";
 import type { Bar } from "@/chart/types";
 import { sidecarFetch } from "@/lib/sidecar";
-import { FunctionControlGroup, LoadStatePill, RefreshButton } from "./function-controls";
+import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import { XSenChip } from "./XSenChip";
 import type { FunctionPaneProps } from "./registry-types";
 import {
@@ -39,10 +39,13 @@ import {
   formatNumber,
   formatPercent,
   formatCompactNumber,
+  formatRowCurrency,
 } from "@/lib/format";
 import { safeHref } from "@/lib/safe-href";
+import { useChartTrading } from "./useChartTrading";
+import { DESOverview, type DESOverviewPayload } from "./DESOverview";
 
-interface DESData {
+interface DESData extends DESOverviewPayload {
   status?: string;
   reason?: string;
   nextAction?: string;
@@ -108,8 +111,10 @@ const isCryptoProfile = (data?: DESData) =>
 // previous ~6 bespoke local formatters were removed in the page-by-page pass.
 const fmtNum = (n?: number | null) => formatNumber(n, 2);
 
-const fmtMcap = (n?: number | null) =>
-  formatCurrency(n, { compact: true, fractionDigits: 2 });
+// A listing's market cap is in the listing currency. A non-USD code is shown in that code and
+// never converted; USD (or no code) follows the display currency.
+const fmtMcap = (n?: number | null, currency?: string | null) =>
+  formatRowCurrency(n, currency, { compact: true, fractionDigits: 2 });
 
 const fmtPct = (n?: number | null) => formatPercent(n, { digits: 2 });
 
@@ -168,6 +173,10 @@ function filterMissingTerms(
  */
 
 const DAY_MS = 86_400_000;
+/** Default height of the price chart under the quote header: a share of the
+ *  window, so it is not a strip on a large screen. The user's own size (the
+ *  frame is resizable) is remembered and wins. */
+const DES_CHART_FIT = { vh: 0.42, max: 900, min: 300 };
 
 interface IndexProfile {
   name: string;
@@ -399,8 +408,7 @@ export function DESPane({ code, symbol }: FunctionPaneProps) {
     typeof profile?.change_24h === "number" && Number.isFinite(profile.change_24h)
       ? profile.change_24h
       : null;
-  const change =
-    last != null && prev != null ? last - prev : change24h;
+  const change = last != null && prev != null ? last - prev : change24h;
   // S12 alignment (HP/GP already migrated): the prior `hasLive` flag was
   // derived from `payloadStatus === "ok"`, which is the same misleading
   // "real-time session" wording HP shipped before S12. Replace with the
@@ -410,6 +418,11 @@ export function DESPane({ code, symbol }: FunctionPaneProps) {
     enabled: !!effectiveSymbol,
   });
   const transportState: TransportState = liveQuote.transportState;
+  const chartTrading = useChartTrading(
+    code.toUpperCase(),
+    effectiveSymbol,
+    liveQuote.lastTick?.price ?? liveQuote.snapshot?.price ?? null,
+  );
   const snapshotOnly = payloadStatus === "ok" && last != null && transportState === "idle";
   const indexInstrument = isIndexInstrument(effectiveSymbol, profile);
   const indexName = INDEX_PROFILES[effectiveSymbol.toUpperCase()]?.name;
@@ -484,12 +497,7 @@ export function DESPane({ code, symbol }: FunctionPaneProps) {
               ) : (
                 <LoadStatePill state={state} status={payloadStatus} />
               )}
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                disabled={!effectiveSymbol}
-                title="Refresh description"
-              />
+
             </FunctionControlGroup>
           }
         />
@@ -525,13 +533,24 @@ export function DESPane({ code, symbol }: FunctionPaneProps) {
               currency={profile?.currency}
             />
             <div style={stripChartStyle}>
-              <Chart
-                symbol={effectiveSymbol}
-                compact
-                height={170}
-                layoutScope={code.toUpperCase()}
-                initialInterval="1D"
-              />
+              <ResizableChartFrame
+                storageId={`${code.toUpperCase()}.price`}
+                defaultHeight={DES_CHART_FIT}
+                minWidth={360}
+                minHeight={220}
+                style={chartFrameStyle}
+                ariaLabel="Resize price chart"
+              >
+                <Chart
+                  symbol={effectiveSymbol}
+                  compact
+                  fill
+                  layoutScope={code.toUpperCase()}
+                  initialInterval="1D"
+                  {...chartTrading.chartProps}
+                />
+                {chartTrading.overlay}
+              </ResizableChartFrame>
             </div>
           </div>
         )}
@@ -842,6 +861,16 @@ function DESView({ data, symbol }: { data?: DESData; symbol: string }) {
           ) : null}
         </div>
       ) : null}
+
+      {!crypto ? (
+        <DESOverview
+          overview={data}
+          currency={data.currency}
+          last={data.regularMarketPrice ?? data.currentPrice ?? data.price ?? null}
+          low52={data.fiftyTwoWeekLow ?? null}
+          high52={data.fiftyTwoWeekHigh ?? null}
+        />
+      ) : null}
     </div>
   );
 }
@@ -951,7 +980,7 @@ function EquityMetrics({ data }: { data: DESData }) {
   // Missing-data density (owner, 2026-09-17): cells the provider left empty
   // are dropped, not rendered as "-" cards. All-missing -> no strip at all.
   const shown: MetricDef[] = filterMissing([
-    { label: "Market cap", value: fmtMcap(marketCap), tone: "accent" },
+    { label: "Market cap", value: fmtMcap(marketCap, data.currency), tone: "accent" },
     { label: "P/E (TTM)", value: fmtNum(data.trailingPE) },
     { label: "Forward P/E", value: fmtNum(data.forwardPE) },
     {
@@ -1157,6 +1186,13 @@ const symbolStripStyle: CSSProperties = {
 
 // Full-width row inside the wrapped header strip: the compact engine chart
 // sits under the ticker/quote row.
+/* Pure resize chrome — the chart engine paints its own surface. */
+const chartFrameStyle: CSSProperties = {
+  position: "relative",
+  boxSizing: "border-box",
+  overflow: "hidden",
+};
+
 const stripChartStyle: CSSProperties = {
   flexBasis: "100%",
   width: "100%",

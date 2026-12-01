@@ -124,8 +124,60 @@ def osa() -> FunctionManifest:
                     DataMode.DELAYED_REFERENCE.value,
                 ],
             ),
+            InputSpec(
+                name="view",
+                label="View",
+                control=ControlKind.SELECT,
+                required=False,
+                description="Strategy analysis, or the intraday short-ATM-straddle simulation on real bars and chain IV.",
+                options=["strategy", "straddle_sim"],
+            ),
+            InputSpec(
+                name="straddle_expiry",
+                label="Straddle expiry",
+                control=ControlKind.TEXT,
+                required=False,
+                description="Listed expiry (YYYY-MM-DD) for the straddle simulation; empty uses the nearest listed expiry.",
+            ),
+            InputSpec(
+                name="straddle_threshold",
+                label="Re-centre move",
+                control=ControlKind.NUMBER,
+                required=False,
+                description="Spot move from the strike (decimal) that closes and reopens the straddle.",
+                min=0.001,
+                max=0.2,
+                step=0.001,
+                unit="decimal",
+            ),
+            InputSpec(
+                name="straddle_slippage",
+                label="Slippage per leg",
+                control=ControlKind.NUMBER,
+                required=False,
+                description="Cost per leg as a fraction of its premium, charged on entry and exit.",
+                min=0.0,
+                max=0.05,
+                step=0.001,
+                unit="decimal",
+            ),
+            InputSpec(
+                name="straddle_window_days",
+                label="Window (days)",
+                control=ControlKind.NUMBER,
+                required=False,
+                description="Trading window of 5-minute underlying bars ending now.",
+                min=1,
+                max=5,
+                step=1,
+                unit="days",
+            ),
         ],
         defaults={
+            "view": "strategy",
+            "straddle_threshold": 0.01,
+            "straddle_slippage": 0.0,
+            "straddle_window_days": 1,
             "model": "bsm",
             "risk_free": 0.045,
             "dividend_yield": 0.015,
@@ -204,8 +256,9 @@ def osa() -> FunctionManifest:
             ],
         ),
         methodology=(
-            "OSA prices each leg under the chosen model (BSM / Black76 / "
-            "Bachelier), then sums the leg-level premiums and Greeks "
+            "OSA prices each leg under Black-Scholes-Merton with its own IV "
+            "(entered, or solved from a market price), then sums the leg-level "
+            "premiums and per-share Greeks "
             "weighted by side (+1 for long, -1 for short) × quantity. "
             "The payoff at expiry is built by sampling underlying values "
             "across the chosen multiplier band of spot, computing the "

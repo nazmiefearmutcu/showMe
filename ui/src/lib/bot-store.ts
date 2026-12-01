@@ -37,6 +37,15 @@ export interface BotRecord {
   symbol: string;
   timeframe: "1m" | "5m" | "15m" | "1h" | "4h" | "1d";
   tick_interval_seconds: number;
+  /**
+   * Per-bot risk caps in quote currency. null or absent means no cap.
+   * `max_daily_loss` halts new entries for the local day once realised net
+   * loss reaches it; `max_order_value` refuses an entry whose notional exceeds it.
+   */
+  max_daily_loss?: number | null;
+  max_order_value?: number | null;
+  /** Server-owned: local date (YYYY-MM-DD) on which the daily loss cap tripped. */
+  risk_halt_date?: string | null;
   mode: "shadow" | "live";
   enabled: boolean;
   last_processed_event: SignalEntry | null;
@@ -96,6 +105,19 @@ const _BLANK_BOT = (): Omit<BotRecord, "id" | "created_at" | "updated_at" | "las
   engine: KAOS_ENGINE_ID,
   venues: kaosDefaultVenues(),
 });
+
+/**
+ * Parse a risk-cap input. Empty means "no cap" (null, which clears a stored
+ * cap). A positive finite number is the cap. Anything else is rejected so a
+ * typo can never be saved as a silent cap of zero or none.
+ */
+export function parseRiskCap(raw: string): { ok: true; value: number | null } | { ok: false } {
+  const text = raw.trim();
+  if (text === "") return { ok: true, value: null };
+  const value = Number(text);
+  if (!Number.isFinite(value) || value <= 0) return { ok: false };
+  return { ok: true, value };
+}
 
 interface BotStoreShape {
   bots: BotMeta[];

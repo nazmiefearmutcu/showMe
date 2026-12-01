@@ -88,6 +88,8 @@ function livePayload() {
   return envelope({
     status: "ok",
     symbol: "SPY",
+    // The backend declares the underlying's currency; a US-listed chain is USD.
+    currency: "USD",
     spot: 610,
     expiries: ["2026-07-17"],
     rows: liveRows,

@@ -19,6 +19,7 @@ ladder, exactly as the manifest's
 from __future__ import annotations
 
 import asyncio
+import math
 from datetime import datetime, timezone
 from typing import Any
 
@@ -27,9 +28,13 @@ import numpy as np
 
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import AssetClass, Instrument
+from showme.engine.quantlab import microstructure
 
 _SPOT_DEPTH_URL = "https://api.binance.com/api/v3/depth"
 _SPOT_KLINES_URL = "https://api.binance.com/api/v3/klines"
+_SPOT_AGG_TRADES_URL = "https://api.binance.com/api/v3/aggTrades"
+_TRADES_DEFAULT_LIMIT = 500
+_TRADES_MAX_LIMIT = 1000
 
 _FIELD_DICTIONARY: dict[str, str] = {
     "as_of": "UTC time the depth request was sent. Binance depth has no server timestamp, so the snapshot was taken no earlier than this. Null when no depth request was sent.",
@@ -48,6 +53,16 @@ _FIELD_DICTIONARY: dict[str, str] = {
     "kyle_lambda_proxy": "Kyle's lambda: OLS slope of 1-interval log return on signed dollar taker flow (log-return per USD; estimated from klines, not tick data). Larger magnitude = more price impact per USD.",
     "kyle_lambda_intercept": "OLS intercept of the same regression (average log return per interval at zero net flow).",
     "kyle_lambda_r2": "R-squared of the Kyle regression; low values mean flow explains little of the return.",
+    "walk": "Pre-trade slippage walk over the fetched snapshot (crypto only). Present only when walk_size is requested. Null when not requested.",
+    "walk.side": "buy walks the asks; sell walks the bids.",
+    "walk.size": "Order size in base units the walk fills.",
+    "walk.avg_fill": "Average fill price over the levels consumed; null when no depth.",
+    "walk.slippage_bps": "Average fill against the touch: sign * (avg_fill - touch) / touch * 10000, positive = worse fill.",
+    "walk.levels_used": "Price levels consumed by the walk.",
+    "walk.filled": "Base units filled from displayed depth.",
+    "walk.unfilled": "Base units the displayed depth could not fill; status exceeds_displayed_depth when above zero.",
+    "walk.depth_total": "Total displayed size on the walked side (levels fetched per side).",
+    "walk.curve": "Size-to-depth curve: for each displayed level, the cumulative size and the slippage a fill of that size would carry.",
     "kyle_lambda_bps_per_1m_usd": "Price impact in bps per $1M of net taker flow = lambda * 1,000,000 * 10,000.",
 }
 
@@ -87,6 +102,25 @@ class MICROFunction(BaseFunction):
         # Only crypto (Binance) exposes a real L2 depth feed in our adapter set.
         # Anything else is explicit_unavailable — never a synthetic ladder.
         if instrument.asset_class != AssetClass.CRYPTO:
+            is_trades = str(params.get("mode") or "").strip().lower() == "trades"
+            # Equities have no free L2 feed, but the live quote carries a real
+            # top-of-book bid/ask. Serve it as an honest L1 card (no sizes, no
+            # synthetic levels); a failed or template quote keeps the explicit
+            # unavailable state below.
+            if instrument.asset_class == AssetClass.EQUITY and not is_trades:
+                l1 = await _equity_l1_result(self.code, instrument, sym)
+                if l1 is not None:
+                    return l1
+            reason = (
+                "No free public trade feed is wired for this asset class; the tape is Binance spot only."
+                if is_trades
+                else "No L2 depth provider is configured for this asset class."
+            )
+            warning = (
+                "Time and sales is only available for crypto (Binance spot) in the local provider set."
+                if is_trades
+                else "L2 order-book depth is only available for crypto (Binance) in the local provider set."
+            )
             return FunctionResult(
                 code=self.code,
                 instrument=instrument,
@@ -94,12 +128,23 @@ class MICROFunction(BaseFunction):
                     sym,
                     data_mode="explicit_unavailable",
                     status="empty",
-                    reason="No L2 depth provider is configured for this asset class.",
+                    reason=reason,
                     next_action="Open this symbol in the QUOTE/GP pane for top-of-book pricing, "
                     "or pick a Binance spot pair (e.g. BTCUSDT) for full L2 microstructure.",
                 ),
                 sources=["binance"],
-                warnings=["L2 order-book depth is only available for crypto (Binance) in the local provider set."],
+                warnings=[warning],
+            )
+
+        # Time & sales mode: the same handler serves the recent-trades tape so
+        # the pane needs no new function code. Cheap single REST call (aggTrades).
+        if str(params.get("mode") or "").strip().lower() == "trades":
+            return await _recent_trades_result(
+                self.code,
+                instrument,
+                sym,
+                limit=_normalize_trades_limit(params.get("trade_limit")),
+                timeout=float(params.get("timeout", 8) or 8),
             )
 
         depth_limit = _normalize_depth_limit(
@@ -287,6 +332,12 @@ class MICROFunction(BaseFunction):
             kyle_warning = f"binance klines status {getattr(klines, 'status_code', '??')}"
 
         warnings = [kyle_warning] if kyle_warning else []
+        walk = _slippage_walk(raw_bids, raw_asks, depth_limit, params)
+        if walk is not None and walk.get("status") == "exceeds_displayed_depth":
+            warnings.append(
+                f"walk size exceeds the {depth_limit} levels per side fetched: "
+                f"{walk['unfilled']:g} base units unfilled, the fill shown is partial."
+            )
 
         return FunctionResult(
             code=self.code,
@@ -345,6 +396,7 @@ class MICROFunction(BaseFunction):
                 ),
                 "kyle_lambda_scaled_equation": "bps per $1M = lambda * 1,000,000 * 10,000",
                 "top10_imbalance": depth_table[1]["imbalance"] if len(depth_table) > 1 else None,
+                "walk": walk,
                 "methodology": (
                     "Snapshot of the Binance spot L2 order book "
                     "(GET /api/v3/depth?symbol={SYMBOL}&limit={depth_levels}). "
@@ -376,6 +428,278 @@ class MICROFunction(BaseFunction):
                 "methodology": "binance_spot_l2_microstructure_v3",
             },
         )
+
+
+# Upper bound for the equity quote lookup so a slow provider cannot hang MICRO.
+_L1_QUOTE_TIMEOUT_S = 8.0
+
+
+def _finite_positive(value: Any) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(number) or number <= 0:
+        return None
+    return number
+
+
+async def _equity_l1_result(code: str, instrument: Instrument, sym: str) -> FunctionResult | None:
+    """Top-of-book (L1) card for an equity from the live quote snapshot.
+
+    Returns None whenever a clean two-sided quote is not available (provider
+    error, template fallback, missing or crossed bid/ask), so the caller falls
+    back to the explicit_unavailable payload. Sizes are never fabricated: the
+    quote carries prices only, so each side has a single level with size None.
+    """
+    from showme import quotes
+
+    try:
+        snap = await asyncio.wait_for(
+            quotes.fetch_quote_snapshot(sym), timeout=_L1_QUOTE_TIMEOUT_S
+        )
+    except Exception:  # noqa: BLE001 - provider failure or timeout means no L1
+        return None
+    if not isinstance(snap, dict):
+        return None
+    source = str(snap.get("source") or "")
+    if not source or source == "showme_quote_template":
+        return None
+    bid = _finite_positive(snap.get("bid"))
+    ask = _finite_positive(snap.get("ask"))
+    if bid is None or ask is None or ask < bid:
+        return None
+    mid = (bid + ask) / 2
+    spread = ask - bid
+    spread_bps = (spread / mid) * 10_000 if mid else None
+    # as_of is the provider's observation time of the quote (ASOF-3). It is None
+    # when the provider published none; the retrieval clock is reported apart.
+    observed = snap.get("as_of")
+    as_of = str(observed) if observed else None
+    retrieved_at = str(snap.get("fetched_at") or datetime.now(timezone.utc).isoformat())
+    warning = (
+        "Level 2 depth needs a broker feed; this is the top-of-book quote only "
+        f"(source: {source}). Sizes and depth levels are not available."
+    )
+    payload = _unavailable_microstructure(
+        sym,
+        data_mode="l1_quote_only",
+        status="ok",
+        reason="top-of-book quote only",
+        next_action="Connect a broker with Level 2 depth to see the full book.",
+        as_of=as_of,
+    )
+    payload.update(
+        {
+            "bids": [{"price": bid, "size": None}],
+            "asks": [{"price": ask, "size": None}],
+            "best_bid": bid,
+            "best_ask": ask,
+            "mid": mid,
+            "spread": spread,
+            "spread_bps": spread_bps,
+            "microprice": None,
+            "imbalance": None,
+            "top10_imbalance": None,
+            "level_mode": "L1",
+            "quote_source": source,
+            "methodology": (
+                "Top-of-book quote from the live equity snapshot. Mid = (bid + ask) / 2, "
+                "spread_bps = spread / mid * 10000. No sizes are published by this feed, "
+                "so imbalance and microprice are not computed."
+            ),
+            "retrieved_at": retrieved_at,
+            "cards": {"symbol": sym, "bid": bid, "ask": ask, "spread_bps": spread_bps,
+                      "data_mode": "l1_quote_only", "as_of": as_of, "source": source},
+            "provider_notes": [warning],
+        }
+    )
+    return FunctionResult(
+        code=code,
+        instrument=instrument,
+        data=payload,
+        sources=[source],
+        warnings=[warning],
+        metadata={"book_levels": 2, "depth_limit": 1, "level_mode": "L1"},
+    )
+
+
+def _normalize_trades_limit(raw: Any) -> int:
+    try:
+        value = int(raw)
+    except Exception:
+        value = _TRADES_DEFAULT_LIMIT
+    return max(1, min(value, _TRADES_MAX_LIMIT))
+
+
+def parse_agg_trades(rows: Any) -> list[dict[str, Any]]:
+    """Normalise Binance aggTrades rows (a=id, p=price, q=qty, T=time ms, m=buyer is maker).
+
+    A buyer-maker print was initiated by a seller (taker sell). Malformed,
+    non-finite or non-positive rows are dropped, never zero-filled.
+    """
+    out: list[tuple[int, dict[str, Any]]] = []
+    if not isinstance(rows, list):
+        return []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        try:
+            agg_id = int(row["a"])
+            price = float(row["p"])
+            size = float(row["q"])
+            stamp = int(row["T"])
+            buyer_is_maker = row["m"]
+        except (KeyError, TypeError, ValueError):
+            continue
+        # The side is only trusted when Binance sends a real boolean; a string
+        # such as "false" would otherwise be read as truthy and flip the side.
+        if not isinstance(buyer_is_maker, bool):
+            continue
+        if not (math.isfinite(price) and math.isfinite(size)):
+            continue
+        if price <= 0 or size <= 0:
+            continue
+        out.append(
+            (
+                agg_id,
+                {
+                    "id": str(agg_id),
+                    "t": stamp,
+                    "price": price,
+                    "size": size,
+                    "side": "sell" if buyer_is_maker else "buy",
+                },
+            )
+        )
+    out.sort(key=lambda item: (item[1]["t"], item[0]))
+    return [trade for _, trade in out]
+
+
+async def _recent_trades_result(
+    code: str,
+    instrument: Instrument,
+    sym: str,
+    *,
+    limit: int,
+    timeout: float,
+) -> FunctionResult:
+    """Recent Binance spot aggregated trades for the Time & Sales tape (keyless REST)."""
+    requested_at = datetime.now(timezone.utc).isoformat()
+    methodology = (
+        "Recent Binance spot aggregated trades (GET /api/v3/aggTrades). Side is the taker "
+        "side: buyer-is-maker prints are sell-initiated. The tape is the latest window of "
+        "prints returned by one request, not a complete trade history; covered_ms reports "
+        "the span actually covered."
+    )
+
+    def _unavailable(reason: str) -> FunctionResult:
+        return FunctionResult(
+            code=code,
+            instrument=instrument,
+            data={
+                "status": "provider_unavailable",
+                "data_mode": "provider_unavailable",
+                "as_of": requested_at,
+                "symbol": sym,
+                "mode": "trades",
+                "reason": reason,
+                "next_action": "Retry shortly; the tape never shows fabricated prints.",
+                "trades": [],
+                "methodology": methodology,
+            },
+            sources=["binance"],
+            warnings=[reason],
+        )
+
+    try:
+        async with httpx.AsyncClient(
+            timeout=timeout, headers={"User-Agent": "showMe/1.0 (research; contact@example.com)"}
+        ) as client:
+            resp = await client.get(_SPOT_AGG_TRADES_URL, params={"symbol": sym, "limit": limit})
+    except Exception as exc:
+        return _unavailable(f"binance aggTrades request failed: {str(exc) or type(exc).__name__}")
+
+    if getattr(resp, "status_code", None) != 200:
+        return _unavailable(f"binance aggTrades status {getattr(resp, 'status_code', '??')}")
+    try:
+        body = resp.json()
+    except Exception as exc:
+        return _unavailable(f"binance aggTrades unreadable: {str(exc) or type(exc).__name__}")
+    # A 200 with an object body (an error envelope) is a provider failure, not an
+    # empty tape: showing "no prints" there would hide the outage.
+    if not isinstance(body, list):
+        return _unavailable("binance aggTrades returned a non-list body")
+    trades = parse_agg_trades(body)
+
+    oldest = trades[0]["t"] if trades else None
+    newest = trades[-1]["t"] if trades else None
+    buy_count = sum(1 for t in trades if t["side"] == "buy")
+    return FunctionResult(
+        code=code,
+        instrument=instrument,
+        data={
+            "status": "ok",
+            "data_mode": "live_exchange",
+            "as_of": requested_at,
+            "symbol": sym,
+            "mode": "trades",
+            "trades": trades,
+            "trade_count": len(trades),
+            "buy_count": buy_count,
+            "sell_count": len(trades) - buy_count,
+            "oldest_trade_ms": oldest,
+            "newest_trade_ms": newest,
+            "covered_ms": (newest - oldest) if trades else 0,
+            "methodology": methodology,
+            "field_dictionary": {
+                "trades[].t": "Trade time, epoch milliseconds (Binance T).",
+                "trades[].side": "buy = taker buy, sell = taker sell (Binance buyer-is-maker flag).",
+                "trades[].size": "Base-asset quantity (Binance q).",
+                "covered_ms": "Span between the oldest and newest returned print.",
+            },
+        },
+        sources=["binance"],
+        warnings=[],
+        metadata={"trade_limit": limit, "trade_count": len(trades)},
+    )
+
+
+def _slippage_walk(
+    raw_bids: list[tuple[float, float]],
+    raw_asks: list[tuple[float, float]],
+    depth_limit: int,
+    params: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Pre-trade slippage: walk the fetched Binance ladder for walk_size (base units).
+
+    Returns None when no walk was requested. The walk uses the same levels the pane
+    displays (depth_limit per side), so a size beyond them is reported, not extrapolated.
+    """
+    raw_size = params.get("walk_size")
+    if raw_size is None or str(raw_size).strip() == "":
+        return None
+    side = str(params.get("walk_side") or "buy").strip().lower()
+    try:
+        size = float(raw_size)
+    except (TypeError, ValueError):
+        return {"status": "invalid_input", "side": side, "size": None,
+                "reason": "walk_size must be a number of base units"}
+    if not math.isfinite(size) or size <= 0:
+        return {"status": "invalid_input", "side": side, "size": None,
+                "reason": "walk_size must be a positive number of base units"}
+    asks = raw_asks[:depth_limit]
+    bids = raw_bids[:depth_limit]
+    try:
+        walk = microstructure.walk_book(asks, bids, side, size)
+        curve = microstructure.size_curve(asks, bids, side)
+    except microstructure.BookError as exc:
+        return {"status": "invalid_input", "side": side, "size": size, "reason": str(exc)}
+    walk["levels_per_side"] = depth_limit
+    walk["curve"] = curve
+    walk["touch_basis"] = "best ask at snapshot" if side == "buy" else "best bid at snapshot"
+    walk["source"] = "binance spot L2 snapshot (keyless)"
+    return walk
 
 
 def _normalize_depth_limit(raw: Any) -> int:

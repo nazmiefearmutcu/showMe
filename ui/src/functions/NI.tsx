@@ -4,24 +4,31 @@
  * Both are Awareness-backed story lists (see awareness/StoryList). NI sends a `topic`
  * preset; CN requires the pane symbol and sends it as the instrument. Market/price
  * rows never appear here: CN is news only.
+ *
+ * NI adds the shared feed chrome (awareness/FeedChrome): sort, auto-refresh interval,
+ * a new-story counter, the held-symbols filter, the critical banner, the headline ticker,
+ * the feed summary and incremental loading. CN keeps the plain list.
  */
-import { useEffect, useMemo, useRef, type ReactNode } from "react";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { Pane, PaneBody, PaneEmpty, PaneHeader } from "@/design-system";
 import { useFunction, type UseFunctionResult } from "@/lib/useFunction";
-import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { NewsFrame } from "./awareness/NewsFrame";
+import { NewsSidePanels } from "./awareness/NewsSidePanels";
 import { hourOption } from "./awareness/format";
-import type { NewsPayload, NewsRow } from "./awareness/news-types";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-  SegmentedControl,
-} from "./function-controls";
+import { newsMeta, type NewsPayload, type NewsRow } from "./awareness/news-types";
+import { useFeedChrome } from "./awareness/FeedChrome";
+import { FeedRefreshControls, NewStoriesChip, useNewStoryCounter } from "./awareness/FeedControls";
+import { REFRESH_OPTIONS, refreshMs } from "./awareness/feed-model";
+import { SignalList } from "./awareness/SignalList";
+import type { OpenRequest } from "./awareness/StoryList";
+import { TickerStrip, useCriticalTicker } from "./awareness/TickerStrip";
+import { useFeedRefresh, useFeedState } from "./awareness/useFeedState";
+import { useProgressivePage } from "./awareness/useProgressivePage";
+import type { Bookmarks } from "./awareness/bookmarks";
+import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 
-const REFRESH_MS = 60_000;
 export const TOPIC_PRESETS: readonly string[] = [
   "MACRO",
   "FED",
@@ -36,7 +43,11 @@ export const TOPIC_PRESETS: readonly string[] = [
   "IPO",
 ];
 const NI_HOURS: readonly number[] = [24, 48, 168];
+/** Stories: one row per story (default). Wire: the raw wire, one row per article. */
+const NI_VIEWS: readonly ("stories" | "wire")[] = ["stories", "wire"];
 const CN_HOURS: readonly number[] = [24, 168, 720];
+/** Company news polls every minute unless the user picks another interval (the same options as NI and TOP). */
+const CN_REFRESH_DEFAULT = "60";
 
 export function NIPane({ code, symbol }: FunctionPaneProps) {
   const isCN = code === "CN";
@@ -59,24 +70,52 @@ export function NIPane({ code, symbol }: FunctionPaneProps) {
   return isCN ? <CNBody code={code} symbol={sym} /> : <NIBody code={code} />;
 }
 
-function useRefreshTick(refetch: () => void) {
-  const tick = useVisibilityTick(REFRESH_MS);
-  const refetchRef = useRef(refetch);
-  useEffect(() => {
-    refetchRef.current = refetch;
-  });
-  useEffect(() => {
-    if (tick > 0) refetchRef.current();
-  }, [tick]);
-}
-
 function NIBody({ code }: { code: string }) {
   const [topic, setTopic] = usePersistentOption("aw.ni.topic", TOPIC_PRESETS, "MACRO");
   const [hours, setHours] = usePersistentOption("aw.ni.hours", NI_HOURS, 48);
-  const params = useMemo(() => ({ topic, hours, limit: 50 }), [topic, hours]);
-  const { state, data, error, refetch } = useFunction<NewsPayload>({ code, params });
-  useRefreshTick(refetch);
-  const rows: NewsRow[] = data?.data?.rows ?? [];
+  const [view, setView] = usePersistentOption("aw.ni.view", NI_VIEWS, "stories");
+  const [openReq, setOpenReq] = useState<OpenRequest | null>(null);
+  const openStory = useCallback(
+    (row: NewsRow) => setOpenReq({ id: row.id, nonce: Date.now() + Math.random() }),
+    [],
+  );
+  const resetKey = `${topic}|${hours}|${view}`;
+  const feed = useFeedState("aw.ni", resetKey);
+  const params = useMemo(
+    () => (view === "wire" ? { topic, hours, limit: feed.limit, view } : { topic, hours, limit: feed.limit }),
+    [topic, hours, feed.limit, view],
+  );
+  // Ticker first: its request must not displace the pane request in the render order.
+  const ticker = useCriticalTicker();
+  const live = useFunction<NewsPayload>({ code, params });
+  const { refetch } = live;
+  // Load more keeps the rows on screen while the larger page loads (no skeleton, scroll kept).
+  const { state, data, error, loadingMore } = useProgressivePage<NewsPayload>({
+    state: live.state,
+    data: live.data,
+    error: live.error,
+    resetKey,
+    limit: feed.limit,
+  });
+  useFeedRefresh(refetch, feed.refreshPeriodMs);
+  const rows: NewsRow[] = useMemo(() => data?.data?.rows ?? [], [data]);
+  const headlines = useMemo(() => rows.map((r) => r.title).filter(Boolean), [rows]);
+  const status = data?.data?.status ?? data?.status;
+  const available = status !== "provider_unavailable" && state !== "error";
+  const windowLabel = `${hours}h window`;
+  const chrome = useFeedChrome({
+    rawRows: rows,
+    data,
+    feed,
+    resetKey,
+    windowLabel,
+    available,
+    limit: feed.limit,
+    loadingMore,
+    onOpenStory: openStory,
+  });
+  const signals = data?.data?.signals ?? [];
+  const signalsMeta = data?.data?.signals_meta;
 
   return (
     <NewsPaneFrame
@@ -86,10 +125,10 @@ function NIBody({ code }: { code: string }) {
       subject="news"
       state={state}
       error={error}
-      data={data}
+      data={chrome.viewData}
       refetch={refetch}
       emptyBody={`Topic ${topic}, window ${hours}h.`}
-      summary={`${rows.length} stories · ${topic} · ${hours}h`}
+      summary={chrome.summaryText}
       toolbarControls={
         <>
           <SegmentedControl
@@ -104,23 +143,66 @@ function NIBody({ code }: { code: string }) {
             options={NI_HOURS.map(hourOption)}
             onChange={setHours}
           />
+          <SegmentedControl
+            label="View"
+            value={view}
+            options={NI_VIEWS.map((v) => ({ value: v, label: v === "wire" ? "Wire" : "Stories" }))}
+            onChange={setView}
+          />
         </>
       }
+      feedControls={chrome.controls}
+      afterToolbar={
+        <>
+          {chrome.banner}
+          {available ? (
+            <>
+              <SignalList
+                signals={signals}
+                meta={signalsMeta}
+                rows={rows}
+                onOpen={openStory}
+                loadedCount={rows.length}
+              />
+              {chrome.geo}
+              {chrome.summary}
+            </>
+          ) : null}
+        </>
+      }
+      ticker={<TickerStrip {...ticker} />}
+      footerExtra={chrome.footer}
+      bookmarks={chrome.bookmarks}
+      sidePanels={
+        available ? (
+          <NewsSidePanels
+            headlines={headlines}
+            feedRows={data?.data?.source_rows ?? null}
+            onSourcesChanged={refetch}
+          />
+        ) : null
+      }
       ariaLabel="News index stories"
+      openRequest={openReq}
     />
   );
 }
 
 function CNBody({ code, symbol }: { code: string; symbol: string }) {
   const [hours, setHours] = usePersistentOption("aw.cn.hours", CN_HOURS, 168);
+  const [refresh, setRefresh] = usePersistentOption("aw.cn.refresh", REFRESH_OPTIONS, CN_REFRESH_DEFAULT);
   const params = useMemo(() => ({ hours, limit: 50 }), [hours]);
   const { state, data, error, refetch } = useFunction<NewsPayload>({
     code,
     symbol,
     params,
   });
-  useRefreshTick(refetch);
-  const rows: NewsRow[] = data?.data?.rows ?? [];
+  // Auto-refresh at the chosen interval while visible; "0" pauses it. The tick is never a request param.
+  useFeedRefresh(refetch, refreshMs(refresh));
+  const rows: NewsRow[] = useMemo(() => data?.data?.rows ?? [], [data]);
+  const resetKey = `${symbol}|${hours}`;
+  const counter = useNewStoryCounter(rows, resetKey);
+  const providers = useMemo(() => newsMeta(data?.data, data?.metadata).providers, [data]);
 
   return (
     <NewsPaneFrame
@@ -143,6 +225,15 @@ function CNBody({ code, symbol }: { code: string; symbol: string }) {
           onChange={setHours}
         />
       }
+      feedControls={
+        <div className="aw-toolbar__row aw-feed-row" role="group" aria-label="Feed controls">
+          <FeedRefreshControls refresh={refresh} onRefresh={setRefresh} providers={providers} />
+          <NewStoriesChip
+            newCount={counter.newCount}
+            onShowNew={(anchor) => counter.markSeen(anchor)}
+          />
+        </div>
+      }
       ariaLabel={`Company news for ${symbol}`}
     />
   );
@@ -161,7 +252,19 @@ interface NewsPaneFrameProps {
   emptyBody: string;
   summary: string;
   toolbarControls: ReactNode;
+  /** Feed controls row (sort, refresh, counters), placed under the pane filters. */
+  feedControls?: ReactNode;
+  /** Banner and summary, placed above the list when the provider answered. */
+  afterToolbar?: ReactNode;
+  /** Headline strip placed above the toolbar. */
+  ticker?: ReactNode;
+  footerExtra?: ReactNode;
+  /** Reading-list state for the row Bookmark control (feed panes only). */
+  bookmarks?: Bookmarks;
+  /** Collapsed side panels under the list (prediction markets, sources). */
+  sidePanels?: ReactNode;
   ariaLabel: string;
+  openRequest?: OpenRequest | null;
 }
 
 function NewsPaneFrame(p: NewsPaneFrameProps) {
@@ -178,15 +281,11 @@ function NewsPaneFrame(p: NewsPaneFrameProps) {
                 state={p.state}
                 status={p.data?.data?.status ?? p.data?.status}
               />
-              <RefreshButton
-                loading={p.state === "loading"}
-                onClick={p.refetch}
-                title="Refresh news"
-              />
             </FunctionControlGroup>
           }
         />
         <PaneBody>
+          {p.ticker}
           <NewsFrame
             code={p.code}
             symbol={p.symbol}
@@ -197,15 +296,23 @@ function NewsPaneFrame(p: NewsPaneFrameProps) {
             datasets={p.data?.data?.dataset_freshness}
             onRetry={p.refetch}
             toolbar={
-              <div className="aw-toolbar" role="toolbar" aria-label={`${p.code} filters`}>
-                {p.toolbarControls}
-              </div>
+              <>
+                <div className="aw-toolbar" role="toolbar" aria-label={`${p.code} filters`}>
+                  {p.toolbarControls}
+                </div>
+                {p.feedControls}
+                {p.afterToolbar}
+              </>
             }
             emptyTitle="No stories match these filters"
             emptyBody={p.emptyBody}
             ariaLabel={p.ariaLabel}
             summary={p.summary}
+            footerExtra={p.footerExtra}
+            openRequest={p.openRequest}
+            bookmarks={p.bookmarks}
           />
+          {p.sidePanels}
         </PaneBody>
       </Pane>
     </div>

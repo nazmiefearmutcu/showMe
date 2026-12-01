@@ -11,7 +11,7 @@
  * user knows live data is paused. Throttled at 30 s per process to avoid
  * spam during noisy reconnect storms.
  */
-import { sidecarWsUrl } from "./sidecar";
+import { loadSidecarAuthToken, sidecarWsUrl } from "./sidecar";
 import { toast } from "./toast";
 
 export interface Tick {
@@ -83,6 +83,8 @@ export function subscribeQuote(symbol: string, opts: StreamOpts): StreamHandle {
   let closed = false;
   let attempt = 0;
   let socket: WebSocket | null = null;
+  let connecting = false;
+  const signal = opts.signal;
   // PERF-03 P1: track the reconnect timer so close() can cancel it instead
   // of letting orphaned timers fire and pin React closures.
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -99,6 +101,7 @@ export function subscribeQuote(symbol: string, opts: StreamOpts): StreamHandle {
 
   const stop = () => {
     closed = true;
+    signal?.removeEventListener("abort", stop);
     if (reconnectTimer != null) {
       clearTimeout(reconnectTimer);
       reconnectTimer = null;
@@ -107,11 +110,17 @@ export function subscribeQuote(symbol: string, opts: StreamOpts): StreamHandle {
       document.removeEventListener("visibilitychange", visibilityListener);
       visibilityListener = null;
     }
-    socket?.close();
+    const dead = socket;
+    socket = null;
+    try {
+      dead?.close();
+    } catch {
+      // Cleanup is terminal even if the transport is already unusable.
+    }
   };
 
   const scheduleReconnect = () => {
-    if (closed) return;
+    if (closed || signal?.aborted || reconnectTimer != null || visibilityListener) return;
     const wait = Math.min(MAX_BACKOFF_MS, 250 * 2 ** attempt);
     attempt += 1;
     if (isHidden()) {
@@ -128,7 +137,7 @@ export function subscribeQuote(symbol: string, opts: StreamOpts): StreamHandle {
           }
           // Reset backoff a touch so the resume attempt fires fast.
           attempt = Math.max(0, attempt - 1);
-          connect();
+          void connect();
         }
       };
       if (typeof document !== "undefined") {
@@ -138,85 +147,107 @@ export function subscribeQuote(symbol: string, opts: StreamOpts): StreamHandle {
     }
     reconnectTimer = setTimeout(() => {
       reconnectTimer = null;
-      connect();
+      void connect();
     }, wait);
   };
 
-  const connect = () => {
+  const disconnected = (dead: WebSocket) => {
+    if (socket !== dead) return;
+    socket = null;
     if (closed) return;
+    opts.onStatus?.("offline");
+    // Only toast after a successful connection, not a failed cold boot.
+    if (everLive) maybeEmitDisconnectToast();
+    scheduleReconnect();
+  };
+
+  const connect = async () => {
+    if (closed || signal?.aborted || connecting || socket) return;
     if (isHidden()) {
       // Don't even open a new socket while hidden — schedule via the
       // visibility listener instead.
       scheduleReconnect();
       return;
     }
-    opts.onStatus?.(attempt === 0 ? "connecting" : "connecting", `attempt ${attempt + 1}`);
-    const url = `${sidecarWsUrl()}/ws/quote/${encodeURIComponent(target)}`;
-    socket = new WebSocket(url);
-    socket.onopen = () => {
-      attempt = 0;
-      everLive = true;
-      opts.onStatus?.("live");
-    };
-    socket.onmessage = (ev) => {
-      // UI-ROBUSTNESS F2: `ev.data` is untrusted. Parse and shape-check in
-      // two separate steps so (a) unparsable JSON and (b) non-object frames
-      // (`5`, `"x"`, `null`, `[..]`) become a deliberate protocol-error
-      // status instead of a TypeError from `"error" in tick` that the old
-      // code caught as a generic transport error.
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(ev.data) as unknown;
-      } catch (err) {
-        opts.onStatus?.("error", `protocol error: unparsable frame (${String(err)})`);
+    connecting = true;
+    opts.onStatus?.("connecting", `attempt ${attempt + 1}`);
+    try {
+      const token = await loadSidecarAuthToken();
+      // The synchronous handle can be closed while the native auth invoke is
+      // pending. Never create an orphan socket after cancellation or hiding.
+      if (closed || signal?.aborted) return;
+      if (isHidden()) {
+        scheduleReconnect();
         return;
       }
-      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-        opts.onStatus?.(
-          "error",
-          `protocol error: expected object frame, got ${
-            parsed === null ? "null" : Array.isArray(parsed) ? "array" : typeof parsed
-          }`,
-        );
-        return;
-      }
-      const frame = parsed as Record<string, unknown>;
-      if ("error" in frame) {
-        opts.onStatus?.(
-          "error",
-          typeof frame.error === "string" ? frame.error : JSON.stringify(frame.error),
-        );
-        return;
-      }
-      opts.onTick(parsed as Tick);
-    };
-    socket.onerror = () => {
-      opts.onStatus?.("error", "socket error");
-    };
-    socket.onclose = () => {
-      socket = null;
-      if (closed) return;
-      opts.onStatus?.("offline");
-      // Only toast when we've actually had live data; failing-to-connect on
-      // boot is reported as a different UI signal (the runtime pill).
-      if (everLive) maybeEmitDisconnectToast();
+      const url = `${sidecarWsUrl()}/ws/quote/${encodeURIComponent(target)}`;
+      const next = new WebSocket(url, token ? [`showme.token.${token}`] : undefined);
+      socket = next;
+      next.onopen = () => {
+        if (closed || socket !== next) return;
+        attempt = 0;
+        everLive = true;
+        opts.onStatus?.("live");
+      };
+      next.onmessage = (ev) => {
+        if (closed || socket !== next) return;
+        // UI-ROBUSTNESS F2: `ev.data` is untrusted. Parse and shape-check in
+        // two separate steps so (a) unparsable JSON and (b) non-object frames
+        // (`5`, `"x"`, `null`, `[..]`) become a deliberate protocol-error
+        // status instead of a TypeError from `"error" in tick` that the old
+        // code caught as a generic transport error.
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(ev.data) as unknown;
+        } catch (err) {
+          opts.onStatus?.("error", `protocol error: unparsable frame (${String(err)})`);
+          return;
+        }
+        if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+          opts.onStatus?.(
+            "error",
+            `protocol error: expected object frame, got ${
+              parsed === null ? "null" : Array.isArray(parsed) ? "array" : typeof parsed
+            }`,
+          );
+          return;
+        }
+        const frame = parsed as Record<string, unknown>;
+        if ("error" in frame) {
+          opts.onStatus?.(
+            "error",
+            typeof frame.error === "string" ? frame.error : JSON.stringify(frame.error),
+          );
+          return;
+        }
+        opts.onTick(parsed as Tick);
+      };
+      next.onerror = () => {
+        if (closed || socket !== next) return;
+        opts.onStatus?.("error", "socket error");
+      };
+      next.onclose = () => disconnected(next);
+    } catch {
+      if (closed || signal?.aborted) return;
+      // Auth loading and WebSocket construction can fail before onclose is
+      // installed. Use the same retry path without exposing token details.
+      opts.onStatus?.("error", "could not connect quote stream");
       scheduleReconnect();
-    };
+    } finally {
+      connecting = false;
+    }
   };
 
-  connect();
   // Bundle D / LEAK-01. Track the abort listener so the cleanup returned to
   // the caller can detach it. Without `removeEventListener` we held a strong
   // reference to `stop` (and its closure over `socket`, `reconnectTimer`,
   // `opts.onTick`/`opts.onStatus`) for the entire lifetime of the AbortSignal
   // — i.e. the whole page on persistent signals.
-  const signal = opts.signal;
   signal?.addEventListener("abort", stop);
+  if (signal?.aborted) stop();
+  else void connect();
 
-  const close = () => {
-    stop();
-    signal?.removeEventListener("abort", stop);
-  };
+  const close = stop;
 
   // F3: drop only the live socket — `closed` stays false, so the socket's
   // onclose handler (which our explicit close() triggers) runs the normal
@@ -225,12 +256,14 @@ export function subscribeQuote(symbol: string, opts: StreamOpts): StreamHandle {
     if (closed) return;
     if (!socket) return;
     const dead = socket;
-    socket = null;
     try {
       dead.close();
     } catch {
-      /* a wedged socket may refuse to close; the stale timer will re-fire */
+      // A wedged transport must not block the replacement connection.
     }
+    // Some browsers delay onclose during a half-open TCP shutdown. Retire the
+    // old socket now; a later callback cannot affect the replacement.
+    disconnected(dead);
   };
 
   return { close, reconnect: reconnectNow };

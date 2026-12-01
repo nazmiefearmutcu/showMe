@@ -177,21 +177,10 @@ describe("ONCH pane — live payload", () => {
     expect(container.querySelectorAll("tbody tr").length).toBe(3);
   });
 
-  it("polls on the AUTO cadence once enabled", () => {
-    vi.useFakeTimers();
-    const refetch = vi.fn();
-    setMockFn({ state: "ok", ...livePayload(), refetch });
+  it("leaves automatic updates to the shared data lifecycle", () => {
+    setMockFn({ state: "ok", ...livePayload() });
     render(<ONCHPane code="ONCH" />);
-    expect(screen.getByText("Off")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "15s" }));
-    // The active auto pill appears.
-    expect(screen.getByText("auto 15s")).toBeInTheDocument();
-    expect(refetch).not.toHaveBeenCalled();
-    // The interval only invokes the mocked refetch (no React state updates),
-    // so plain timer advancement is sufficient here.
-    vi.advanceTimersByTime(45_500);
-    // 45.5s at a 15s cadence → 3 polls.
-    expect(refetch).toHaveBeenCalledTimes(3);
+    expect(screen.queryByRole("button", { name: /refresh|15s|30s|60s|Off/i })).toBeNull();
   });
 });
 
@@ -239,16 +228,11 @@ describe("ONCH pane — difficulty epoch progress", () => {
 });
 
 describe("ONCH pane — controls", () => {
-  it("switches the AUTO cadence back off", () => {
-    vi.useFakeTimers();
+  it("does not expose a control that pauses live updates", () => {
     setMockFn({ state: "ok", ...livePayload() });
     render(<ONCHPane code="ONCH" />);
-    fireEvent.click(screen.getByRole("button", { name: "30s" }));
-    expect(screen.getByRole("button", { name: "30s" })).toBeDisabled();
-    fireEvent.click(screen.getByRole("button", { name: "Off" }));
-    // "Off" becomes the active (disabled) option again.
-    expect(screen.getByRole("button", { name: "Off" })).toBeDisabled();
-    expect(screen.getByRole("button", { name: "30s" })).not.toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Off" })).toBeNull();
+    expect(screen.queryByTitle("Auto-refresh cadence")).toBeNull();
   });
 });
 

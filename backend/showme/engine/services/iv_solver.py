@@ -16,15 +16,22 @@ Algorithm:
 3. Bisection fallback over [sigma_low, sigma_high] for any path Newton
    didn't converge on.
 
+Method choice (``method=``), added for the IVOL solver selector:
+    "newton"    default; Newton-Raphson, then bisection for what Newton did not solve.
+    "bisection" bisection only (no Newton step); slow but never overshoots.
+    "brent"     Brent-Dekker root finder on the price residual over the same bracket.
+
 Result:
-    {"iv": float, "iterations": int, "method": "newton"|"bisection"|"intrinsic",
+    {"iv": float, "iterations": int, "method": "newton"|"bisection"|"brent"|"intrinsic",
      "residual": float, "converged": bool}
 """
 
 from __future__ import annotations
 
 import math
-from typing import Any
+from typing import Any, Callable
+
+IV_METHODS: tuple[str, ...] = ("newton", "bisection", "brent")
 
 
 def _bs_price_local(S: float, K: float, T: float, r: float, sigma: float,
@@ -51,6 +58,58 @@ def _bs_vega_raw(S: float, K: float, T: float, r: float, sigma: float,
     return S * math.exp(-q * T) * pdf * math.sqrt(T)
 
 
+def _brent_root(f: Callable[[float], float], a: float, b: float,
+                tol: float, max_iter: int = 200) -> tuple[float, int, bool]:
+    """Brent-Dekker root finder on a sign-changing bracket [a, b].
+
+    Returns (root, iterations, converged). Converged when |f(root)| < tol, or the
+    bracket collapses below ``tol`` * 1e-3 with a residual within 10x tol.
+    Returns (nan, 0, False) when f(a) and f(b) share a sign (no root in bracket).
+    """
+    fa, fb = f(a), f(b)
+    if fa * fb > 0:
+        return float("nan"), 0, False
+    if abs(fa) < abs(fb):
+        a, b, fa, fb = b, a, fb, fa
+    c, fc = a, fa
+    d = b - a
+    mflag = True
+    for i in range(max_iter):
+        if abs(fb) < tol:
+            return b, i, True
+        if fa != fc and fb != fc:
+            # Inverse quadratic interpolation.
+            s = (a * fb * fc / ((fa - fb) * (fa - fc))
+                 + b * fa * fc / ((fb - fa) * (fb - fc))
+                 + c * fa * fb / ((fc - fa) * (fc - fb)))
+        else:
+            # Secant step.
+            s = b - fb * (b - a) / (fb - fa)
+        lo, hi = sorted(((3 * a + b) / 4.0, b))
+        bad = (not (lo < s < hi)
+               or (mflag and abs(s - b) >= abs(b - c) / 2.0)
+               or (not mflag and abs(s - b) >= abs(c - d) / 2.0)
+               or (mflag and abs(b - c) < tol * 1e-3)
+               or (not mflag and abs(c - d) < tol * 1e-3))
+        if bad:
+            s = (a + b) / 2.0
+            mflag = True
+        else:
+            mflag = False
+        fs = f(s)
+        d, c, fc = c, b, fb
+        if fa * fs < 0:
+            b, fb = s, fs
+        else:
+            a, fa = s, fs
+        if abs(fa) < abs(fb):
+            a, b, fa, fb = b, a, fb, fa
+        if fb == 0.0 or abs(b - a) < tol * 1e-3:
+            break
+    converged = abs(fb) < tol or (abs(b - a) < tol * 1e-3 and abs(fb) < tol * 10.0)
+    return b, i + 1, converged
+
+
 def implied_vol(
     *,
     market_price: float,
@@ -66,6 +125,7 @@ def implied_vol(
     vega_floor: float = 1e-9,
     sigma_low: float = 0.01,
     sigma_high: float = 5.0,
+    method: str = "newton",
 ) -> dict[str, Any]:
     """Solve for implied vol given a market price.
 
@@ -83,6 +143,7 @@ def implied_vol(
         vega_floor: Newton bails out when vega drops below this; we hand
             off to bisection instead of dividing by ~0.
         sigma_low, sigma_high: Bisection bracket.
+        method: "newton" (default, Newton then bisection), "bisection" or "brent".
 
     Returns dict with:
         iv: solved implied vol, decimal annual.
@@ -95,6 +156,9 @@ def implied_vol(
     """
     if S <= 0 or K <= 0:
         raise ValueError(f"S and K must be positive; got S={S}, K={K}")
+    method = str(method or "newton").strip().lower()
+    if method not in IV_METHODS:
+        raise ValueError(f"unknown IV method {method!r}; use one of {', '.join(IV_METHODS)}")
     intrinsic = max(S - K, 0.0) if is_call else max(K - S, 0.0)
     if T <= 0:
         return {"iv": 0.0, "iterations": 0, "method": "intrinsic",
@@ -113,9 +177,20 @@ def implied_vol(
     else:
         sigma = max(math.sqrt(2 * math.pi / T) * (market_price / S), 0.05)
         sigma = min(max(sigma, sigma_low), sigma_high)
-    # ----- Newton-Raphson -----
+    if method == "brent":
+        root, brent_iters, ok = _brent_root(
+            lambda v: _bs_price_local(S, K, T, r, v, q, is_call) - market_price,
+            sigma_low, sigma_high, tol,
+        )
+        if root != root:  # NaN: the bracket holds no root for this price
+            return {"iv": float("nan"), "iterations": 0, "method": "brent",
+                    "residual": float("nan"), "converged": False}
+        residual = abs(_bs_price_local(S, K, T, r, root, q, is_call) - market_price)
+        return {"iv": root, "iterations": brent_iters, "method": "brent",
+                "residual": residual, "converged": ok}
+    # ----- Newton-Raphson (skipped for method="bisection") -----
     iters = 0
-    for i in range(max_iter):
+    for i in range(max_iter if method == "newton" else 0):
         iters = i + 1
         price = _bs_price_local(S, K, T, r, sigma, q, is_call)
         residual = price - market_price

@@ -207,7 +207,7 @@ def test_agent_route_enforces_overall_budget(monkeypatch) -> None:
     app = FastAPI()
     agent.register(app, AppDeps(boot_state={"engine_attached": True}))
     client = TestClient(app)
-    resp = client.post("/api/agent/best-symbol", json={})
+    resp = client.post("/api/agent/best-symbol", json={"execute_functions": False})
     assert resp.status_code == 504, resp.text
     assert "budget" in resp.json()["detail"]
     # NB: the route RETURNS at the budget (the 504 is raised by

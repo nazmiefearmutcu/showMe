@@ -6,6 +6,7 @@ Plan: $20/ay 60+ borsa. Anahtar yoksa adapter sessiz devre dışı.
 from __future__ import annotations
 
 import os
+from showme.secret_store import LiveVaultKey
 from typing import Any
 
 import httpx
@@ -15,7 +16,7 @@ from showme.engine.core.base_data_source import BaseDataSource, DataKind, DataRe
 from showme.providers.base import get_redacted
 
 
-class EODHDAdapter(BaseDataSource):
+class EODHDAdapter(LiveVaultKey, BaseDataSource):
     name = "eodhd"
     supported_kinds = (DataKind.QUOTE, DataKind.OHLCV, DataKind.FUNDAMENTALS, DataKind.EVENTS)
     rate_limit_rps = 1.0
@@ -24,7 +25,6 @@ class EODHDAdapter(BaseDataSource):
 
     def __init__(self, config: dict[str, Any] | None = None) -> None:
         super().__init__(config)
-        self.api_key = os.environ.get(self.api_key_env, "")
         self.base_url = (config or {}).get("base_url", "https://eodhd.com/api")
         self._client: httpx.AsyncClient | None = None
 

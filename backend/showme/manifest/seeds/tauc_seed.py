@@ -48,8 +48,8 @@ def tauc() -> FunctionManifest:
                 label="View",
                 control=ControlKind.SELECT,
                 required=True,
-                description="Show upcoming auctions or recently completed ones.",
-                options=["upcoming", "recent"],
+                description="Upcoming or recent auctions; prices (daily par yield table) or fiscal (Fiscal Data dataset).",
+                options=["upcoming", "recent", "prices", "fiscal"],
             ),
             InputSpec(
                 name="horizon_days",
@@ -81,6 +81,14 @@ def tauc() -> FunctionManifest:
                 step=1,
             ),
             InputSpec(
+                name="dataset",
+                label="Fiscal Data dataset",
+                control=ControlKind.SELECT,
+                required=False,
+                description="Fiscal Data dataset for action=fiscal: debt to the penny or interest expense.",
+                options=["debt_to_the_penny", "interest_expense"],
+            ),
+            InputSpec(
                 name="live_auctions",
                 label="Live TreasuryDirect",
                 control=ControlKind.BOOLEAN,
@@ -103,6 +111,7 @@ def tauc() -> FunctionManifest:
         defaults={
             "action": "upcoming",
             "horizon_days": 30,
+            "dataset": "debt_to_the_penny",
             "security_type": "",
             "limit": 50,
             "live_auctions": True,

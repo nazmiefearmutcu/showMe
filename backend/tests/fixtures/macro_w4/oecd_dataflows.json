@@ -1,0 +1,11 @@
+{
+  "meta": {"id": "fixture-w4"},
+  "data": {
+    "dataflows": [
+      {"id": "QNA", "agencyID": "OECD.SDD.NAD", "version": "1.1", "name": "Quarterly national accounts"},
+      {"id": "PRICES_CPI", "agencyID": "OECD.SDD.TPS", "version": "4.0", "name": {"en": "Consumer prices"}},
+      {"id": "MEI", "agencyID": "OECD.SDD.STES", "version": "1.0", "name": [{"lang": "en", "value": "Main economic indicators"}]},
+      {"agencyID": "NO_ID_ROW", "version": "1.0", "name": "row without an id is skipped"}
+    ]
+  }
+}

@@ -13,8 +13,18 @@
  * router still owns navigation; it pushes route changes into the *focused*
  * leaf so ⌘K and the sidebar remain symmetric with single-pane mode.
  */
+import { createContext, useContext, useEffect, useState } from "react";
 import { create } from "zustand";
 import { normalizeSymbolInput } from "./symbols";
+import {
+  compact,
+  findFreeSlot,
+  LAYOUT_VERSION,
+  moveItem,
+  normalize as normalizeGridItems,
+  resizeItem,
+  type GridItem,
+} from "../panes/welcome-grid/layout-math";
 
 export type Direction = "h" | "v";
 
@@ -37,6 +47,30 @@ export interface LeafNode {
   symbol?: string;
   /** Symbol-link group: leaves sharing a non-empty group rebind in lockstep. */
   linkGroup?: string;
+  /**
+   * Stable per-pane key. Pane ids are regenerated whenever a layout is loaded,
+   * but the restore key travels with the pane through save, load and export,
+   * so per-pane state can be found again after a preset switch or a file import.
+   */
+  restoreKey?: string;
+}
+
+const RESTORE_KEY = /^r-[a-z0-9]{8,40}$/;
+
+/** A fresh restore key for a pane. */
+export function newRestoreKey(): string {
+  const body = nextId().replace(/^n-/, "").slice(0, 16);
+  return `r-${body}`;
+}
+
+/** A pane's restore key when it is well formed, otherwise undefined. */
+export function sanitizeRestoreKey(value: unknown): string | undefined {
+  return typeof value === "string" && RESTORE_KEY.test(value) ? value : undefined;
+}
+
+/** Storage key for state a pane keeps across layout changes (never shared between panes). */
+export function paneStateKey(restoreKey: string, name: string): string {
+  return `showme.pane.${restoreKey}.${name}`;
 }
 
 export interface SplitNode {
@@ -47,7 +81,39 @@ export interface SplitNode {
   sizes: number[];
 }
 
-export type WorkspaceNode = LeafNode | SplitNode;
+/**
+ * A tile on a free-form grid. A tile is a leaf (same code, symbol, link group
+ * and restore key as any pane) with 12-column geometry in grid cells, so focus,
+ * symbol linking and pane state work on tiles exactly as on split leaves.
+ */
+export interface GridTile extends LeafNode {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  minW: number;
+  minH: number;
+}
+
+/**
+ * Free-form 12-column grid of tiles (drag, corner resize, collision swap and
+ * vertical compaction). The grid math is shared with the home widget grid
+ * (panes/welcome-grid/layout-math.ts); this node only stores the geometry.
+ */
+export interface GridNode {
+  id: string;
+  kind: "grid";
+  tiles: GridTile[];
+}
+
+export type WorkspaceNode = LeafNode | SplitNode | GridNode;
+
+/** Direct children of a node: split children, grid tiles, none for a leaf. */
+export function childrenOf(node: WorkspaceNode): WorkspaceNode[] {
+  if (node.kind === "leaf") return [];
+  if (node.kind === "grid") return node.tiles;
+  return node.children;
+}
 
 /**
  * CRITICAL #3 (UI-Shell-Bundle UB) — node-id generator.
@@ -85,7 +151,13 @@ function nextId(): string {
 }
 
 export function leaf(code: string, symbol?: string): LeafNode {
-  return { id: nextId(), kind: "leaf", code: code.toUpperCase(), symbol };
+  return {
+    id: nextId(),
+    kind: "leaf",
+    code: code.toUpperCase(),
+    symbol,
+    restoreKey: newRestoreKey(),
+  };
 }
 
 export function split(
@@ -108,6 +180,183 @@ export function normalize(sizes: number[]): number[] {
   const sum = sizes.reduce((s, v) => s + Math.max(v, 0), 0);
   if (sum <= 0) return sizes.map(() => 1 / sizes.length);
   return sizes.map((v) => Math.max(v, 0) / sum);
+}
+
+/**
+ * Upper bound on tiles in one grid. Persistence (workspace-persist) and the
+ * workspace file (workspace-file) both reject larger grids, so the add path
+ * must stop at the same cap or a layout would save but never load again.
+ */
+export const MAX_GRID_TILES = 64;
+
+/** Default tile geometry used when a tile is added without a size. */
+export const DEFAULT_TILE_SIZE = { w: 6, h: 8, minW: 3, minH: 3 } as const;
+
+export interface TileGeometry {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  minW?: number;
+  minH?: number;
+}
+
+/** A grid tile for a pane code. Geometry is normalized when the grid is built. */
+export function gridTile(code: string, geometry: TileGeometry, symbol?: string): GridTile {
+  const base = leaf(code, symbol);
+  return {
+    ...base,
+    x: geometry.x,
+    y: geometry.y,
+    w: geometry.w,
+    h: geometry.h,
+    minW: geometry.minW ?? DEFAULT_TILE_SIZE.minW,
+    minH: geometry.minH ?? DEFAULT_TILE_SIZE.minH,
+  };
+}
+
+/** A grid node from tiles; geometry is clamped, de-collided and compacted. */
+export function gridNode(tiles: GridTile[]): GridNode {
+  return { id: nextId(), kind: "grid", tiles: sanitizeGridTiles(tiles) };
+}
+
+function tilesToItems(tiles: GridTile[]): GridItem[] {
+  return tiles.map((t) => ({
+    id: t.id,
+    kind: t.code,
+    x: t.x,
+    y: t.y,
+    w: t.w,
+    h: t.h,
+    minW: t.minW,
+    minH: t.minH,
+  }));
+}
+
+function applyItems(tiles: GridTile[], items: GridItem[]): GridTile[] {
+  const byId = new Map(items.map((it) => [it.id, it] as const));
+  return tiles.map((t) => {
+    const g = byId.get(t.id);
+    return g ? { ...t, x: g.x, y: g.y, w: g.w, h: g.h, minW: g.minW, minH: g.minH } : t;
+  });
+}
+
+/**
+ * Clamp geometry, resolve overlaps and compact. Untrusted or hand-edited
+ * tiles are made valid here, never rejected. Duplicate ids are dropped.
+ */
+export function sanitizeGridTiles(tiles: GridTile[]): GridTile[] {
+  const seen = new Set<string>();
+  const unique = tiles.filter((t) => {
+    if (seen.has(t.id)) return false;
+    seen.add(t.id);
+    return true;
+  });
+  return applyItems(unique, normalizeGridItems(tilesToItems(unique)));
+}
+
+/** Layout of one grid after a move/resize/add, as a tile list. */
+function gridWith(grid: GridNode, tiles: GridTile[]): GridNode {
+  return { ...grid, tiles };
+}
+
+/** The grid node that contains a tile id, or null. */
+export function gridContaining(node: WorkspaceNode, tileId: string): GridNode | null {
+  if (node.kind === "grid") return node.tiles.some((t) => t.id === tileId) ? node : null;
+  for (const c of childrenOf(node)) {
+    const hit = gridContaining(c, tileId);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+function mapGrid(
+  node: WorkspaceNode,
+  gridId: string,
+  fn: (grid: GridNode) => GridNode,
+): WorkspaceNode {
+  if (node.kind === "grid") return node.id === gridId ? fn(node) : node;
+  if (node.kind === "split") {
+    return { ...node, children: node.children.map((c) => mapGrid(c, gridId, fn)) };
+  }
+  return node;
+}
+
+/** A pending change to one grid tile: a move to a cell, or a resize. */
+export type GridTileOp =
+  | { kind: "move"; tileId: string; x: number; y: number }
+  | { kind: "resize"; tileId: string; w: number; h: number };
+
+/**
+ * Tiles after one move or resize: other tiles are pushed aside and everything
+ * compacts upward. Pure; used for the live drag preview and the committed
+ * store action, so both show the same layout.
+ */
+export function gridTilesAfter(tiles: GridTile[], op: GridTileOp): GridTile[] {
+  const layout = { version: LAYOUT_VERSION, items: tilesToItems(tiles) };
+  const next =
+    op.kind === "move"
+      ? moveItem(layout, op.tileId, op.x, op.y)
+      : resizeItem(layout, op.tileId, op.w, op.h);
+  return applyItems(tiles, next.items);
+}
+
+/** Move a tile to a cell (other tiles are pushed aside, then compacted). Pure. */
+export function moveGridTileInTree(
+  tree: WorkspaceNode,
+  gridId: string,
+  tileId: string,
+  x: number,
+  y: number,
+): WorkspaceNode {
+  return mapGrid(tree, gridId, (grid) =>
+    gridWith(grid, gridTilesAfter(grid.tiles, { kind: "move", tileId, x, y })),
+  );
+}
+
+/** Resize a tile (respecting its minimum size). Pure. */
+export function resizeGridTileInTree(
+  tree: WorkspaceNode,
+  gridId: string,
+  tileId: string,
+  w: number,
+  h: number,
+): WorkspaceNode {
+  return mapGrid(tree, gridId, (grid) =>
+    gridWith(grid, gridTilesAfter(grid.tiles, { kind: "resize", tileId, w, h })),
+  );
+}
+
+/**
+ * Add a tile for a pane code in the first free slot of a grid. Returns the
+ * tree and the new tile's id; a grid already at MAX_GRID_TILES is returned
+ * unchanged with an empty id. Pure.
+ */
+export function addGridTileInTree(
+  tree: WorkspaceNode,
+  gridId: string,
+  code: string,
+  symbol?: string,
+): { tree: WorkspaceNode; tileId: string } {
+  let tileId = "";
+  const next = mapGrid(tree, gridId, (grid) => {
+    if (grid.tiles.length >= MAX_GRID_TILES) return grid;
+    const size = DEFAULT_TILE_SIZE;
+    const items = tilesToItems(grid.tiles);
+    const slot = findFreeSlot(items, size.w, size.h);
+    const tile = gridTile(code, { ...slot, w: size.w, h: size.h, minW: size.minW, minH: size.minH }, symbol);
+    tileId = tile.id;
+    return gridWith(grid, sanitizeGridTiles([...grid.tiles, tile]));
+  });
+  return { tree: next, tileId };
+}
+
+/** Remove one tile from a grid; the rest compact upward. Null when the grid empties. */
+function removeGridTile(grid: GridNode, id: string): GridNode | null {
+  if (!grid.tiles.some((t) => t.id === id)) return grid;
+  const remaining = grid.tiles.filter((t) => t.id !== id);
+  if (remaining.length === 0) return null;
+  return gridWith(grid, applyItems(remaining, compact(tilesToItems(remaining))));
 }
 
 // HIGH #9 (UI-Shell-Bundle UB) — `resetTo` subscribers.
@@ -164,6 +413,12 @@ interface WorkspaceState {
   resetTo: (code: string, symbol?: string) => void;
   /** Update sizes on a split node (called from drag handles). */
   setSplitSizes: (splitId: string, sizes: number[]) => void;
+  /** Move a grid tile to a cell (drag or arrow keys). */
+  moveGridTile: (gridId: string, tileId: string, x: number, y: number) => void;
+  /** Resize a grid tile (corner handle or Shift+arrow). */
+  resizeGridTile: (gridId: string, tileId: string, w: number, h: number) => void;
+  /** Add a tile for a pane code to a grid, in the first free slot. */
+  addGridTile: (gridId: string, code: string, symbol?: string) => void;
 }
 
 // S10 dashboard-restore: cold boot lands on the single HOME leaf, which
@@ -213,6 +468,13 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     const { tree, focusedId } = get();
     const focused = findLeaf(tree, focusedId);
     if (!focused) return;
+    // A grid tile cannot be split in two (the grid has no split children), so
+    // splitting a tile adds a new tile for the same target to its grid.
+    const grid = gridContaining(tree, focusedId);
+    if (grid) {
+      get().addGridTile(grid.id, target?.code ?? focused.code, target?.symbol ?? focused.symbol);
+      return;
+    }
     const spawn = leaf(target?.code ?? focused.code, target?.symbol ?? focused.symbol);
     const next = replaceNode(tree, focusedId, () =>
       split(direction, [{ ...focused }, spawn]),
@@ -241,18 +503,44 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
   },
   setSplitSizes: (splitId, sizes) =>
     set((s) => ({ tree: updateSplitSizes(s.tree, splitId, sizes) })),
+  moveGridTile: (gridId, tileId, x, y) =>
+    set((s) => ({ tree: moveGridTileInTree(s.tree, gridId, tileId, x, y) })),
+  resizeGridTile: (gridId, tileId, w, h) =>
+    set((s) => ({ tree: resizeGridTileInTree(s.tree, gridId, tileId, w, h) })),
+  addGridTile: (gridId, code, symbol) => {
+    const { tree } = get();
+    const next = addGridTileInTree(tree, gridId, code, symbol);
+    set({ tree: next.tree, focusedId: next.tileId || get().focusedId });
+  },
 }));
 
 // ── Pure helpers ─────────────────────────────────────────────────────────
 
 export function firstLeafId(node: WorkspaceNode): string {
   if (node.kind === "leaf") return node.id;
-  return firstLeafId(node.children[0]);
+  const [first] = childrenOf(node);
+  return first ? firstLeafId(first) : node.id;
+}
+
+/** Number of panes (leaves and grid tiles) in a tree. */
+export function leafCount(node: WorkspaceNode): number {
+  if (node.kind === "leaf") return 1;
+  return childrenOf(node).reduce((sum, c) => sum + leafCount(c), 0);
+}
+
+/**
+ * True when closing the focused pane would actually remove something. A lone
+ * leaf or a single-tile grid is the only pane on screen; `removeLeaf` returns
+ * null for it, so closing it is a silent no-op and callers must not swallow
+ * the input for it.
+ */
+export function canCloseFocusedPane(node: WorkspaceNode): boolean {
+  return leafCount(node) > 1;
 }
 
 export function findLeaf(node: WorkspaceNode, id: string): LeafNode | null {
   if (node.kind === "leaf") return node.id === id ? node : null;
-  for (const c of node.children) {
+  for (const c of childrenOf(node)) {
     const hit = findLeaf(c, id);
     if (hit) return hit;
   }
@@ -265,6 +553,8 @@ export function findParent(
   parent: SplitNode | null = null,
 ): SplitNode | null {
   if (node.kind === "leaf") return node.id === childId ? parent : null;
+  // Grid tiles have no split parent; a grid is a leaf container, not a split.
+  if (node.kind === "grid") return null;
   for (const c of node.children) {
     if (c.id === childId) return node;
     const hit = findParent(c, childId, node);
@@ -283,6 +573,17 @@ function replaceNode(
     return {
       ...node,
       children: node.children.map((c) => replaceNode(c, id, replacer)),
+    };
+  }
+  if (node.kind === "grid") {
+    return {
+      ...node,
+      tiles: node.tiles.map((t) => {
+        if (t.id !== id) return t;
+        const r = replacer(t);
+        // A tile keeps its geometry; only the leaf fields can change.
+        return r.kind === "leaf" ? { ...t, ...r } : t;
+      }),
     };
   }
   return node;
@@ -311,6 +612,9 @@ export function setAllLinkGroupsInTree(
   linkGroup?: string,
 ): WorkspaceNode {
   if (node.kind === "leaf") return { ...node, linkGroup: linkGroup || undefined };
+  if (node.kind === "grid") {
+    return { ...node, tiles: node.tiles.map((t) => ({ ...t, linkGroup: linkGroup || undefined })) };
+  }
   return { ...node, children: node.children.map((c) => setAllLinkGroupsInTree(c, linkGroup)) };
 }
 
@@ -347,6 +651,14 @@ export function broadcastSymbolToGroup(
     }
     return node;
   }
+  if (node.kind === "grid") {
+    return {
+      ...node,
+      tiles: node.tiles.map(
+        (t) => broadcastSymbolToGroup(t, group, symbol, originId, seen, ctr) as GridTile,
+      ),
+    };
+  }
   return {
     ...node,
     children: node.children.map((c) =>
@@ -376,6 +688,7 @@ export function removeLeaf(
   id: string,
 ): WorkspaceNode | null {
   if (node.kind === "leaf") return node.id === id ? null : node;
+  if (node.kind === "grid") return removeGridTile(node, id);
   // Recurse into children, carrying each survivor's pre-removal size so the
   // redistribution below can stay proportional.
   const newChildren: WorkspaceNode[] = [];
@@ -440,7 +753,12 @@ export function loadWorkspace(state: SerializedWorkspace): void {
   useWorkspace.getState().setTree(tree, firstLeafId(tree));
 }
 
-function remapIds(node: WorkspaceNode): WorkspaceNode {
+function remapIds(node: WorkspaceNode, seenKeys: Set<string> = new Set()): WorkspaceNode {
+  if (node.kind === "grid") {
+    // Tiles keep their geometry; ids and restore keys are regenerated like any leaf.
+    const tiles = node.tiles.map((t) => remapIds(t, seenKeys) as GridTile);
+    return { ...node, id: nextId(), tiles: sanitizeGridTiles(tiles) };
+  }
   if (node.kind === "leaf") {
     const symbol = normalizeSymbolInput(node.symbol);
     // Persisted/imported trees can carry a malformed link group (legacy
@@ -448,13 +766,112 @@ function remapIds(node: WorkspaceNode): WorkspaceNode {
     // real group; anything else is sanitized away rather than surviving
     // into linking behavior.
     const linkGroup = isLinkGroupId(node.linkGroup) ? node.linkGroup : undefined;
-    return { ...node, id: nextId(), symbol: symbol || undefined, linkGroup };
+    // The restore key is kept when it is well formed; a missing, malformed
+    // or repeated one (a hand-edited or doubly imported file) gets a fresh
+    // key, so two panes never share saved state.
+    let restoreKey = sanitizeRestoreKey(node.restoreKey);
+    if (!restoreKey || seenKeys.has(restoreKey)) restoreKey = newRestoreKey();
+    seenKeys.add(restoreKey);
+    return { ...node, id: nextId(), symbol: symbol || undefined, linkGroup, restoreKey };
   }
   return {
     ...node,
     id: nextId(),
-    children: node.children.map(remapIds),
+    children: node.children.map((child) => remapIds(child, seenKeys)),
   };
+}
+
+// ── Per-pane state (survives layout switches) ────────────────────────────
+
+/** The restore key of the leaf a pane renders in; null outside a leaf. */
+export const PaneRestoreKeyContext = createContext<string | null>(null);
+
+/** Type guard for a fixed vocabulary of string values (for usePaneState). */
+export function oneOf<T extends string>(options: readonly T[]): (value: unknown) => value is T {
+  return (value: unknown): value is T =>
+    typeof value === "string" && (options as readonly string[]).includes(value);
+}
+
+/** Type guard for free text (a filter or search string) kept by usePaneState. */
+export function isText(value: unknown): value is string {
+  return typeof value === "string";
+}
+
+/** Stored value for a pane key, or the fallback when absent, unreadable or invalid. Never throws. */
+export function readPaneState<T>(
+  storageKey: string | null,
+  fallback: T,
+  validate?: (value: unknown) => value is T,
+): T {
+  if (!storageKey) return fallback;
+  try {
+    if (typeof localStorage === "undefined") return fallback;
+    const raw = localStorage.getItem(storageKey);
+    if (raw === null) return fallback;
+    const parsed: unknown = JSON.parse(raw);
+    if (validate && !validate(parsed)) return fallback;
+    return parsed as T;
+  } catch {
+    return fallback;
+  }
+}
+
+/** Persist a pane's value. A blocked or full storage just means the value is not remembered. */
+export function writePaneState(storageKey: string, value: unknown): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    localStorage.setItem(storageKey, JSON.stringify(value));
+  } catch {
+    // Quota exceeded or storage disabled: the pane keeps working in memory.
+  }
+}
+
+interface PaneStateEntry<T> {
+  key: string | null;
+  value: T;
+  dirty: boolean;
+}
+
+/**
+ * Per-pane UI state (a filter, a selection, a search string) that survives
+ * preset loads and file imports. The value is saved under the leaf's restore
+ * key, so the same pane brings its state back after the layout is loaded
+ * again. Outside a leaf there is no key and the hook behaves like useState.
+ * Storage errors are swallowed, so the pane still works without persistence.
+ */
+export function usePaneState<T>(
+  name: string,
+  fallback: T,
+  validate?: (value: unknown) => value is T,
+): [T, (next: T | ((prev: T) => T)) => void] {
+  const restoreKey = useContext(PaneRestoreKeyContext);
+  const storageKey = restoreKey ? paneStateKey(restoreKey, name) : null;
+  const [entry, setEntry] = useState<PaneStateEntry<T>>(() => ({
+    key: storageKey,
+    value: readPaneState(storageKey, fallback, validate),
+    dirty: false,
+  }));
+  // The pane moved onto another restore key (a layout was loaded): read that key's value.
+  if (entry.key !== storageKey) {
+    setEntry({ key: storageKey, value: readPaneState(storageKey, fallback, validate), dirty: false });
+  }
+  const value = entry.key === storageKey ? entry.value : readPaneState(storageKey, fallback, validate);
+
+  useEffect(() => {
+    if (storageKey && entry.dirty && entry.key === storageKey) {
+      writePaneState(storageKey, entry.value);
+    }
+  }, [storageKey, entry]);
+
+  const set = (next: T | ((prev: T) => T)) => {
+    setEntry((prev) => {
+      const base =
+        prev.key === storageKey ? prev.value : readPaneState(storageKey, fallback, validate);
+      const resolved = typeof next === "function" ? (next as (prev: T) => T)(base) : next;
+      return { key: storageKey, value: resolved, dirty: true };
+    });
+  };
+  return [value, set];
 }
 
 function deepClone<T>(value: T): T {

@@ -201,6 +201,31 @@ class PCASFunction(BaseFunction):
         aggregate_impact_pct = float(sum(item["impact_pct"] for item in shock_impacts))
         largest = max(shock_impacts, key=lambda item: abs(item["impact_value"]))
         retained_variance = float(sum(ev_ratio[idx] for idx in indices))
+        # Scree and loading grid: every component the history supports (capped),
+        # so the UI can draw variance explained, the cumulative line and a
+        # PC-by-asset heat grid without a second request.
+        n_obs = int(df.shape[0])
+        n_assets = len(cols)
+        scree = []
+        cumulative = 0.0
+        for idx in range(min(len(ev_ratio), _SCREE_MAX_COMPONENTS)):
+            cumulative += float(ev_ratio[idx])
+            scree.append({
+                "component": f"PC{idx + 1}",
+                "pc_index": idx,
+                "explained_pct": float(ev_ratio[idx] * 100),
+                "cumulative_pct": cumulative * 100,
+            })
+        grid_pcs = min(int(decomp["loadings"].shape[0]), _SCREE_MAX_COMPONENTS)
+        loading_matrix = {
+            "pcs": [f"PC{idx + 1}" for idx in range(grid_pcs)],
+            "symbols": list(cols),
+            "values": [
+                [float(decomp["loadings"][idx][j]) for j in range(n_assets)]
+                for idx in range(grid_pcs)
+            ],
+        }
+        sample_warning = _pca_sample_warning(n_obs, n_assets)
         return FunctionResult(
             code=self.code, instrument=None,
             data={
@@ -231,6 +256,9 @@ class PCASFunction(BaseFunction):
                 "rows": asset_returns,
                 "loadings": loading_rows,
                 "samples": int(df.shape[0]),
+                "scree": scree,
+                "loading_matrix": loading_matrix,
+                "sample_warning": sample_warning,
                 "summary": {
                     "pc_index": pc_index,
                     "k_sigma": k_sigma,
@@ -257,6 +285,21 @@ class PCASFunction(BaseFunction):
             # modeled or template branch.
             sources=[source],
         )
+
+
+_SCREE_MAX_COMPONENTS = 10
+_PCA_MIN_OBSERVATIONS = 60
+
+
+def _pca_sample_warning(n_obs: int, n_assets: int) -> str | None:
+    """Short-sample caveat for PCA loadings; None when the sample is adequate."""
+    if n_obs < _PCA_MIN_OBSERVATIONS:
+        return (f"Only {n_obs} return observations; principal components below "
+                f"{_PCA_MIN_OBSERVATIONS} observations are unstable.")
+    if n_assets and n_obs < 3 * n_assets:
+        return (f"{n_obs} observations for {n_assets} assets; fewer than 3 per asset, "
+                "so loadings are weakly identified.")
+    return None
 
 
 def _factor_plan(

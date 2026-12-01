@@ -37,11 +37,7 @@ import { useFunction } from "@/lib/useFunction";
 import { useUtcStamp } from "@/lib/useUtcStamp";
 import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { formatMissing, formatPercent } from "@/lib/format";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 
@@ -404,11 +400,7 @@ export function DEBTPane({ code, symbol }: FunctionPaneProps) {
                 {isLive ? "live" : dataMode}
               </Pill>
               <LoadStatePill state={state} />
-              <RefreshButton
-                loading={state === "loading"}
-                busy={state === "loading" || state === "refreshing"}
-                onClick={refetch}
-              />
+
             </FunctionControlGroup>
           }
         />

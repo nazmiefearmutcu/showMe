@@ -1,1327 +1,374 @@
-import { useEffect, useMemo, useState, type CSSProperties } from "react";
-import {
-  DataGrid,
-  type DataGridColumn,
-  DeltaChip,
-  Empty,
-  intensityToken,
-  Pane,
-  PaneBody,
-  PaneFooter,
-  PaneHeader,
-  Pill,
-  Skeleton,
-  StatusSection,
-  StatusDivider,
-} from "@/design-system";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
+import { DataGrid, type DataGridColumn, Empty, Pane, PaneBody, PaneFooter, PaneHeader, Skeleton } from "@/design-system";
 import { useFunction } from "@/lib/useFunction";
-import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { tickFlashClass, useTickFlash } from "@/lib/tick-flash";
-import { formatMissing, formatPercent, formatPrice } from "@/lib/format";
-import { maxAbsOf } from "@/lib/maxOf";
 import { navigate } from "@/lib/router";
 import { useWorkspace } from "@/lib/workspace";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-} from "./function-controls";
+import { formatPrice } from "@/lib/format";
 import type { FunctionPaneProps } from "./registry-types";
+import { MarketMapHistory } from "./MarketMapHistory";
+import { useMarketMapLive } from "./useMarketMapLive";
+import {
+  availableWeights, basketsToMapPayload, boardRowsToMap, compact, groupHeaderHeight, heatStyle, layoutMap, marketName, medianChange, normalizeMapRows, pct, rowWeight,
+  type MapGrouping, type MapMarket, type MapPayload, type MapView, type MapWeight, type MarketMapRow, type Positioned,
+} from "./market-map-model";
+import type { AsiaPayload } from "./asia-model";
+import "./market-map.css";
 
-type HeatmapMode = "live" | "model";
-type HeatmapPeriod = "1D" | "MTD" | "QTD" | "YTD";
-
-/** Live adoption: visibility-paused 60s poll (campaign 2026-09-11). */
-const REFRESH_MS = 60_000;
-
-interface HeatmapRow {
-  country?: string;
-  sector?: string;
-  etf?: string;
-  symbol?: string;
-  last?: number;
-  change_pct?: number;
-  period?: string;
-  change_pct_period?: string;
-  quote_type?: string;
-}
-
-const MODE_TABS: { id: HeatmapMode; label: string }[] = [
-  { id: "live", label: "Live" },
-  { id: "model", label: "Model" },
+const VIEWS: { id: MapView; label: string; description: string }[] = [
+  { id: "world", label: "World", description: "Country ETF proxies and the crypto market" },
+  { id: "equities", label: "Equities", description: "Country stocks grouped into sectors" },
+  { id: "crypto", label: "Crypto", description: "Cryptocurrencies by market capitalization" },
+  { id: "sectors", label: "Sectors", description: "US sector ETF performance" },
+  { id: "indices", label: "Indices", description: "Major world equity indices" },
+  { id: "baskets", label: "Baskets", description: "Regional equity baskets: India, China ADRs, Japan, Korea, Hong Kong, US megacaps, Dow 30 and a Nasdaq-100 subset" },
+  { id: "cn_boards", label: "CN boards", description: "China industry or concept boards, from the ASIA board snapshot" },
 ];
-
-const PERIOD_TABS: { id: HeatmapPeriod; label: string }[] = [
-  { id: "1D", label: "1D" },
-  { id: "MTD", label: "MTD" },
-  { id: "QTD", label: "QTD" },
-  { id: "YTD", label: "YTD" },
+const DEFAULT_MARKETS: MapMarket[] = [
+  { code: "US", name: "United States", index: "SPX", has_equities: true },
+  { code: "TR", name: "Türkiye", index: "BIST", has_equities: true },
+  { code: "DE", name: "Germany", index: "DAX", has_equities: true },
+  { code: "FR", name: "France", index: "CAC", has_equities: true },
+  { code: "GB", name: "United Kingdom", index: "FTSE", has_equities: true },
 ];
+const WEIGHT_NAMES: Record<MapWeight, string> = { market_cap: "Market cap", volume: "Traded value", equal: "Equal tiles", constituents: "Stocks in board" };
+type DrillRow = { symbol?: string | null; name?: string | null; last?: number | null; change_pct?: number | null; turnover?: number | null };
+const PERIODS = ["1D", "MTD", "QTD", "YTD"];
 
 export function MarketHeatmapPane({ code }: FunctionPaneProps) {
-  const upperCode = code.toUpperCase();
-  const isSector = upperCode === "SECT";
-  const [mode, setMode] = useState<HeatmapMode>("live");
-  const [period, setPeriod] = useState<HeatmapPeriod>("1D");
-  const setFocusedTarget = useWorkspace((s) => s.setFocusedTarget);
-
-  const { state, data, error, refetch } = useFunction<unknown>({
-    code,
-    params: {
-      live: mode === "live",
-      live_screen: mode === "live",
-      period: isSector ? period : undefined,
-      quote_timeout: 4,
-      screen_timeout: 5,
-    },
-  });
-
-  // Live adoption (campaign 2026-09-11): visibility-paused 60s refetch. The
-  // tick drives `refetch()` only — never a param, or the fetch key changes
-  // every cycle and the grid skeleton re-flashes (UA-HIGH-16).
-  const tick = useVisibilityTick(REFRESH_MS);
+  const [view, setView] = useState<MapView>(code.toUpperCase() === "SECT" ? "sectors" : "world");
+  const [market, setMarket] = useState("US");
+  const [index, setIndex] = useState("");
+  const [period, setPeriod] = useState("1D");
+  const [weight, setWeight] = useState<MapWeight>("market_cap");
+  const [grouping, setGrouping] = useState<MapGrouping>("sector");
+  const [sector, setSector] = useState("");
+  const [query, setQuery] = useState("");
+  const [presentation, setPresentation] = useState("map");
+  const [boardKind, setBoardKind] = useState<"industry" | "concept">("industry");
+  // A clicked China board opens its member list below the map; null keeps the map alone.
+  const [boardDrill, setBoardDrill] = useState<{ code: string; name: string } | null>(null);
+  const [scale, setScale] = useState(3);
+  const [expanded, setExpanded] = useState(false);
+  const [hovered, setHovered] = useState<MarketMapRow | null>(null);
+  const [historyRow, setHistoryRow] = useState<MarketMapRow | null>(null);
+  const closeHistory = useCallback(() => setHistoryRow(null), []);
+  // The constituent list sits below a tall map, so opening a board brings it into view.
+  const drillRef = useRef<HTMLElement | null>(null);
   useEffect(() => {
-    if (tick === 0) return; // initial mount is useFunction's own load
-    refetch();
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- tick is the trigger
-  }, [tick]);
-
-  const rows = useMemo(() => normalizeHeatmapRows(data?.data), [data]);
-  const payloadStatus = payloadStatusLabel(data?.data, data?.metadata);
-  // The user-requested change window (the WINDOW selector for SECT; MAP is
-  // always a 1D change: last price vs the prior-session close). `requestedPeriod`
-  // is what the user asked for; the backend tells us what it actually DELIVERED
-  // via `change_pct_period` (e.g. "1D" in
-  // live mode regardless of the request). We label every change value with the
-  // DELIVERED period so an MTD request can't masquerade as MTD data.
-  const requestedPeriod = isSector ? period : "1D";
-  const deliveredPeriod = deliveredPeriodOf(data?.data, rows, requestedPeriod);
-  const periodMismatch = isSector && deliveredPeriod !== requestedPeriod;
-  const warnings = extractWarnings(data);
-  // P-honesty: model/fallback detection — synthetic rows must not read as real
-  // market sentiment. True when metadata flags degraded/fallback OR every row
-  // is quote_type "model".
-  const isModel = useMemo(
-    () => isModelData(rows, data?.data, data?.metadata),
-    [rows, data],
+    if (boardDrill) drillRef.current?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+  }, [boardDrill]);
+  useEffect(() => {
+    setView(code.toUpperCase() === "SECT" ? "sectors" : "world");
+    setSector(""); setQuery(""); setHovered(null); setHistoryRow(null);
+  }, [code]);
+  const setFocusedTarget = useWorkspace(s => s.setFocusedTarget);
+  const isBoards = view === "cn_boards";
+  const isBaskets = view === "baskets";
+  // Baskets come from the ASIA baskets view (all baskets quoted at once) and are adapted to the map's row shape.
+  // China boards come from the ASIA board ranking; the MAP handler is asked for neither.
+  // The MAP request stays the last hook call so its argument record keeps describing the map feed.
+  const basketFn = useFunction<unknown>({
+    code: "ASIA",
+    enabled: isBaskets,
+    params: { view: "baskets", basket: "all" },
+  });
+  const boardFetch = useFunction<AsiaPayload>({
+    code: "ASIA",
+    enabled: isBoards,
+    params: { view: "boards", board_kind: boardKind, limit: 100, with_totals: true },
+  });
+  // Members of the clicked board. Only asked while a board is open.
+  const drillFetch = useFunction<AsiaPayload>({
+    code: "ASIA",
+    enabled: isBoards && boardDrill !== null,
+    params: { view: "boards", board: boardDrill?.code ?? "", limit: 100 },
+  });
+  const mapFetch = useFunction<MapPayload>({
+    code: "MAP",
+    enabled: !isBoards && !isBaskets,
+    params: { view, market: view === "crypto" ? "CRYPTO" : view === "equities" ? market : undefined, index: view === "equities" ? index || undefined : undefined,
+      period: view === "sectors" ? period : "1D", live: true, live_screen: true, quote_timeout: 4, screen_timeout: 10 },
+  });
+  const basketPayload = useMemo<MapPayload | undefined>(
+    () => (isBaskets && basketFn.data ? basketsToMapPayload(basketFn.data.data) : undefined),
+    [isBaskets, basketFn.data],
   );
-  const asOf = useMemo(() => extractAsOf(data), [data]);
-
-  const onPick = (sym?: string) => {
-    if (!sym) return;
-    setFocusedTarget("DES", sym);
-    navigate(`/symbol/${sym}/DES`);
-  };
-  const best = useMemo(
-    () =>
-      rows.reduce<HeatmapRow | null>((acc, row) => {
-        const v = changeOf(row);
-        if (v == null) return acc; // failed rows are never crowned "best 0.00%"
-        const av = acc == null ? null : changeOf(acc);
-        return av == null || v > av ? row : acc;
-      }, null),
-    [rows],
+  const state = isBoards ? boardFetch.state : isBaskets ? basketFn.state : mapFetch.state;
+  const error = isBoards ? boardFetch.error : isBaskets ? basketFn.error : mapFetch.error;
+  const mapData = mapFetch.data;
+  const data = useMemo(
+    () => (isBoards
+      ? undefined
+      : isBaskets
+        ? basketFn.data && basketPayload ? { ...basketFn.data, data: basketPayload, warnings: basketFn.data.warnings } as typeof mapData : undefined
+        : mapData),
+    [isBoards, isBaskets, basketFn.data, basketPayload, mapData],
   );
-  const worst = useMemo(
-    () =>
-      rows.reduce<HeatmapRow | null>((acc, row) => {
-        const v = changeOf(row);
-        if (v == null) return acc; // failed rows must not suppress the true worst
-        const av = acc == null ? null : changeOf(acc);
-        return av == null || v < av ? row : acc;
-      }, null),
-    [rows],
-  );
+  const boardPayload = isBoards ? boardFetch.data?.data : undefined;
+  useEffect(() => {
+    if (!expanded) return;
+    const onKey = (event: globalThis.KeyboardEvent) => { if (event.key === "Escape") setExpanded(false); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [expanded]);
 
-  const columns = useMemo<DataGridColumn<HeatmapRow>[]>(
-    () => [
-      {
-        key: "label",
-        header: isSector ? "Sector" : "Country",
-        render: (row) => (
-          <strong className="u-text-primary">
-            {labelForRow(row)}
-          </strong>
-        ),
-      },
-      {
-        key: "etf",
-        header: "ETF",
-        width: 90,
-        render: (row) => (
-          <span className="mh-etf-symbol">
-            {row.etf ?? row.symbol ?? "—"}
-          </span>
-        ),
-      },
-      {
-        key: "last",
-        header: "Last",
-        numeric: true,
-        width: 100,
-        render: (row) => fmtNum(row.last),
-      },
-      {
-        key: "change_pct",
-        header: `${deliveredPeriod} change`,
-        numeric: true,
-        width: 110,
-        render: (row) =>
-          row.change_pct != null ? (
-            <DeltaChip value={row.change_pct} format="percent" fractionDigits={2} />
-          ) : (
-            "—"
-          ),
-      },
-      {
-        key: "quote_type",
-        header: "Source",
-        width: 90,
-        render: (row) => (
-          <Pill
-            tone={
-              String(row.quote_type ?? "").toLowerCase() === "live"
-                ? "positive"
-                : "warn"
-            }
-            withDot={false}
-            variant="soft"
-          >
-            {row.quote_type ?? mode}
-          </Pill>
-        ),
-      },
-    ],
-    [isSector, mode, deliveredPeriod],
+  const payload = data?.data;
+  const baseRows = useMemo(
+    () => isBoards ? boardRowsToMap(boardPayload?.rows, boardPayload?.source, boardPayload?.as_of) : normalizeMapRows(payload?.rows),
+    [isBoards, boardPayload, payload],
   );
+  const { rows, feed } = useMarketMapLive(baseRows);
+  const markets = payload?.markets?.length ? payload.markets.filter(m => m.code !== "CRYPTO") : DEFAULT_MARKETS;
+  const indices = payload?.indices?.filter(i => i.market === market) ?? [];
+  const sectors = useMemo(() => [...new Set(rows.map(r => r.sector))].filter(s => s !== "Other").sort(), [rows]);
+  const filtered = useMemo(() => rows.filter(r => (!sector || r.sector === sector) &&
+    `${r.symbol} ${r.name} ${r.country} ${r.sector}`.toLowerCase().includes(query.trim().toLowerCase())), [rows, sector, query]);
+  const boardSized = isBoards && baseRows.some(r => r.constituents != null);
+  const weights: MapWeight[] = isBoards ? (boardSized ? ["constituents", "equal"] : ["equal"])
+    : view === "world" || view === "indices" || view === "sectors" ? ["equal"] : availableWeights(filtered);
+  const effectiveWeight = weights.includes(weight) ? weight : weights[0];
+  // Baskets are always grouped by basket, so a header or the basket filter shows one regional list at a time.
+  const effectiveGrouping = view === "equities" ? grouping : view === "baskets" ? "sector" : "none";
+  const excluded = filtered.filter(r => rowWeight(r, effectiveWeight) <= 0).length;
+  const deliveredPeriod = payload?.change_pct_period || rows[0]?.change_pct_period || payload?.period || (view === "crypto" ? "24h" : "1D");
+  const requestedPeriod = view === "sectors" ? period : "1D";
+  const mismatch = view === "sectors" && deliveredPeriod !== requestedPeriod;
+  const warnings = [...new Set([...(data?.warnings ?? []), ...(payload?.warnings ?? []), ...(boardPayload?.warnings ?? [])])];
+  const model = payload?.status === "model" || (rows.length > 0 && rows.every(r => r.quote_type === "model"));
+  const degraded = !model && (data?.metadata?.degraded === true || payload?.status === "provider_unavailable" || boardPayload?.status === "provider_unavailable");
+  const footerSources = isBoards ? (boardPayload?.source ? [boardPayload.source] : [])
+    : [...(data?.sources ?? []), ...(feed.lastTick ? ["binance"] : [])];
+  const up = filtered.filter(r => r.change_pct != null && r.change_pct > 0).length;
+  const down = filtered.filter(r => r.change_pct != null && r.change_pct < 0).length;
+  const flat = filtered.filter(r => r.change_pct === 0).length;
+  const missing = filtered.filter(r => r.change_pct == null).length;
+  const ranked = useMemo(() => filtered.filter(r => r.change_pct != null).sort((a, b) => b.change_pct! - a.change_pct!), [filtered]);
+  const selected = hovered && filtered.find(r => r.id === hovered.id) || null;
+  const latest = rows.map(r => r.as_of).filter((s): s is string => !!s).sort().at(-1);
 
-  // Breadth counts only rows with a finite change: a null/absent change is
-  // "not reported", not a flat 0 move.
-  const totalUp = rows.filter((r) => {
-    const v = changeOf(r);
-    return v != null && v > 0;
-  }).length;
-  const totalDown = rows.filter((r) => {
-    const v = changeOf(r);
-    return v != null && v < 0;
-  }).length;
-  // HNT-02: breadth is up/(up+down) over REPORTING rows — a null-change row
-  // is "not reported" (see above), not a down leg, so it must stay out of
-  // the denominator too.
-  const reported = totalUp + totalDown;
-  const breadthRatio = reported ? totalUp / reported : 0;
+  const selectView = (next: MapView) => { setView(next); setSector(""); setQuery(""); setHovered(null); setBoardDrill(null); };
+  const drillRows = useMemo(() => (drillFetch.data?.data?.rows ?? []) as DrillRow[], [drillFetch.data]);
+  const drillColumns = useMemo<DataGridColumn<DrillRow>[]>(() => [
+    { key: "symbol", header: "Symbol", width: 110, render: r => r.symbol || "—" },
+    { key: "name", header: "Name", width: 220, render: r => r.name || "—" },
+    { key: "last", header: "Last", numeric: true, width: 110, render: r => r.last == null ? "—" : formatPrice(r.last) },
+    { key: "change_pct", header: "Change", numeric: true, width: 100, render: r => <b className={deltaClass(r.change_pct)}>{pct(r.change_pct ?? null)}</b> },
+    { key: "turnover", header: "Turnover", numeric: true, width: 130, render: r => r.turnover == null ? "—" : compact(r.turnover, "CNY") },
+  ], []);
+  const openSecurity = useCallback((row: MarketMapRow) => {
+    if (!row.symbol) return;
+    if (row.country === "CRYPTO" && row.source === "coingecko") {
+      setHistoryRow(row);
+      return;
+    }
+    setFocusedTarget("GP", row.symbol);
+    navigate(`/symbol/${encodeURIComponent(row.symbol)}/GP`);
+  }, [setFocusedTarget]);
+  const pick = useCallback((row: MarketMapRow) => {
+    if (view === "cn_boards") {
+      if (row.id) setBoardDrill({ code: row.id, name: row.name });
+    } else if (view === "world") {
+      const destination = row.drilldown || row.country;
+      setSector(""); setQuery(""); setHovered(null);
+      if (destination === "CRYPTO") setView("crypto");
+      else { setMarket(destination); setIndex(""); setView("equities"); }
+    } else openSecurity(row);
+  }, [view, openSecurity]);
+
+  const columns = useMemo<DataGridColumn<MarketMapRow>[]>(() => [
+    { key: "symbol", header: "Symbol", width: 105, render: r => <button className="mm-table-link" onClick={() => pick(r)}>{r.symbol || (view === "cn_boards" ? r.name : r.country)}</button> },
+    { key: "name", header: view === "world" ? "Country / market" : "Name", width: 230 },
+    { key: "sector", header: "Sector", width: 170 },
+    { key: "last", header: "Last", numeric: true, width: 110, render: r => r.last == null ? "—" : formatPrice(r.last) },
+    { key: "change_pct", header: `${deliveredPeriod === "mixed" ? "Period" : deliveredPeriod} change`, numeric: true, width: 130,
+      render: r => <span className={`mm-delta mm-delta--${r.change_pct == null || r.change_pct === 0 ? "flat" : r.change_pct > 0 ? "up" : "down"}`}>{pct(r.change_pct)} <small>{r.change_pct_period}</small></span> },
+    { key: "market_cap", header: "Market cap", numeric: true, width: 140, render: r => compact(r.market_cap, r.market_cap_currency) },
+    { key: "source", header: "Source", width: 100, render: row => row.quote_source ?? row.source },
+  ], [view, deliveredPeriod, pick]);
+
+  const sizeNote = isBoards ? (effectiveWeight === "constituents" ? "Tile area = stocks in the board (provider member count). Color = board change. Select a board to list its stocks." : "Equal tile areas. Color = board change. Select a board to list its stocks.")
+    : view === "world" ? "Equal market areas. Country returns are ETF proxies; Crypto uses the labeled basket/proxy."
+    : effectiveWeight === "market_cap" ? `Tile area = market capitalization (${filtered.find(r => r.market_cap_currency)?.market_cap_currency ?? "—"}). Color = percentage change.`
+      : effectiveWeight === "volume" ? `Tile area = traded value (${filtered.find(r => r.currency)?.currency ?? "—"}). Color = percentage change.`
+        : "Equal tile areas. Color = percentage change; market-cap weights are not applied.";
+  const loading = !data && (state === "idle" || state === "loading");
 
   return (
-    <div className="u-pane-host">
+    <div className={`u-pane-host mm-shell${expanded ? " mm-shell--expanded" : ""}`}>
       <Pane>
-        <PaneHeader
-          code={upperCode}
-          title={isSector ? "Sector heatmap" : "World market heatmap"}
-          subtitle={`${rows.length} ${isSector ? "sector" : "country"} row(s) · ${mode}`}
-          trailing={
-            <FunctionControlGroup>
-              <LoadStatePill state={state} />
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-              />
-            </FunctionControlGroup>
-          }
-        />
-
-        {/* Bloomberg-grade header toolbar */}
-        <div style={headerToolbarStyle}>
-          <div style={toolbarSegmentStyle}>
-            <span style={toolbarLabelStyle}>SOURCE</span>
-            <PillRow
-              items={MODE_TABS}
-              active={mode}
-              onChange={(id) => setMode(id as HeatmapMode)}
-              variant="filled"
-            />
-          </div>
-          {isSector ? (
-            <div style={toolbarSegmentStyle}>
-              <span style={toolbarLabelStyle}>WINDOW</span>
-              <PillRow
-                items={PERIOD_TABS}
-                active={period}
-                onChange={(id) => setPeriod(id as HeatmapPeriod)}
-                variant="filled"
-              />
+        <PaneHeader code="MAP" title="Market map" subtitle="World markets, country equities and crypto" trailing={<>
+          <span className={`mm-data-status${degraded || model ? " mm-data-status--warn" : ""}`}>{state === "refreshing" ? "Updating" : model ? "Model" : degraded ? "Limited data" : "Market data"}</span>
+          <button className="mm-expand" aria-pressed={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? "Exit large map" : "Expand map"}</button>
+        </>} />
+        <nav className="mm-views" aria-label="Market map views">
+          {VIEWS.map(v => <button key={v.id} aria-pressed={view === v.id} title={v.description} onClick={() => selectView(v.id)}>{v.label}{v.id === "crypto" && <span className="mm-crypto-mark" aria-hidden>◈</span>}</button>)}
+          <span className="mm-view-caption">{view === "world" ? "A view across markets" : view === "equities" ? marketName(market) : VIEWS.find(v => v.id === view)?.description}</span>
+        </nav>
+        <div className="mm-toolbar">
+          {view === "equities" && <label>Market<select aria-label="Equity market" value={market} onChange={e => { setMarket(e.target.value); setIndex(""); setSector(""); setHovered(null); }}>
+            {!markets.some(m => m.code === market) && <option value={market}>{marketName(market)}</option>}
+            {markets.map(m => <option key={m.code} value={m.code}>{m.name}{m.index ? ` / ${m.index}` : ""}{m.has_equities === false ? " (ETF only)" : ""}</option>)}
+          </select></label>}
+          {view === "equities" && indices.length > 1 && <label>Universe<select aria-label="Equity universe" value={index} onChange={e => { setIndex(e.target.value); setSector(""); setHovered(null); }}><option value="">{markets.find(m => m.code === market)?.index || "Default index"}</option>{indices.filter(i => i.code !== markets.find(m => m.code === market)?.index).map(i => <option key={i.code} value={i.code}>{i.name}</option>)}</select></label>}
+          {view === "equities" && <label>Group<select aria-label="Group tiles" value={grouping} onChange={e => { setGrouping(e.target.value as MapGrouping); setSector(""); }}>
+            <option value="sector">Sector</option><option value="country">Country</option><option value="none">No groups</option>
+          </select></label>}
+          {(view === "equities" || view === "baskets") && sectors.length > 0 && <label>{view === "baskets" ? "Basket" : "Sector"}<select aria-label={view === "baskets" ? "Basket filter" : "Sector filter"} value={sector} onChange={e => setSector(e.target.value)}><option value="">{view === "baskets" ? "All baskets" : "All sectors"}</option>{sectors.map(s => <option key={s}>{s}</option>)}</select></label>}
+          {isBoards && <label>Board type<select aria-label="Board type" value={boardKind} onChange={e => setBoardKind(e.target.value === "concept" ? "concept" : "industry")}>
+            <option value="industry">Industry</option><option value="concept">Concept</option>
+          </select></label>}
+          <label>Size<select aria-label="Tile size" value={effectiveWeight} onChange={e => setWeight(e.target.value as MapWeight)}>{weights.map(w => <option key={w} value={w}>{WEIGHT_NAMES[w]}</option>)}</select></label>
+          {view === "sectors" && <div className="mm-periods" aria-label="Return period">{PERIODS.map(p => <button key={p} aria-pressed={period === p} onClick={() => setPeriod(p)}>{p}</button>)}</div>}
+          <label className="mm-search-label"><span className="mm-sr-only">Search the map</span><input aria-label="Search the map" placeholder="Find a market or symbol…" value={query} onChange={e => setQuery(e.target.value)} type="search" /></label>
+          <div className="mm-presentation" aria-label="Presentation"><button aria-pressed={presentation === "map"} onClick={() => setPresentation("map")}>Treemap</button><button aria-pressed={presentation === "table"} onClick={() => setPresentation("table")}>Table</button></div>
+        </div>
+        <PaneBody className="mm-body">
+          {feed.enabled && <div className={`mm-live-status${feed.state === "live" ? " mm-live-status--live" : ""}`} data-testid="map-live-status">
+            <strong>{feed.state === "live" ? feed.mode === "stream" ? "LIVE · Binance stream" : "LIVE · Binance quotes / 2s" : feed.lastTick ? "Feed reconnecting · last quotes retained" : "Connecting to exchange quotes"}</strong>
+            <span>{feed.covered} / {rows.length} tiles · {feed.moves} price move{feed.moves === 1 ? "" : "s"}{feed.lastTick ? ` · Last tick ${new Date(feed.lastTick).toLocaleTimeString("en-GB", { timeZone: "UTC" })} UTC` : ""}</span>
+            <small>Exchange returns: USDT / 24h. Tile sizes: reported USD market caps. Other tiles keep their provider snapshots.</small>
+          </div>}
+          <div className="mm-path" aria-label="Map location"><button onClick={() => selectView("world")}>World</button>{view !== "world" && <><span aria-hidden>/</span><button onClick={() => { setSector(""); setQuery(""); }}>{view === "equities" ? `${marketName(market)} equities` : VIEWS.find(v => v.id === view)?.label}</button></>}{sector && <><span aria-hidden>/</span><span>{sector}</span></>}<span className="mm-observation">{latest ? `Latest observation ${timeLabel(latest)}` : "Observation time unavailable"}</span></div>
+          {model && <div className="mm-notice" role="status" data-testid="map-model-badge">Model reference. Prices and returns are unavailable; this is not live market data.</div>}
+          {mismatch && <div className="mm-notice" role="status" data-testid="map-period-notice">Requested {requestedPeriod}; delivered {deliveredPeriod}. {warnings.join(" ")}</div>}
+          {!mismatch && warnings.length > 0 && <div className="mm-notice" role="status" data-testid="map-warnings-notice">{warnings.join(" ")}</div>}
+          {degraded && (payload?.reason || warnings.length === 0) && <div className="mm-notice" role="status">{payload?.reason || "Some market data is unavailable. Reconnecting automatically."}</div>}
+          {state === "error" && <div className="mm-notice" role="status">{error?.message || "Unable to load market data."}{data && " Showing the last received snapshot."}</div>}
+          {loading ? <div aria-busy="true" aria-live="polite"><Skeleton height={520} /></div> : rows.length === 0 ? <Empty title="No market map data" body={payload?.reason || boardPayload?.warnings?.[0] || "Waiting for provider data. Updates arrive automatically."} /> : <>
+            <div className="mm-summary">
+              <div className="mm-breadth"><span>Market breadth</span><div className="mm-breadth-track"><div className="mh-breadth-fill" style={{ "--u-pct": `${up + down ? up / (up + down) * 100 : 0}%` } as CSSProperties} /></div><b className="mm-delta--up">▲ {up}</b><b className="mm-delta--down">▼ {down}</b><small>{flat} flat{missing ? ` / ${missing} unavailable` : ""}</small></div>
+              <div><span>Best</span><strong>{(view === "world" ? ranked[0]?.country : isBoards ? ranked[0]?.name : ranked[0]?.symbol) || "—"}</strong><b className={deltaClass(ranked[0]?.change_pct)}>{pct(ranked[0]?.change_pct ?? null)}</b></div>
+              <div><span>Worst</span><strong>{(view === "world" ? ranked.at(-1)?.country : isBoards ? ranked.at(-1)?.name : ranked.at(-1)?.symbol) || "—"}</strong><b className={deltaClass(ranked.at(-1)?.change_pct)}>{pct(ranked.at(-1)?.change_pct ?? null)}</b></div>
+              {isBaskets && <div data-testid="basket-median"><span>Median change</span><strong className={deltaClass(medianChange(filtered))}>{pct(medianChange(filtered))}</strong><small>{filtered.filter(r => r.change_pct != null).length} of {filtered.length} names priced</small></div>}
+              <div className="mm-coverage"><span>Coverage</span><strong>{filtered.length} {view === "world" ? "markets" : isBoards ? "boards" : "instruments"}</strong><small>{isBoards ? `${rows.filter(r => r.change_pct != null).length} with a change` : payload?.coverage?.expected ? `${payload.coverage.listed ?? rows.length} / ${payload.coverage.expected} roster` : `${rows.filter(r => r.last != null).length} prices available`}{payload?.coverage?.complete === false ? " / partial" : ""}</small></div>
             </div>
-          ) : null}
-          <Pill tone="accent" variant="soft" withDot={false}>
-            {isSector ? "S&P 11" : "Country ETFs"} ({rows.length})
-          </Pill>
-          <Pill
-            tone={
-              isModel
-                ? "warn"
-                : state === "ok"
-                  ? "positive"
-                  : state === "loading"
-                    ? "warn"
-                    : "muted"
-            }
-            variant="soft"
-          >
-            {isModel ? "model" : state === "ok" ? "live" : state}
-          </Pill>
-          <Pill tone="muted" variant="soft" withDot={false}>
-            {asOf ? `${asOf} UTC` : "—"}
-          </Pill>
-          {data?.elapsed_ms != null && (
-            <Pill tone="muted" variant="soft" withDot={false}>
-              {data.elapsed_ms.toFixed(0)} ms
-            </Pill>
-          )}
-        </div>
-
-        <PaneBody className="u-p-0">
-          <div className="u-p-14 u-grid-gap-12">
-            {state === "loading" || state === "idle" ? (
-              <div aria-busy="true" aria-live="polite">
-                <Skeleton height={360} />
-              </div>
-            ) : state === "error" ? (
-              <div role="status">
-                <Empty
-                  title="Function error"
-                  body={error?.message ?? "—"}
-                  icon="!"
-                />
-              </div>
-            ) : rows.length === 0 ? (
-              <>
-                {isModel ? <ModelDataBadge /> : null}
-                {periodMismatch ? (
-                  <PeriodMismatchNotice
-                    requested={requestedPeriod}
-                    delivered={deliveredPeriod}
-                    warnings={warnings}
-                  />
-                ) : warnings.length > 0 ? (
-                  <WarningsNotice warnings={warnings} />
-                ) : null}
-                {payloadStatus ? <StatusNotice notice={payloadStatus} /> : null}
-                <Empty
-                  title="No heatmap rows"
-                  body="No country or sector ETF rows were returned."
-                />
-              </>
-            ) : (
-              <>
-                {isModel ? <ModelDataBadge /> : null}
-                {periodMismatch ? (
-                  <PeriodMismatchNotice
-                    requested={requestedPeriod}
-                    delivered={deliveredPeriod}
-                    warnings={warnings}
-                  />
-                ) : warnings.length > 0 ? (
-                  <WarningsNotice warnings={warnings} />
-                ) : null}
-                {payloadStatus ? <StatusNotice notice={payloadStatus} /> : null}
-
-                {/* Stat strip */}
-                <div style={statStripStyle}>
-                  <BreadthCard
-                    label="Breadth"
-                    up={totalUp}
-                    down={totalDown}
-                    ratio={breadthRatio}
-                  />
-                  <SuperlativeCard label="Best" row={best} tone="positive" />
-                  <SuperlativeCard label="Worst" row={worst} tone="negative" />
-                  <SimpleCard
-                    label="Window"
-                    value={deliveredPeriod}
-                    sub={mode}
-                  />
+            <div className="mm-map-heading"><h3>{view === "world" ? "World markets" : view === "equities" ? `${marketName(market)} equities` : view === "crypto" ? "Crypto markets" : view === "cn_boards" ? "China boards" : view === "sectors" ? "US sectors" : view === "baskets" ? "Regional equity baskets" : "World indices"}</h3><span>{view === "crypto" ? "Rolling 24h returns" : view === "world" ? "Country ETFs: 1D / Crypto: 24h" : `${deliveredPeriod} returns`}</span><label>Color range<select aria-label="Color scale range" value={scale} onChange={e => setScale(Number(e.target.value))}><option value={3}>±3%</option><option value={5}>±5%</option><option value={10}>±10%</option><option value={20}>±20%</option></select></label></div>
+            <div className={`mm-visual${presentation === "table" ? " mm-visual--table" : ""}`}>
+              <div className="mm-main">
+                {presentation === "map" && (filtered.length ? <Treemap rows={filtered} metric={effectiveWeight} grouping={effectiveGrouping} scale={scale} world={view === "world"} isModel={model} onPick={pick} onInspect={setHovered} onGroup={setSector} /> : <Empty title="No matching instruments" body="Clear the search or sector filter to see the map." />)}
+                {presentation === "table" && <DataGrid columns={columns} rows={filtered} rowKey={r => r.id} density="compact" ariaLabel={view === "world" ? "Country heatmap rows" : view === "sectors" ? "Sector heatmap rows" : "Market map rows"} />}
+                <div className="mm-legend" aria-label="Percentage color scale">
+                  {[-1, -2 / 3, -1 / 3, -1 / 6, 0, 1 / 6, 1 / 3, 2 / 3, 1].map((r, i) => <div key={i} style={heatStyle(r * scale, scale)}><span>{r === 0 ? "0%" : `${r > 0 ? "+" : "−"}${Number(Math.abs(r * scale).toFixed(1))}%`}</span></div>)}
+                  <div className="mm-legend-missing" style={heatStyle(null)}>— No data</div>
                 </div>
-
-                {/* Main: heatmap grid (left) + legend rail (right) */}
-                <div style={mainGridStyle}>
-                  {/* `display:grid` lets the heat grid stretch to the full row
-                      height so a taller legend rail never leaves a dead band
-                      between the tiles and the country table. */}
-                  <div className="u-min-w-0" style={{ display: "grid" }}>
-                    <SectorHeatGrid
-                      rows={rows}
-                      isSector={isSector}
-                      deliveredPeriod={deliveredPeriod}
-                      isModel={isModel}
-                      onPick={onPick}
-                    />
-                  </div>
-                  <LegendRail
-                    rows={rows}
-                    deliveredPeriod={deliveredPeriod}
-                    isModel={isModel}
-                    onPick={onPick}
-                  />
-                </div>
-
-                <DataGrid
-                  columns={columns}
-                  rows={rows}
-                  rowKey={(row, idx) => `${labelForRow(row)}-${idx}`}
-                  density="compact"
-                  ariaLabel={
-                    isSector ? "Sector heatmap rows" : "Country heatmap rows"
-                  }
-                />
-              </>
-            )}
-          </div>
+                <p className="mm-size-note" data-testid="map-sizing-note">{sizeNote}{excluded > 0 && ` ${excluded} missing-weight ${isBoards ? "boards" : "instruments"} remain in the table.`}</p>
+              </div>
+              <aside className="mm-rail" aria-label="Market map details">
+                <QuoteDetail row={selected} view={view} onOpen={row => view === "cn_boards" || (view === "world" && row.country === "CRYPTO") ? pick(row) : openSecurity(row)} />
+                <MoverList title="Leaders" rows={ranked.filter(r => r.change_pct! > 0).slice(0, 4)} onPick={pick} />
+                <MoverList title="Laggards" rows={ranked.filter(r => r.change_pct! < 0).slice(-4).reverse()} onPick={pick} />
+              </aside>
+            </div>
+            {isBoards && boardDrill && <section ref={drillRef} className="mm-board-drill" aria-label={`${boardDrill.name} constituents`}>
+              <div className="mm-map-heading"><h3>{boardDrill.name} stocks</h3><span>{drillFetch.data?.data?.source ? `${drillFetch.data.data.source}${drillFetch.data.data.as_of ? ` · ${timeLabel(drillFetch.data.data.as_of)}` : ""}` : "Awaiting board members"}</span><button onClick={() => setBoardDrill(null)}>All boards</button></div>
+              {drillFetch.state === "error" ? <div className="mm-notice" role="status">{drillFetch.error?.message || "Unable to load the board members."}</div> : null}
+              {drillRows.length > 0
+                ? <DataGrid columns={drillColumns} rows={drillRows} rowKey={(r, i) => `${r.symbol ?? "row"}-${i}`} density="compact" ariaLabel="Board constituents" />
+                : drillFetch.state !== "loading" && drillFetch.state !== "idle" ? <Empty title="No members returned" body={drillFetch.data?.data?.warnings?.[0] ?? "The provider returned no members for this board right now."} /> : <Skeleton height={120} />}
+            </section>}
+            {presentation === "map" && <details className="mm-data-table"><summary>Explore all {filtered.length} {isBoards ? "boards" : "instruments"} in a table</summary><DataGrid columns={columns} rows={filtered} rowKey={r => r.id} density="compact" ariaLabel={view === "world" ? "Country heatmap rows" : view === "sectors" ? "Sector heatmap rows" : "Market map rows"} /></details>}
+          </>}
         </PaneBody>
-        <PaneFooter>
-          <StatusSection
-            label="elapsed"
-            value={`${data?.elapsed_ms?.toFixed(0) ?? "—"} ms`}
-            tone="muted"
-          />
-          <StatusSection
-            label="sources"
-            value={(data?.sources ?? []).join(", ") || "—"}
-            tone="muted"
-          />
-          <StatusDivider />
-          <StatusSection
-            tone={data?.status === "ok" ? "positive" : "warn"}
-            withDot
-            label="status"
-            value={data?.status ?? "ok"}
-          />
-        </PaneFooter>
+        <PaneFooter><span>{footerSources.filter((source, index, all) => all.indexOf(source) === index).join(", ") || "Awaiting sources"}</span><span>{isBoards ? `Board snapshot ${boardPayload?.as_of ? timeLabel(boardPayload.as_of) : "time unavailable"}` : model ? "Reference only" : "Automatic provider updates"}{!isBoards && data?.elapsed_ms != null ? ` / ${data.elapsed_ms.toFixed(0)} ms` : ""}</span></PaneFooter>
       </Pane>
+      {historyRow && <MarketMapHistory key={historyRow.id} row={historyRow} onClose={closeHistory} />}
     </div>
   );
 }
 
-function PillRow({
-  items,
-  active,
-  onChange,
-  variant = "filled",
-}: {
-  items: readonly { id: string; label: string }[];
-  active: string;
-  onChange: (id: string) => void;
-  variant?: "filled" | "ghost";
+function Treemap({ rows, metric, grouping, scale, world, isModel, onPick, onInspect, onGroup }: {
+  rows: MarketMapRow[]; metric: MapWeight; grouping: MapGrouping; scale: number; world: boolean; isModel: boolean;
+  onPick: (row: MarketMapRow) => void; onInspect: (row: MarketMapRow | null) => void; onGroup: (sector: string) => void;
 }) {
-  return (
-    <div style={pillRowContainerStyle}>
-      {items.map((it) => {
-        const isActive = it.id === active;
-        return (
-          <button
-            key={it.id}
-            type="button"
-            aria-pressed={isActive}
-            onClick={() => onChange(it.id)}
-            className="mh-pill-button"
-            style={{
-              ...pillButtonStyle,
-              background:
-                isActive && variant === "filled"
-                  ? "var(--accent)"
-                  : isActive
-                    ? "var(--accent-soft)"
-                    : "transparent",
-              color: isActive
-                ? variant === "filled"
-                  ? "var(--accent-on)"
-                  : "var(--accent)"
-                : "var(--text-secondary)",
-              fontWeight: isActive ? 700 : 500,
-            }}
-          >
-            {it.label}
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
-function SectorHeatGrid({
-  rows,
-  isSector,
-  deliveredPeriod,
-  isModel,
-  onPick,
-}: {
-  rows: HeatmapRow[];
-  isSector: boolean;
-  deliveredPeriod: string;
-  isModel: boolean;
-  onPick: (sym?: string) => void;
-}) {
-  // UA-HIGH-12: stack-safe. A missing change contributes 0 to the scale
-  // (never a fabricated tile size).
-  const maxAbs = maxAbsOf(rows.map((r) => changeOf(r) ?? 0), 1);
-  return (
-    <div
-      className="u-grid-gap-6"
-      style={{ height: "100%", gridTemplateRows: "minmax(0,1fr) auto" }}
-    >
-      <section style={heatGridStyle} aria-label="ETF performance heatmap">
-        {rows.map((row, idx) => (
-          <HeatCell
-            key={`${labelForRow(row)}-${idx}`}
-            row={row}
-            isSector={isSector}
-            deliveredPeriod={deliveredPeriod}
-            isModel={isModel}
-            maxAbs={maxAbs}
-            onPick={onPick}
-          />
-        ))}
-      </section>
-      <p style={sizingNoteStyle} data-testid="map-sizing-note">
-        Tile size = magnitude of % change (NOT market cap).
-      </p>
-    </div>
-  );
-}
-
-/**
- * One heatmap tile. Extracted so `useTickFlash` can watch the tile's own
- * change value across poll cycles: a cell whose % change moved gets the
- * shared up/down flash class on the stable button node (no remount, no
- * first-render flash).
- */
-function HeatCell({
-  row,
-  isSector,
-  deliveredPeriod,
-  isModel,
-  maxAbs,
-  onPick,
-}: {
-  row: HeatmapRow;
-  isSector: boolean;
-  deliveredPeriod: string;
-  isModel: boolean;
-  maxAbs: number;
-  onPick: (sym?: string) => void;
-}) {
-  const change = changeOf(row);
-  const value = change ?? 0;
-  const flash = useTickFlash(value);
-  const flashClass = tickFlashClass(flash);
-  const cellSize = sizeForValue(value, maxAbs);
-  const tone =
-    change == null || change === 0
-      ? "neutral"
-      : change > 0
-        ? "positive"
-        : "negative";
-  const sym = row.etf ?? row.symbol;
-  const synthetic =
-    isModel ||
-    String(row.quote_type ?? "").toLowerCase() === "model";
-  // DI1: ratio-driven contrast (mirror HeatCell) — high-intensity
-  // tiles use the bright display color so green/red text stays legible
-  // on a saturated same-tone background; low-intensity uses secondary.
-  const fg = textColorForCell(value, maxAbs);
-  // Missing/failed change is an explicit em-dash — never a fabricated flat
-  // 0.00% (which contradicted the DataGrid's own "—" cell).
-  const pct =
-    change == null ? "—" : formatPercent(change, { digits: 2, signed: true });
-  return (
-    <button
-      type="button"
-      className={`mh-heat-cell${flashClass ? ` ${flashClass}` : ""}`}
-      onClick={() => onPick(sym)}
-      disabled={!sym}
-      aria-label={`${labelForRow(row)} (${sym ?? "—"}) ${pct} ${deliveredPeriod}${synthetic ? " (model)" : ""}`}
-      style={{
-        ...heatCellWrapStyle,
-        gridColumn: `span ${cellSize}`,
-        background: intensityToken(value, maxAbs),
-        borderColor:
-          tone === "positive"
-            ? "color-mix(in srgb, var(--positive) 32%, transparent)"
-            : tone === "negative"
-              ? "color-mix(in srgb, var(--negative) 32%, transparent)"
-              : "var(--border-subtle)",
-      }}
-      title={`${labelForRow(row)} · ${pct} ${deliveredPeriod} (${isSector ? "sector" : "country"})`}
-    >
-      <div style={heatCellTopRowStyle}>
-        <strong style={{ ...heatCellLabelStyle, color: fg }}>
-          {labelForRow(row)}
-        </strong>
-        <span style={heatCellTickerStyle}>{sym ?? "—"}</span>
-      </div>
-      <div style={heatCellValueRowStyle}>
-        <span style={{ ...heatCellValueStyle, color: fg }}>{pct}</span>
-        <span style={heatCellLastStyle}>{fmtNum(row.last)}</span>
-      </div>
-    </button>
-  );
-}
-
-function LegendRail({
-  rows,
-  deliveredPeriod,
-  isModel,
-  onPick,
-}: {
-  rows: HeatmapRow[];
-  deliveredPeriod: string;
-  isModel: boolean;
-  onPick: (sym?: string) => void;
-}) {
-  // Only rows with a finite change can be ranked — a null change is "not
-  // reported" and must not occupy a top/bottom mover slot as a fake 0.00%.
-  const sorted = rows
-    .filter((r) => changeOf(r) != null)
-    .sort((a, b) => (changeOf(b) ?? 0) - (changeOf(a) ?? 0));
-  const top5 = sorted.slice(0, 5);
-  const bottom5 = sorted.slice(-5).reverse();
-
-  return (
-    <aside style={legendRailStyle}>
-      <RailSection title="Heat scale">
-        <div className="u-grid-gap-6">
-          <div style={gradientBarStyle} aria-hidden>
-            {Array.from({ length: 41 }).map((_, idx) => {
-              const value = -1 + (idx / 40) * 2;
-              return (
-                <div
-                  key={idx}
-                  style={{
-                    flex: 1,
-                    background: intensityToken(value),
-                  }}
-                />
-              );
-            })}
-          </div>
-          <div style={gradientLegendTicksStyle}>
-            <span>−10%</span>
-            <span>−5%</span>
-            <span>0</span>
-            <span>+5%</span>
-            <span>+10%</span>
-          </div>
-        </div>
-      </RailSection>
-      <RailSection title="Top movers">
-        <div className="u-grid-gap-4">
-          {top5.map((row, idx) => (
-            <RankRow
-              key={`top-${idx}`}
-              row={row}
-              tone="positive"
-              deliveredPeriod={deliveredPeriod}
-              isModel={isModel}
-              onPick={onPick}
-            />
-          ))}
-        </div>
-      </RailSection>
-      <RailSection title="Worst movers">
-        <div className="u-grid-gap-4">
-          {bottom5.map((row, idx) => (
-            <RankRow
-              key={`bot-${idx}`}
-              row={row}
-              tone="negative"
-              deliveredPeriod={deliveredPeriod}
-              isModel={isModel}
-              onPick={onPick}
-            />
-          ))}
-        </div>
-      </RailSection>
-    </aside>
-  );
-}
-
-function RankRow({
-  row,
-  tone,
-  deliveredPeriod,
-  isModel,
-  onPick,
-}: {
-  row: HeatmapRow;
-  tone: "positive" | "negative";
-  deliveredPeriod: string;
-  isModel: boolean;
-  onPick: (sym?: string) => void;
-}) {
-  const change = changeOf(row);
-  const value = change ?? 0;
-  const sym = row.etf ?? row.symbol;
-  const synthetic =
-    isModel || String(row.quote_type ?? "").toLowerCase() === "model";
-  const pct =
-    change == null ? "—" : formatPercent(change, { digits: 2, signed: true });
-  // DI1: ratio-driven contrast — the mover value uses the bright display
-  // color for big moves (legible against any row tint) and the tone color
-  // for small ones.
-  const fg = textColorForCell(value, 5);
-  return (
-    <button
-      type="button"
-      className="mh-rank-row"
-      style={rankRowStyle}
-      onClick={() => onPick(sym)}
-      disabled={!sym}
-      aria-label={`${labelForRow(row)} (${sym ?? "—"}) ${pct} ${deliveredPeriod}${synthetic ? " (model)" : ""}`}
-    >
-      {/* Heat swatch — a plain element (NOT design-system HeatCell, which is a
-          <button>) so we don't nest interactive controls inside this row
-          button. */}
-      <span
-        aria-hidden
-        style={{
-          width: 22,
-          height: 22,
-          flexShrink: 0,
-          borderRadius: 4,
-          background: intensityToken(value, 5),
-          border: "1px solid var(--border-row)",
-          display: "inline-flex",
-          alignItems: "center",
-          justifyContent: "center",
-          fontSize: "var(--font-size-xs)",
-          fontFamily: "JetBrains Mono, monospace",
-          fontVariantNumeric: "tabular-nums",
-          color: textColorForCell(value, 5),
-        }}
-      >
-        {change == null ? "—" : change.toFixed(1)}
-      </span>
-      <div style={rankColumnStyle}>
-        <span style={rankLabelStyle}>{labelForRow(row)}</span>
-        <span style={rankTickerStyle}>{sym ?? "—"}</span>
-      </div>
-      <span
-        style={{
-          ...rankValueStyle,
-          color:
-            fg === "var(--text-display)"
-              ? "var(--text-display)"
-              : tone === "positive"
-                ? "var(--positive)"
-                : "var(--negative)",
-        }}
-      >
-        {pct}
-      </span>
-    </button>
-  );
-}
-
-/** Prominent "MODEL data — not live" badge (mirrors WEI's ModelDataBadge). */
-function ModelDataBadge() {
-  return (
-    <div
-      className="wei-model-badge"
-      role="status"
-      data-testid="map-model-badge"
-      aria-label="Model data — not a live market"
-    >
-      <span className="wei-model-badge__dot" aria-hidden />
-      <strong>MODEL DATA — not a live market</strong>
-      <span className="u-text-secondary">
-        These tiles are a deterministic ETF model, not live market quotes.
-      </span>
-    </div>
-  );
-}
-
-/**
- * Backend `warnings` shown on their own when the period header already matches
- * the delivered values (e.g. some sector ETFs have no base close for the window,
- * so their change is null). Without this the warning would never render.
- */
-function WarningsNotice({ warnings }: { warnings: string[] }) {
-  return (
-    <div
-      className="wei-model-badge"
-      role="status"
-      data-testid="map-warnings-notice"
-      aria-label="Data warnings"
-    >
-      <span className="wei-model-badge__dot" aria-hidden />
-      {warnings.map((w, i) => (
-        <span key={i} className="u-text-secondary">
-          {w}
-        </span>
-      ))}
-    </div>
-  );
-}
-
-/**
- * SECT's requested window and the delivered change window can differ (for
- * example a provider that only ships 1D). This notice discloses the delivered
- * vs. requested period and surfaces any backend `warnings`, so an MTD request
- * can't read as MTD data.
- */
-function PeriodMismatchNotice({
-  requested,
-  delivered,
-  warnings,
-}: {
-  requested: string;
-  delivered: string;
-  warnings: string[];
-}) {
-  return (
-    <div
-      className="wei-model-badge"
-      role="status"
-      data-testid="map-period-notice"
-      aria-label="Period mismatch"
-    >
-      <span className="wei-model-badge__dot" aria-hidden />
-      <strong>
-        Live mode delivers daily ({delivered}) change only
-      </strong>
-      <span className="u-text-secondary">
-        The selected {requested} period needs history; the values shown are
-        the {delivered} change.
-      </span>
-      {warnings.map((w, i) => (
-        <span key={i} className="u-text-secondary">
-          {w}
-        </span>
-      ))}
-    </div>
-  );
-}
-
-function BreadthCard({
-  label,
-  up,
-  down,
-  ratio,
-}: {
-  label: string;
-  up: number;
-  down: number;
-  ratio: number;
-}) {
-  return (
-    <div style={statCardStyle}>
-      <span style={statLabelStyle}>{label}</span>
-      <div style={breadthBarStyle}>
-        <div
-          className="mh-breadth-fill"
-          style={{ ["--u-pct" as string]: `${ratio * 100}%` }}
-        />
-      </div>
-      <div style={breadthRowStyle}>
-        <span className="u-text-positive">▲ {up}</span>
-        <span className="u-text-mute">·</span>
-        <span className="u-text-negative">▼ {down}</span>
-      </div>
-    </div>
-  );
-}
-
-function SuperlativeCard({
-  label,
-  row,
-  tone,
-}: {
-  label: string;
-  row: HeatmapRow | null;
-  tone: "positive" | "negative";
-}) {
-  if (!row) {
-    return (
-      <div style={statCardStyle}>
-        <span style={statLabelStyle}>{label}</span>
-        <strong style={statValueStyle}>—</strong>
-      </div>
-    );
-  }
-  const value = changeOf(row) ?? 0;
-  return (
-    <div
-      style={{
-        ...statCardStyle,
-        borderLeft: `3px solid ${
-          tone === "positive" ? "var(--positive)" : "var(--negative)"
-        }`,
-      }}
-    >
-      <span style={statLabelStyle}>{label}</span>
-      <strong style={statValueStyle}>{labelForRow(row)}</strong>
-      <span style={statSubStyle}>
-        <DeltaChip value={value} format="percent" fractionDigits={2} />
-        <span className="scan-divider">
-          {row.etf ?? row.symbol ?? ""}
-        </span>
-      </span>
-    </div>
-  );
-}
-
-function SimpleCard({
-  label,
-  value,
-  sub,
-}: {
-  label: string;
-  value: string;
-  sub?: string;
-}) {
-  return (
-    <div style={statCardStyle}>
-      <span style={statLabelStyle}>{label}</span>
-      <strong style={statValueStyle}>{value}</strong>
-      {sub && <span style={statSubStyle}>{sub.toUpperCase()}</span>}
-    </div>
-  );
-}
-
-function RailSection({
-  title,
-  children,
-}: {
-  title: string;
-  children: React.ReactNode;
-}) {
-  return (
-    <section style={railSectionStyle}>
-      <div style={railSectionTitleStyle}>{title}</div>
-      {children}
-    </section>
-  );
-}
-
-function StatusNotice({
-  notice,
-}: {
-  notice: { title: string; body: string };
-}) {
-  return (
-    <section style={noticeBoxStyle}>
-      <strong>{notice.title}</strong>
-      <span>{notice.body}</span>
-    </section>
-  );
-}
-
-// ----- helpers -----
-
-function normalizeHeatmapRows(payload: unknown): HeatmapRow[] {
-  if (!payload) return [];
-  if (Array.isArray(payload)) return payload as HeatmapRow[];
-  if (typeof payload !== "object") return [];
-  const rows = (payload as Record<string, unknown>).rows;
-  return Array.isArray(rows) ? (rows as HeatmapRow[]) : [];
-}
-
-function payloadStatusLabel(
-  payload: unknown,
-  metadata: Record<string, unknown> | undefined,
-): { title: string; body: string } | null {
-  if (!payload || typeof payload !== "object") return null;
-  const record = payload as Record<string, unknown>;
-  const status = String(record.status ?? "").toLowerCase();
-  const degraded = Boolean(metadata?.fallback || metadata?.degraded);
-  const reason = String(record.reason ?? "");
-  // A healthy "ok"/"live" status on a clean payload is NOT a notice — emitting
-  // a warning box for it is UI noise (and a honesty regression: it implies a
-  // problem when there is none). Only genuinely degraded/fallback/error/model
-  // statuses (or any non-empty reason / degraded metadata) produce a notice.
-  const healthy = !status || status === "ok" || status === "live";
-  if (healthy && !degraded && !reason) return null;
-  const providerErrors = Array.isArray(metadata?.provider_errors)
-    ? metadata.provider_errors.map(String).slice(0, 2).join(" · ")
-    : "";
-  return {
-    title:
-      status === "provider_unavailable"
-        ? "Provider unavailable"
-        : status || "Degraded snapshot",
-    body: [reason, providerErrors].filter(Boolean).join(" "),
+  const host = useRef<HTMLDivElement>(null);
+  const [size, setSize] = useState({ width: 1100, height: 590 });
+  useEffect(() => {
+    const node = host.current;
+    if (!node || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(entries => {
+      const { width, height } = entries[0].contentRect;
+      if (width > 0 && height > 0) setSize({ width, height });
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+  const layout = useMemo(() => layoutMap(rows, metric, grouping, size.width, size.height), [rows, metric, grouping, size]);
+  const onKey = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (!["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(event.key)) return;
+    const buttons = Array.from(host.current?.querySelectorAll<HTMLButtonElement>(".mm-tile") ?? []);
+    const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    if (index < 0) return;
+    event.preventDefault();
+    let next = index;
+    if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = buttons.length - 1;
+    else {
+      const here = layout.tiles[index];
+      const cx = here.x + here.width / 2, cy = here.y + here.height / 2;
+      const candidates = layout.tiles.map((tile, i) => ({ i, dx: tile.x + tile.width / 2 - cx, dy: tile.y + tile.height / 2 - cy }))
+        .filter(p => event.key === "ArrowRight" ? p.dx > 0.1 : event.key === "ArrowLeft" ? p.dx < -0.1 : event.key === "ArrowDown" ? p.dy > 0.1 : p.dy < -0.1)
+        .sort((a, b) => {
+          const horizontal = event.key === "ArrowRight" || event.key === "ArrowLeft";
+          return Math.hypot(a.dx, a.dy) + Math.abs(horizontal ? a.dy : a.dx) * 2 - Math.hypot(b.dx, b.dy) - Math.abs(horizontal ? b.dy : b.dx) * 2;
+        });
+      if (candidates[0]) next = candidates[0].i;
+    }
+    buttons[next]?.focus();
   };
+  return <section className="mm-map-region" aria-label="Market performance treemap">
+    <div ref={host} className="mm-canvas" onKeyDown={onKey} data-testid="market-treemap">
+      {layout.groups.map(group => <div className="mm-group" key={group.value} style={rectStyle(group, size)}>{groupHeaderHeight(group) > 0 && (grouping === "sector" ? <button onClick={() => onGroup(group.value)} title={`Filter ${group.value}`}>{group.value}</button> : <span>{group.value}</span>)}</div>)}
+      {layout.tiles.map(rect => <MapTile key={rect.value.id} rect={rect} canvas={size} scale={scale} world={world} isModel={isModel} onPick={onPick} onInspect={onInspect} />)}
+    </div>
+  </section>;
 }
 
-function labelForRow(row: HeatmapRow): string {
-  return row.sector ?? row.country ?? row.symbol ?? row.etf ?? "—";
+function MapTile({ rect, canvas, scale, world, isModel, onPick, onInspect }: {
+  rect: Positioned<MarketMapRow>; canvas: { width: number; height: number }; scale: number; world: boolean; isModel: boolean;
+  onPick: (row: MarketMapRow) => void; onInspect: (row: MarketMapRow) => void;
+}) {
+  const row = rect.value;
+  const flash = useTickFlash(row.quote_source ? row.last ?? row.change_pct : row.change_pct ?? 0, row.quote_source ?? "snapshot");
+  const change = pct(row.change_pct, row.quote_source ? 3 : 2);
+  const label = world ? row.country === "CRYPTO" ? "Crypto" : row.country : row.symbol || row.sector;
+  const canSymbol = rect.width > 27 && rect.height > 20;
+  const canPct = rect.width > 65 && rect.height > 46;
+  const canName = rect.width > 115 && rect.height > 84;
+  const fontSize = Math.max(10, Math.min(world ? 29 : 40, rect.width / Math.max(label.length * 0.66, 3.5), rect.height * 0.24));
+  const accessible = `${world ? row.country : row.sector !== "Other" ? row.sector : row.name} (${row.symbol || "—"}) ${change} ${row.change_pct_period}${isModel || row.quote_type === "model" ? " (model)" : ""}`;
+  return <button type="button" className={`mm-tile ${tickFlashClass(flash) || ""}${row.change_pct == null ? " mm-tile--missing" : ""}`} style={{ ...rectStyle(rect, canvas), ...heatStyle(row.change_pct, scale), fontSize }}
+    data-live={row.quote_state ?? "snapshot"} data-quote-source={row.quote_source ?? row.source} data-quote-time={row.as_of ?? undefined}
+    aria-label={accessible} title={`${row.name} (${row.symbol})\n${change} ${row.change_pct_period}\n${row.quote_source ?? row.source}${row.live_pair ? ` / ${row.live_pair}` : ""}${row.as_of ? ` / ${row.as_of}` : ""}${row.quote_basis ? `\n${row.quote_basis}` : ""}`}
+    onClick={() => onPick(row)} onMouseEnter={() => onInspect(row)} onFocus={() => onInspect(row)}>
+    {canSymbol && <strong className="mm-tile-symbol">{label}</strong>}
+    {canPct && <span className="mm-tile-pct">{change}</span>}
+    {row.quote_state === "live" && <i className="mm-tile-live-dot" aria-hidden="true" />}
+    {canName && <span className="mm-tile-name">{world ? row.name : row.name.replace(/\s+(Inc\.?|Corp\.?|Corporation|plc)$/, "")}</span>}
+    {world && rect.width > 95 && rect.height > 114 && <small>{row.country === "CRYPTO" ? "24h / basket" : `${row.symbol} / ETF`}</small>}
+  </button>;
 }
 
-/**
- * The period the backend ACTUALLY delivered for the change values. SECT live
- * mode stamps `change_pct_period` ("1D") even when the user asked for
- * MTD/QTD/YTD; we prefer that, fall back to the per-row `period`, then to the
- * requested period. This is the label we put on every change value so a
- * mismatch can't masquerade as the requested window.
- */
-function deliveredPeriodOf(
-  payload: unknown,
-  rows: HeatmapRow[],
-  requested: string,
-): string {
-  if (payload && typeof payload === "object") {
-    const cp = (payload as Record<string, unknown>).change_pct_period;
-    if (typeof cp === "string" && cp) return cp;
-  }
-  const rowPeriod = rows.find(
-    (r) => typeof r.change_pct_period === "string" && r.change_pct_period,
-  )?.change_pct_period;
-  if (rowPeriod) return rowPeriod;
-  return requested;
+function rectStyle(rect: { x: number; y: number; width: number; height: number }, canvas: { width: number; height: number }): CSSProperties {
+  return { left: `${rect.x / canvas.width * 100}%`, top: `${rect.y / canvas.height * 100}%`, width: `${rect.width / canvas.width * 100}%`, height: `${rect.height / canvas.height * 100}%` };
 }
-
-/** Top-level FunctionResult `warnings` (string[]); empty if absent. */
-function extractWarnings(envelope: unknown): string[] {
-  if (!envelope || typeof envelope !== "object") return [];
-  const w = (envelope as Record<string, unknown>).warnings;
-  if (!Array.isArray(w)) return [];
-  return w.filter((x): x is string => typeof x === "string" && x.length > 0);
+function QuoteDetail({ row, view, onOpen }: { row: MarketMapRow | null; view: MapView; onOpen: (row: MarketMapRow) => void }) {
+  return <div className="mm-quote" aria-live="polite">
+    <span className="mm-detail-heading">{row ? "Instrument detail" : "Inside the map"}</span>
+    {row ? <><h4>{row.country === "CRYPTO" && view === "world" ? "Crypto" : row.symbol || row.name}</h4><p>{row.name}</p><strong className={`mm-quote-return mm-delta--${row.change_pct == null || row.change_pct === 0 ? "flat" : row.change_pct > 0 ? "up" : "down"}`}>{pct(row.change_pct)} <small>{row.change_pct_period}</small></strong>
+      <dl><dt>Last</dt><dd>{row.last == null ? "—" : formatPrice(row.last)} {row.currency}</dd><dt>Market cap</dt><dd>{compact(row.market_cap, row.market_cap_currency)}</dd><dt>Traded value</dt><dd>{compact(row.dollar_volume, row.currency)}</dd><dt>Source</dt><dd>{row.quote_source ?? row.source}{row.live_pair ? ` / ${row.live_pair}` : ""}</dd><dt>Observed</dt><dd>{row.as_of ? timeLabel(row.as_of) : "Unavailable"}</dd></dl>
+      {row.quote_basis && <p className="mm-quote-basis">{row.quote_state === "stale" ? "Last exchange quote; reconnecting. " : ""}{row.quote_basis}</p>}
+      {row.symbol && <button onClick={() => onOpen(row)}>{view === "world" && row.country === "CRYPTO" ? "Explore Crypto market" : `Open ${row.symbol} chart`}</button>}
+    </> : <><h4>{view === "world" ? "Follow a market" : "The market at a glance"}</h4><p>Point to a tile or focus it to inspect the quote.</p><p>{view === "world" ? "Select a country to explore its equities. Crypto is its own market." : "Larger areas represent the selected size metric. Select a symbol to open its details."}</p><p className="mm-hint">Arrow keys move between tiles.</p></>}
+  </div>;
 }
-
-/** Server data-freshness (`fetched_at`) as an HH:MM UTC stamp, if present. */
-function extractAsOf(envelope: unknown): string | undefined {
-  if (!envelope || typeof envelope !== "object") return undefined;
-  const raw = (envelope as Record<string, unknown>).fetched_at;
-  if (typeof raw !== "string" || !raw) return undefined;
-  const d = new Date(raw);
-  if (Number.isNaN(d.getTime())) return undefined;
-  return d.toISOString().slice(11, 16);
+function MoverList({ title, rows, onPick }: { title: string; rows: MarketMapRow[]; onPick: (row: MarketMapRow) => void }) {
+  return <div className="mm-movers"><h4>{title}</h4>{rows.length ? rows.map(row => <button key={row.id} onClick={() => onPick(row)}><span>{row.symbol || (row.quote_type === "board" ? row.name : row.country)}{row.quote_type !== "board" && <small>{row.name}</small>}</span><b className={`mm-delta--${row.change_pct! > 0 ? "up" : "down"}`}>{pct(row.change_pct)}</b></button>) : <p>No reported {title.toLowerCase()}.</p>}</div>;
 }
-
-/**
- * Detect model / fallback data: synthetic rows must not read as real market
- * sentiment. True when metadata flags degraded/fallback, the payload status is
- * model/provider_unavailable, or every row is explicitly quote_type "model".
- */
-function isModelData(
-  rows: HeatmapRow[],
-  payload: unknown,
-  metadata: Record<string, unknown> | undefined,
-): boolean {
-  if (metadata?.degraded === true || metadata?.fallback === true) return true;
-  const o = (payload && typeof payload === "object" ? payload : {}) as Record<
-    string,
-    unknown
-  >;
-  const status = String(o.status ?? "").toLowerCase();
-  if (status === "model" || status === "provider_unavailable") return true;
-  if (
-    rows.length &&
-    rows.every((r) => String(r.quote_type ?? "").toLowerCase() === "model")
-  ) {
-    return true;
-  }
-  return false;
+function timeLabel(value: string): string {
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? value : `${d.toLocaleDateString("en-GB", { day: "2-digit", month: "short", timeZone: "UTC" })} ${d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "UTC" })} UTC`;
 }
-
-/**
- * DI1: ratio-driven foreground contrast (mirror design-system/HeatCell).
- * On a high-intensity tile the same-tone green/red text loses contrast, so we
- * switch to the bright `--text-display`; low-intensity tiles use a readable
- * secondary tone.
- */
-function textColorForCell(value: number, range: number): string {
-  const ratio = range ? Math.min(1, Math.abs(value) / range) : 0;
-  return ratio > 0.5 ? "var(--text-display)" : "var(--text-secondary)";
+function deltaClass(value: number | null | undefined): string {
+  return `mm-delta--${value == null || value === 0 ? "flat" : value > 0 ? "up" : "down"}`;
 }
-
-/**
- * Finite % change or `null` when the backend did not report one. Consumers
- * distinguish null (not reported → "—", neutral) from a real 0.00% print.
- */
-function changeOf(row: HeatmapRow): number | null {
-  return typeof row.change_pct === "number" && Number.isFinite(row.change_pct)
-    ? row.change_pct
-    : null;
-}
-
-function fmtNum(value: number | undefined | null): string {
-  // Adaptive precision via the shared formatter — keeps sub-dollar prices
-  // (FX, sat-denominated crypto) from collapsing to "0.00". Returns the
-  // shared em-dash sentinel for missing values.
-  if (value == null || !Number.isFinite(value)) return formatMissing;
-  return formatPrice(value);
-}
-
-// Determine grid span (column span 1..3) based on relative magnitude.
-function sizeForValue(value: number, maxAbs: number): number {
-  const ratio = maxAbs ? Math.abs(value) / maxAbs : 0;
-  if (ratio > 0.66) return 3;
-  if (ratio > 0.33) return 2;
-  return 1;
-}
-
-// ----- styles -----
-
-const headerToolbarStyle: CSSProperties = {
-  display: "flex",
-  alignItems: "center",
-  gap: 12,
-  padding: "8px 14px",
-  borderBottom: "1px solid var(--border-subtle)",
-  background: "var(--surface-1)",
-  flexWrap: "wrap",
-};
-
-const toolbarSegmentStyle: CSSProperties = {
-  display: "inline-flex",
-  alignItems: "center",
-  gap: 6,
-};
-
-const toolbarLabelStyle: CSSProperties = {
-  fontFamily: "JetBrains Mono, monospace",
-  fontSize: "var(--font-size-xs)",
-  color: "var(--text-mute)",
-  letterSpacing: "0.08em",
-  textTransform: "uppercase",
-};
-
-const pillRowContainerStyle: CSSProperties = {
-  display: "inline-flex",
-  gap: 2,
-  padding: 2,
-  background: "var(--surface-2)",
-  border: "1px solid var(--border-subtle)",
-  borderRadius: "var(--radius-md)",
-};
-
-const pillButtonStyle: CSSProperties = {
-  border: "none",
-  padding: "3px 10px",
-  borderRadius: "var(--radius-sm)",
-  fontFamily: "JetBrains Mono, monospace",
-  fontSize: "var(--font-size-2xs)",
-  cursor: "pointer",
-  letterSpacing: "0.04em",
-  transition: "background var(--motion-fast), color var(--motion-fast)",
-};
-
-const sizingNoteStyle: CSSProperties = {
-  margin: 0,
-  fontFamily: "JetBrains Mono, monospace",
-  fontSize: "var(--font-size-xs)",
-  color: "var(--text-mute)",
-  letterSpacing: "0.04em",
-};
-
-const statStripStyle: CSSProperties = {
-  display: "grid",
-  gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))",
-  gap: 8,
-};
-
-const statCardStyle: CSSProperties = {
-  display: "grid",
-  gap: 4,
-  padding: "10px 12px",
-  background: "var(--surface-2)",
-  border: "1px solid var(--border-card)",
-  borderRadius: "var(--radius-md)",
-  minWidth: 0,
-};
-
-const statLabelStyle: CSSProperties = {
-  fontFamily: "JetBrains Mono, monospace",
-  fontSize: "var(--font-size-xs)",
-  color: "var(--text-mute)",
-  letterSpacing: "0.08em",
-  textTransform: "uppercase",
-};
-
-const statValueStyle: CSSProperties = {
-  fontFamily: "JetBrains Mono, monospace",
-  fontSize: 14,
-  fontWeight: 600,
-  color: "var(--text-display)",
-  fontVariantNumeric: "tabular-nums",
-  overflow: "hidden",
-  textOverflow: "ellipsis",
-  whiteSpace: "nowrap",
-};
-
-const statSubStyle: CSSProperties = {
-  fontFamily: "JetBrains Mono, monospace",
-  fontSize: "var(--font-size-2xs)",
-  color: "var(--text-mute)",
-  letterSpacing: "0.06em",
-  display: "flex",
-  alignItems: "center",
-};
-
-const breadthBarStyle: CSSProperties = {
-  height: 6,
-  background: "var(--surface-3)",
-  borderRadius: 4,
-  overflow: "hidden",
-};
-
-const breadthRowStyle: CSSProperties = {
-  display: "flex",
-  gap: 6,
-  fontFamily: "JetBrains Mono, monospace",
-  fontSize: "var(--font-size-sm)",
-  fontWeight: 600,
-};
-
-const mainGridStyle: CSSProperties = {
-  display: "grid",
-  gridTemplateColumns: "minmax(0, 1fr) 240px",
-  gap: 12,
-};
-
-const heatGridStyle: CSSProperties = {
-  display: "grid",
-  gridTemplateColumns: "repeat(6, 1fr)",
-  // Row floor 76px, stretching to fill a taller grid row (tall windows keep
-  // the left column flush with the legend rail — no blank band).
-  gridAutoRows: "minmax(76px, 1fr)",
-  gap: 6,
-};
-
-const heatCellWrapStyle: CSSProperties = {
-  border: "1px solid var(--border-subtle)",
-  borderRadius: "var(--radius-md)",
-  padding: "10px 12px",
-  display: "grid",
-  gap: 6,
-  alignContent: "space-between",
-  minHeight: 76,
-  fontFamily: "JetBrains Mono, monospace",
-  fontVariantNumeric: "tabular-nums",
-};
-
-const heatCellTopRowStyle: CSSProperties = {
-  display: "flex",
-  justifyContent: "space-between",
-  alignItems: "baseline",
-  gap: 8,
-};
-
-const heatCellLabelStyle: CSSProperties = {
-  fontSize: "var(--font-size-sm)",
-  color: "var(--text-display)",
-  letterSpacing: "0.02em",
-  overflow: "hidden",
-  textOverflow: "ellipsis",
-  whiteSpace: "nowrap",
-};
-
-const heatCellTickerStyle: CSSProperties = {
-  fontSize: "var(--font-size-xs)",
-  color: "var(--text-mute)",
-  letterSpacing: "0.06em",
-};
-
-const heatCellValueRowStyle: CSSProperties = {
-  display: "flex",
-  alignItems: "baseline",
-  justifyContent: "space-between",
-  gap: 8,
-};
-
-const heatCellValueStyle: CSSProperties = {
-  fontSize: 16,
-  fontWeight: 700,
-};
-
-const heatCellLastStyle: CSSProperties = {
-  fontSize: "var(--font-size-2xs)",
-  color: "var(--text-secondary)",
-};
-
-const legendRailStyle: CSSProperties = {
-  display: "grid",
-  alignContent: "start",
-  gap: 10,
-  width: 240,
-  minWidth: 0,
-};
-
-const railSectionStyle: CSSProperties = {
-  border: "1px solid var(--border-subtle)",
-  background: "var(--surface-1)",
-  borderRadius: "var(--radius-md)",
-  padding: "10px 12px",
-};
-
-const railSectionTitleStyle: CSSProperties = {
-  fontFamily: "JetBrains Mono, monospace",
-  fontSize: "var(--font-size-xs)",
-  color: "var(--text-mute)",
-  letterSpacing: "0.1em",
-  textTransform: "uppercase",
-  marginBottom: 8,
-};
-
-const gradientBarStyle: CSSProperties = {
-  display: "flex",
-  height: 14,
-  borderRadius: 4,
-  overflow: "hidden",
-  border: "1px solid var(--border-subtle)",
-};
-
-const gradientLegendTicksStyle: CSSProperties = {
-  display: "flex",
-  justifyContent: "space-between",
-  fontFamily: "JetBrains Mono, monospace",
-  fontSize: "var(--font-size-xs)",
-  color: "var(--text-mute)",
-  letterSpacing: "0.04em",
-};
-
-const rankRowStyle: CSSProperties = {
-  display: "grid",
-  gridTemplateColumns: "auto minmax(0, 1fr) auto",
-  alignItems: "center",
-  gap: 8,
-  padding: "4px 0",
-  borderBottom: "1px solid var(--border-row)",
-};
-
-const rankColumnStyle: CSSProperties = {
-  display: "grid",
-  gap: 1,
-  minWidth: 0,
-};
-
-const rankLabelStyle: CSSProperties = {
-  fontSize: "var(--font-size-sm)",
-  color: "var(--text-primary)",
-  overflow: "hidden",
-  textOverflow: "ellipsis",
-  whiteSpace: "nowrap",
-};
-
-const rankTickerStyle: CSSProperties = {
-  fontFamily: "JetBrains Mono, monospace",
-  fontSize: "var(--font-size-xs)",
-  color: "var(--text-mute)",
-  letterSpacing: "0.06em",
-};
-
-const rankValueStyle: CSSProperties = {
-  fontFamily: "JetBrains Mono, monospace",
-  fontSize: "var(--font-size-sm)",
-  fontWeight: 600,
-  fontVariantNumeric: "tabular-nums",
-};
-
-const noticeBoxStyle: CSSProperties = {
-  border: "1px solid var(--warn)",
-  background: "var(--warn-soft)",
-  color: "var(--text-secondary)",
-  borderRadius: "var(--radius-sm)",
-  padding: "9px 10px",
-  display: "grid",
-  gap: 4,
-};

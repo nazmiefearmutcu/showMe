@@ -8,10 +8,11 @@
  *                 Save / Preview / Delete with honest disabled reasons.
  *
  * Data path: /api/strategies CRUD + POST /api/strategies/{id}/preview
- * (synthetic random-walk preview — disclosed in the UI), all via
+ * (preview on real bars; backtest on real bars via functions/backtest), all via
  * `@/lib/strategy-store`.
  */
 import { foldSearchText } from "@/lib/search-fold";
+import { StrategyBacktestPanel } from "./backtest/StrategyBacktestPanel";
 import {
   useEffect, useState,
   type CSSProperties, type KeyboardEvent, type ReactNode,
@@ -21,6 +22,10 @@ import {
   type IndicatorRef, type Position, type Rule, type StrategySpec,
 } from "@/lib/strategy-store";
 import { useIndicatorStore } from "@/lib/indicator-store";
+import {
+  SIGNAL_MODE_LABELS, SIGNAL_MODES, signalTemplate, type SignalMode,
+} from "@/lib/strategy-presets";
+import { useStrategyListPolling } from "@/lib/useStrategyListPolling";
 import {
   duplicateAliasIndices,
   isKnownTimeframe,
@@ -32,9 +37,7 @@ import {
   ConfirmDialog, Empty, Field, FieldRow, Pane, PaneBody, PaneFooter,
   PaneHeader, Pill, Skeleton, StatusDivider, StatusSection,
 } from "@/design-system";
-import {
-  FunctionControlGroup, LoadStatePill, RefreshButton,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { LoadState } from "./function-control-state";
 
 const PRICE_FIELDS = ["close", "open", "high", "low", "volume"];
@@ -123,7 +126,7 @@ export function STRAPane() {
   const loading = useStrategyStore((s) => s.loading);
   const saving = useStrategyStore((s) => s.saving);
   const previewing = useStrategyStore((s) => s.previewing);
-  const loadList = useStrategyStore((s) => s.loadList);
+  useStrategyListPolling();
   const openNew = useStrategyStore((s) => s.openNew);
   const openExisting = useStrategyStore((s) => s.openExisting);
   const setField = useStrategyStore((s) => s.setDraftField);
@@ -132,12 +135,24 @@ export function STRAPane() {
   const preview = useStrategyStore((s) => s.preview);
 
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(null);
+  // The signal mode is a template picker: nothing changes until the user clicks Apply.
+  const [signalMode, setSignalMode] = useState<SignalMode>("custom");
+
+  const applySignalMode = () => {
+    const template = signalTemplate(signalMode);
+    if (!template) return;
+    setField("indicators", template.indicators);
+    setField("entry_rules", template.entry_rules);
+    setField("exit_rules", template.exit_rules);
+    setField("entry_logic", template.entry_logic);
+    setField("exit_logic", template.exit_logic);
+  };
 
   const catalogEntries = useIndicatorStore((s) => s.entries);
   const loadCatalog = useIndicatorStore((s) => s.loadCatalog);
 
-  useEffect(() => { loadList(); if (catalogEntries.length === 0) loadCatalog(); },
-            [loadList, loadCatalog, catalogEntries.length]);
+  useEffect(() => { if (catalogEntries.length === 0) loadCatalog(); },
+            [loadCatalog, catalogEntries.length]);
 
   const indicators = draft?.indicators ?? [];
   const entryRules = draft?.entry_rules ?? [];
@@ -250,11 +265,7 @@ export function STRAPane() {
                 </Pill>
               )}
               <LoadStatePill state={listState} status={error ? "error" : "ok"} />
-              <RefreshButton
-                loading={loading}
-                onClick={() => void loadList()}
-                title="Reload strategy list"
-              />
+
             </FunctionControlGroup>
           }
         />
@@ -563,7 +574,7 @@ export function STRAPane() {
                     <div data-testid="stra-catalog-note" className="u-text-mute"
                          style={{ fontSize: "var(--font-size-sm)", marginTop: 6 }}>
                       Indicator catalog is empty — new indicators fall back to id
-                      "rsi". Refresh the pane or check the sidecar connection.
+                      "rsi". Check the sidecar connection; data updates automatically.
                     </div>
                   )}
                 </section>
@@ -588,6 +599,31 @@ export function STRAPane() {
                           <option value="any">any</option>
                         </select>
                       </span>
+                      <span className="u-text-secondary"
+                            style={{ fontSize: "var(--font-size-sm)" }}>signal</span>
+                      <span style={{ ...CONTROL_BOX_STYLE, height: 24 }}>
+                        <select
+                          className="ds-field__input"
+                          value={signalMode}
+                          aria-label="Signal mode"
+                          data-testid="stra-signal-mode"
+                          onChange={(e) => setSignalMode(e.target.value as SignalMode)}
+                        >
+                          {SIGNAL_MODES.map((m) => (
+                            <option key={m} value={m}>{SIGNAL_MODE_LABELS[m]}</option>
+                          ))}
+                        </select>
+                      </span>
+                      <button
+                        type="button"
+                        className="btn btn--ghost"
+                        disabled={signalMode === "custom"}
+                        onClick={applySignalMode}
+                        data-testid="stra-signal-apply"
+                        title="Replace indicators and rules with this template; you can edit them after"
+                      >
+                        Apply template
+                      </button>
                     </span>
                   </div>
                   <RulesEditor
@@ -595,6 +631,11 @@ export function STRAPane() {
                     onChange={(v) => setField("entry_rules", v)}
                     operandOptions={operandOptions}
                     testIdPrefix="stra-entry"
+                  />
+                  <EntryFilterRow
+                    rules={entryRules}
+                    operandOptions={operandOptions}
+                    onChange={(v) => setField("entry_rules", v)}
                   />
                 </section>
 
@@ -694,7 +735,9 @@ export function STRAPane() {
                         </li>
                       ))}
                       {lastPreview.events.length === 0 && (
-                        <li className="u-text-secondary">(no events)</li>
+                        <li className="u-text-secondary">
+                          {(lastPreview as { reason?: string | null }).reason ?? "(no events)"}
+                        </li>
                       )}
                     </ul>
                     {lastPreview.events.length > 30 && (
@@ -708,6 +751,13 @@ export function STRAPane() {
                     )}
                   </section>
                 )}
+                {/* Backtest on real bars: explicit run, saved rules only. */}
+                <section style={RULE_GROUP_STYLE} aria-label="Backtest">
+                  <div style={SECTION_HEADER_STYLE}>
+                    <span style={SECTION_TITLE_STYLE}>Backtest</span>
+                  </div>
+                  <StrategyBacktestPanel strategyId={draft.id} dirty={dirty} />
+                </section>
               </div>
             )}
           </div>
@@ -971,7 +1021,109 @@ function formatPydanticError(raw: string): string {
   return raw;
 }
 
-function RulesEditor({
+/**
+ * One gate for every entry rule: the rule fires only while the filter also
+ * holds (for example ADX above 25 in front of a crossover). It is stored on
+ * each entry rule, so the spec the backend evaluates carries it per rule.
+ */
+function EntryFilterRow({
+  rules, operandOptions, onChange,
+}: {
+  rules: Rule[];
+  operandOptions: string[];
+  onChange: (rs: Rule[]) => void;
+}) {
+  const current = rules.find((r) => r.filter)?.filter ?? null;
+  const operand = current?.operand ?? "";
+  const writeFilter = (next: Rule["filter"]) =>
+    onChange(rules.map((r) => ({ ...r, filter: next ? { ...next } : null })));
+  return (
+    <div data-testid="stra-entry-filter-row" style={{
+      display: "grid",
+      gridTemplateColumns: "auto minmax(110px, 170px) minmax(120px, 160px) minmax(90px, 130px)",
+      gap: 6,
+      alignItems: "center",
+      marginTop: 8,
+    }}>
+      <span className="u-text-secondary" style={{ fontSize: "var(--font-size-sm)" }}>
+        filter{rules.length === 0 ? " (add an entry rule first)" : ""}
+      </span>
+      <span style={CONTROL_BOX_STYLE}>
+        <select
+          className="ds-field__input"
+          value={operand}
+          aria-label="Entry filter indicator"
+          disabled={rules.length === 0}
+          onChange={(e) => {
+            const next = e.target.value;
+            writeFilter(next ? { operand: next, kind: current?.kind ?? "greater_than",
+                                  threshold: current?.threshold ?? 0 } : null);
+          }}
+        >
+          <option value="">none</option>
+          {operandOptions.map((o) => <option key={o} value={o}>{o}</option>)}
+        </select>
+      </span>
+      <span style={CONTROL_BOX_STYLE}>
+        <select
+          className="ds-field__input"
+          value={current?.kind ?? "greater_than"}
+          aria-label="Entry filter operator"
+          disabled={!current}
+          onChange={(e) => current && writeFilter({
+            ...current, kind: e.target.value as "greater_than" | "less_than",
+          })}
+        >
+          <option value="greater_than">greater than</option>
+          <option value="less_than">less than</option>
+        </select>
+      </span>
+      <span style={CONTROL_BOX_STYLE}>
+        <FilterThresholdInput
+          value={current?.threshold ?? 0}
+          disabled={!current}
+          onCommit={(v) => current && writeFilter({ ...current, threshold: v })}
+        />
+      </span>
+    </div>
+  );
+}
+
+/**
+ * Threshold box for the entry filter. While focused it keeps the text the user
+ * typed, so "-", "-1." and "0." survive the intermediate states; only finite
+ * numbers are committed to the spec, and blur shows the committed value again.
+ */
+function FilterThresholdInput({
+  value, disabled, onCommit,
+}: {
+  value: number;
+  disabled: boolean;
+  onCommit: (v: number) => void;
+}) {
+  const [text, setText] = useState<string | null>(null);
+  return (
+    <input
+      className="ds-field__input terminal-grid-numeric"
+      type="number"
+      step="any"
+      aria-label="Entry filter threshold"
+      disabled={disabled}
+      value={text ?? String(value)}
+      onFocus={() => setText(String(value))}
+      onBlur={() => setText(null)}
+      onChange={(e) => {
+        setText(e.target.value);
+        const next = Number(e.target.value);
+        if (e.target.value !== "" && Number.isFinite(next)) onCommit(next);
+      }}
+    />
+  );
+}
+
+/** Condition builder: a list of rules (operand, operator, operand). Shared with the
+ *  SCAN rule panel so both read and write the same STRA rule model. */
+export function RulesEditor({
   rules, onChange, operandOptions, testIdPrefix,
 }: {
   rules: Rule[];

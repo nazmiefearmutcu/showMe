@@ -22,7 +22,6 @@ import { formatMissing } from "@/lib/format";
 import {
   FunctionControlGroup,
   LoadStatePill,
-  RefreshButton,
   SegmentedControl,
 } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
@@ -206,11 +205,6 @@ export function CACSPane({ code }: FunctionPaneProps) {
           trailing={
             <FunctionControlGroup>
               <LoadStatePill state={state} status={status} />
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                title="Refresh the corporate action calendar"
-              />
             </FunctionControlGroup>
           }
         />

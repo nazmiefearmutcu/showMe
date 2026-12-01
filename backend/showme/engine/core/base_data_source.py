@@ -63,6 +63,26 @@ class AllSourcesFailedError(DataSourceError):
     """Raised by ``DataRouter`` when every chained source failed."""
 
 
+def _ledger_success(name: str) -> None:
+    """Report a success to the CONX connector ledger. Never raises."""
+    try:
+        from showme.engine.data_sources.connector_state import record_success
+
+        record_success(name)
+    except Exception:  # noqa: BLE001 - telemetry must not break a fetch
+        pass
+
+
+def _ledger_failure(name: str, exc: object) -> None:
+    """Report a failure to the CONX connector ledger. Never raises."""
+    try:
+        from showme.engine.data_sources.connector_state import record_failure
+
+        record_failure(name, exc)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 class BaseDataSource(ABC):
     """Abstract Strategy interface for any external data provider.
 
@@ -129,10 +149,12 @@ class BaseDataSource(ABC):
     def _record_success(self) -> None:
         self._health = True
         self._consecutive_failures = 0
+        _ledger_success(self.name)
 
     def _record_failure(self, exc: Exception) -> None:
         self._consecutive_failures += 1
         self._last_failure = datetime.now(timezone.utc)
+        _ledger_failure(self.name, exc)
         if self._consecutive_failures >= 5:
             self._health = False  # circuit-breaker open
 

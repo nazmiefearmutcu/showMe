@@ -4,8 +4,11 @@ import { StatusSection, StatusDivider } from "@/design-system";
 import { PRESET_LABELS, readState, THEME_CHANGE_EVENT, type ThemeState } from "@/lib/theme";
 import { formatTime, timezoneOffsetLabel, useTimezone } from "@/lib/timezone";
 import { describeNyseMarketState, getNyseMarketState } from "@/lib/market-state";
+import { worldClocks } from "@/lib/world-clocks";
+import { useShowWorldClocks } from "@/lib/statusbar-prefs";
 import { useTapeHealth, TAPE_LABEL, formatTickAge } from "@/lib/tape-health";
 import { formatLatencyMs, useDeskHealth } from "@/lib/pane-contract-store";
+import { CLOCK_ZONE_DEFAULT, useChoice } from "@/panes/welcome-grid/widgets/widget-storage";
 
 /**
  * TapeHealthSection — the one honest "is my tape alive" pill (campaign
@@ -99,8 +102,6 @@ function DeskHealthSection() {
 export function Statusbar() {
   const status = useAppStore((s) => s.sidecarStatus);
   const port = useAppStore((s) => s.sidecarPort);
-  const engineRoot = useAppStore((s) => s.engineRoot);
-  const total = useAppStore((s) => s.functionIndex.length);
   const tz = useTimezone();
   const [now, setNow] = useState(() => new Date());
   const [themeLabel, setThemeLabel] = useState(() => PRESET_LABELS[readState().preset]);
@@ -119,9 +120,17 @@ export function Statusbar() {
     return () => window.removeEventListener(THEME_CHANGE_EVENT, update);
   }, []);
 
-  const tzShort = timezoneOffsetLabel(tz, now);
-  const clock = `${formatTime(now, { tz, seconds: true })} ${tzShort}`;
-  const dataRoot = engineRoot ? shortenPath(engineRoot) : "—";
+  // Shared with the status clock tile (same persisted key). "local" keeps the
+  // display timezone preference this bar has always shown.
+  const [zone, setZone] = useChoice<"utc" | "local">(
+    "clock-zone",
+    ["utc", "local"],
+    CLOCK_ZONE_DEFAULT,
+  );
+  const clock =
+    zone === "utc"
+      ? `${formatTime(now, { tz: "UTC", seconds: true })} UTC`
+      : `${formatTime(now, { tz, seconds: true })} ${timezoneOffsetLabel(tz, now)}`;
 
   const tone =
     status === "healthy" ? "positive" : status === "crashed" ? "negative" : "warn";
@@ -130,6 +139,8 @@ export function Statusbar() {
   // "UTC hours 13-21 ≈ NYSE" rule that lit MARKET / open on Saturday.
   const nyseState = getNyseMarketState(now);
   const marketDisplay = describeNyseMarketState(nyseState);
+  // Optional segment: the NY / LON / TOK clocks, on by default (Preferences > Appearance).
+  const showWorldClocks = useShowWorldClocks();
 
   return (
     // A11Y-05 P1: drop the footer-wide role="status" so the 1Hz clock no
@@ -159,7 +170,6 @@ export function Statusbar() {
         <StatusDivider />
         <TapeHealthSection />
         <DeskHealthSection />
-        <StatusSection label="fn" value={total} />
       </span>
       <span
         className="u-inline-flex u-items-center u-h-full statusbar__market"
@@ -173,43 +183,38 @@ export function Statusbar() {
           withDot={marketDisplay.withDot}
         />
       </span>
-      <span className="u-inline-flex u-items-center u-h-full">
-        <StatusSection
-          label="data"
-          value={
-            <span
-              title={engineRoot ?? ""}
-              className="statusbar__data-value"
-            >
-              {dataRoot}
+      {showWorldClocks ? (
+        <span
+          className="u-inline-flex u-items-center u-h-full statusbar__world-clocks"
+          data-testid="world-clocks"
+          title="Exchange-city clocks: New York, London, Tokyo (local time)"
+        >
+          {worldClocks(now).map((c) => (
+            <span key={c.label} className="u-inline-flex u-items-center u-h-full">
+              <StatusSection label={c.label} value={c.time} tone="muted" />
+              <StatusDivider />
             </span>
-          }
-        />
-        <StatusDivider />
-        {/* aria-hidden on the clock — sighted users see the time, but a
-            screen reader doesn't need it announced once per second. */}
-        <span aria-hidden>
+          ))}
+        </span>
+      ) : null}
+      <span className="u-inline-flex u-items-center u-h-full">
+        {/* Click toggles UTC / local (the choice the status clock tile shows
+            too). A button, not a live region, so the once-per-second time is
+            not announced to screen readers. */}
+        <button
+          type="button"
+          className="statusbar__clock"
+          data-testid="statusbar-clock"
+          data-zone={zone}
+          aria-label={zone === "utc" ? "Clock in UTC. Switch to local time" : "Clock in local time. Switch to UTC"}
+          title="Click to switch between UTC and local time"
+          onClick={() => setZone(zone === "utc" ? "local" : "utc")}
+        >
           {/* Law 4 (accent discipline): the clock is data, not chrome —
               full-contrast display ink instead of accent. */}
           <StatusSection value={clock} />
-        </span>
+        </button>
       </span>
     </footer>
   );
-}
-
-/**
- * Replace a user-home prefix with `~` so the bar never leaks a developer's
- * account name into screenshots, demos, or screen-share sessions — on both
- * macOS (`/Users/<account>/`) and Windows (`C:\Users\<account>\`). The rest
- * of the path is preserved verbatim (no separator rewriting). Prior
- * implementation hard-coded `/Users/nazmi/`, which silently no-op'd on
- * every other machine and exposed Nazmi's home folder.
- */
-export function shortenPath(path: string): string {
-  const mac = path.match(/^\/Users\/[^/]+\//);
-  if (mac) return `~/${path.slice(mac[0].length)}`;
-  const win = path.match(/^[A-Za-z]:[\\/]users[\\/][^\\/]+[\\/]/i);
-  if (win) return `~\\${path.slice(win[0].length)}`;
-  return path;
 }

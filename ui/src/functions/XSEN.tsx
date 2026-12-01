@@ -29,7 +29,7 @@ import {
   type XExample,
   type XHealth,
 } from "@/lib/xai";
-import { toast } from "@/lib/toast";
+import { toastFor } from "@/lib/toast";
 import { normalizeSymbolInput } from "@/lib/symbols";
 import { useWorkspace } from "@/lib/workspace";
 import { navigate } from "@/lib/router";
@@ -39,6 +39,8 @@ import { relativeTimeLabel } from "@/lib/time";
 import { formatNumber, formatPercent, formatSignedDelta } from "@/lib/format";
 import type { FunctionPaneProps } from "./registry-types";
 import { safeHref } from "@/lib/safe-href";
+
+const newsToast = toastFor("news");
 
 type LoadState = "idle" | "loading" | "ok" | "error";
 
@@ -144,7 +146,7 @@ export function XSENPane({ code, symbol }: FunctionPaneProps) {
         const message = err instanceof Error ? err.message : String(err);
         setError(message);
         setState("error");
-        toast.error("XSEN analyze failed", message);
+        newsToast.error("XSEN analyze failed", message);
       });
     return () => {
       cancelled = true;
@@ -237,7 +239,7 @@ export function XSENPane({ code, symbol }: FunctionPaneProps) {
     useXInjectStore.getState().setInjection(query);
     setFocusedTarget("INSTANT");
     navigate("/fn/INSTANT");
-    toast.info("INSTANT merge", `Injected "${query}" from XSEN`);
+    newsToast.info("INSTANT merge", `Injected "${query}" from XSEN`);
   };
 
   return (

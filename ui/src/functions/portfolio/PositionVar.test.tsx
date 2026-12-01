@@ -246,3 +246,77 @@ describe("PVAR VaR exception read (real derivation)", () => {
     expect(screen.getByRole("img", { name: /Loss distribution histogram/i })).toBeInTheDocument();
   });
 });
+
+describe("PVAR Monte Carlo method (cmpquant)", () => {
+  it("offers monte carlo as a method and shows the simulated VaR as its own figure", () => {
+    ok({ ...LIVE_PAYLOAD, monte_carlo_var_dollar: 1234 });
+    render(<PositionVarPane code="PVAR" />);
+    fireEvent.click(screen.getByRole("button", { name: "monte carlo" }));
+    expect(screen.getByRole("button", { name: "monte carlo" })).toBeDisabled();
+    expect(screen.getByText("Monte Carlo VaR")).toBeTruthy();
+  });
+
+  it("shows a dash, not zero, when the backend sends no Monte Carlo figure", () => {
+    ok({ ...LIVE_PAYLOAD, monte_carlo_var_dollar: null });
+    render(<PositionVarPane code="PVAR" />);
+    const label = screen.getByText("Monte Carlo VaR");
+    const card = label.closest("div")?.parentElement ?? label.parentElement;
+    expect(card?.textContent ?? "").not.toMatch(/\$0(\.00)?\b/);
+  });
+});
+
+describe("PVAR four-way VaR comparison (estimator disagreement)", () => {
+  const FOUR = {
+    var_estimates: { parametric: 1850, historical: 1720, monte_carlo: 1790, cornish_fisher: 2010 },
+    estimator_n: 252,
+    disagreement: false,
+    disagreement_ratio: 1.17,
+    disagreement_threshold: 1.25,
+    monte_carlo_seed: 42,
+    monte_carlo_n_sims: 20000,
+  };
+
+  it("shows the four estimates together with n and confidence", () => {
+    ok({ ...LIVE_PAYLOAD, ...FOUR });
+    render(<PositionVarPane code="PVAR" />);
+    const section = screen.getByRole("region", { name: "Four VaR estimates" });
+    expect(section.textContent).toContain("95% confidence");
+    expect(section.textContent).toContain("n = 252");
+    expect(screen.getByText("Cornish-Fisher VaR")).toBeTruthy();
+    expect(screen.getByText("Monte Carlo VaR")).toBeTruthy();
+    expect(screen.getByText("estimators agree")).toBeTruthy();
+    expect(screen.queryByText("estimators disagree")).toBeNull();
+  });
+
+  it("shows the estimators-disagree pill when the backend flags disagreement", () => {
+    ok({ ...LIVE_PAYLOAD, ...FOUR, disagreement: true, disagreement_ratio: 1.6 });
+    render(<PositionVarPane code="PVAR" />);
+    expect(screen.getByText("estimators disagree")).toBeTruthy();
+    expect(screen.queryByText("estimators agree")).toBeNull();
+  });
+
+  it("says agreement is not assessed when fewer than two estimates exist", () => {
+    ok({ ...LIVE_PAYLOAD, var_estimates: { parametric: 1850 }, disagreement: null });
+    render(<PositionVarPane code="PVAR" />);
+    expect(screen.getByText(/agreement not assessed/)).toBeTruthy();
+  });
+
+  it("shows a dash, not zero, for a missing Cornish-Fisher estimate", () => {
+    ok({ ...LIVE_PAYLOAD, ...FOUR, var_estimates: { ...FOUR.var_estimates, cornish_fisher: null } });
+    render(<PositionVarPane code="PVAR" />);
+    const label = screen.getByText("Cornish-Fisher VaR");
+    const card = label.parentElement;
+    expect(card?.textContent ?? "").not.toMatch(/\$0(\.00)?\b/);
+    expect(card?.textContent ?? "").toContain("—");
+  });
+
+  it("surfaces the reason when the Monte Carlo estimate is unavailable", () => {
+    ok({
+      ...LIVE_PAYLOAD,
+      var_estimates: { ...FOUR.var_estimates, monte_carlo: null },
+      monte_carlo_error: "Monte Carlo VaR needs at least 60 horizon P&L observations; got 40.",
+    });
+    render(<PositionVarPane code="PVAR" />);
+    expect(screen.getByText(/needs at least 60 horizon P&L observations/)).toBeTruthy();
+  });
+});

@@ -475,3 +475,61 @@ def _parse_kline(payload: dict[str, Any]) -> KlineTick | None:
         )
     except (KeyError, TypeError, ValueError):
         return None
+
+
+# --- ticker topic (24h ticker + trade flow) -----------------------------------------
+
+
+def parse_binance_ticker_24h(payload: dict[str, Any]) -> dict[str, Any] | None:
+    """Parse a ``<sym>@ticker`` 24hrTicker payload.
+
+    Returns ``{"symbol", "last", "change_pct"}`` or ``None`` when the frame is
+    not a 24hrTicker or carries no finite last price. A missing 24h change
+    stays ``None`` (a gap, never zero).
+    """
+    if not isinstance(payload, dict) or payload.get("e") not in (None, "24hrTicker"):
+        return None
+    symbol = normalize_binance_symbol(str(payload.get("s", "")))
+    if not symbol:
+        return None
+    try:
+        last = float(payload["c"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not math.isfinite(last) or last <= 0.0:
+        return None
+    change: float | None
+    try:
+        change = float(payload["P"])
+        if not math.isfinite(change):
+            change = None
+    except (KeyError, TypeError, ValueError):
+        change = None
+    return {"symbol": symbol, "last": last, "change_pct": change}
+
+
+class TradeFlowWindow:
+    """Rolling aggressor volume from aggTrade events over ``window_s`` seconds.
+
+    ``is_buyer_maker`` False means the taker bought (buy aggression). The
+    totals are base-asset quantities; with no trade inside the window the
+    totals are ``(None, None)`` rather than zeros.
+    """
+
+    def __init__(self, window_s: float = 60.0) -> None:
+        self._window_ns = int(float(window_s) * 1_000_000_000)
+        self._trades: list[tuple[int, float, bool]] = []  # (ts_ns, qty, buyer_maker)
+
+    def add(self, trade: AggTrade) -> None:
+        if not (math.isfinite(trade.qty) and trade.qty > 0.0):
+            return
+        self._trades.append((trade.ts_ns, trade.qty, trade.is_buyer_maker))
+
+    def totals(self, now_ns: int) -> tuple[float | None, float | None]:
+        cutoff = now_ns - self._window_ns
+        self._trades = [t for t in self._trades if t[0] >= cutoff]
+        if not self._trades:
+            return None, None
+        buy = sum(qty for _, qty, maker in self._trades if not maker)
+        sell = sum(qty for _, qty, maker in self._trades if maker)
+        return buy, sell

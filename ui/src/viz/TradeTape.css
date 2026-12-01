@@ -1,0 +1,224 @@
+/* showMe viz kit — time & sales tape. */
+
+.tape {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  color: var(--text-primary, inherit);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-variant-numeric: tabular-nums;
+}
+
+.tape__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+
+.tape__titles {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.tape__title {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.tape__subtitle {
+  font-size: 11px;
+  color: var(--text-mute, inherit);
+}
+
+.tape__stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin: 0;
+  font-size: 11px;
+}
+
+.tape__stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tape__stat dt {
+  color: var(--text-mute, inherit);
+}
+
+.tape__stat dd {
+  margin: 0;
+}
+
+.tape__flow {
+  display: inline-block;
+  vertical-align: middle;
+  width: 72px;
+  height: 6px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: var(--negative, #ff5874);
+}
+
+.tape__flow-buy {
+  display: block;
+  height: 100%;
+  background: var(--positive, #2fd480);
+}
+
+.tape__flow-text {
+  margin-left: 6px;
+}
+
+.tape__scroll {
+  max-height: 360px;
+  overflow: auto;
+  border-top: 1px solid var(--border-subtle, rgba(128, 128, 128, 0.2));
+}
+
+.tape__table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+}
+
+.tape__table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 4px 8px;
+  text-align: left;
+  font-weight: 500;
+  color: var(--text-mute, inherit);
+  background: var(--surface-1, #0f1115);
+  border-bottom: 1px solid var(--border-subtle, rgba(128, 128, 128, 0.2));
+}
+
+.tape__table td {
+  padding: 2px 8px;
+  white-space: nowrap;
+}
+
+.tape__table .num {
+  text-align: right;
+}
+
+.tape__time {
+  color: var(--text-mute, inherit);
+}
+
+.tape__price--buy {
+  color: var(--positive, #2fd480);
+}
+
+.tape__price--sell {
+  color: var(--negative, #ff5874);
+}
+
+.tape__arrow {
+  display: inline-block;
+  width: 12px;
+  margin-right: 2px;
+}
+
+.tape__size {
+  position: relative;
+}
+
+.tape__bar {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  right: 8px;
+  max-width: calc(100% - 16px);
+  border-radius: 2px;
+  opacity: 0.18;
+  background: currentColor;
+  pointer-events: none;
+}
+
+.tape__row--buy .tape__bar {
+  color: var(--positive, #2fd480);
+}
+
+.tape__row--sell .tape__bar {
+  color: var(--negative, #ff5874);
+}
+
+.tape__qty,
+.tape__count,
+.tape__flag {
+  position: relative;
+}
+
+.tape__count {
+  margin-left: 4px;
+  color: var(--text-mute, inherit);
+}
+
+.tape__flag {
+  margin-left: 6px;
+  padding: 0 4px;
+  border-radius: 2px;
+  font-size: 9px;
+  font-weight: 600;
+  border: 1px solid currentColor;
+}
+
+.tape__row.is-large .tape__qty {
+  font-weight: 600;
+}
+
+.tape__notional {
+  color: var(--text-mute, inherit);
+}
+
+.tape__empty {
+  padding: 16px 8px;
+  font-size: 12px;
+  color: var(--text-mute, inherit);
+  text-align: center;
+}
+
+/* Controls row: min-size filter and the pause indicator. */
+.tape__controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  font-size: 11px;
+}
+
+.tape__filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-mute, inherit);
+}
+
+.tape__filter select {
+  font: inherit;
+  color: var(--text-primary, inherit);
+  background: var(--surface-2, transparent);
+  border: 1px solid var(--border-subtle, rgba(128, 128, 128, 0.3));
+  border-radius: 3px;
+  padding: 1px 4px;
+}
+
+.tape__paused {
+  color: var(--warn, #e0a030);
+}
+
+.tape__source {
+  color: var(--text-mute, inherit);
+  font-size: 10px;
+  white-space: nowrap;
+}

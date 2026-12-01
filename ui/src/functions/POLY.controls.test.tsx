@@ -67,9 +67,17 @@ describe("POLY#4 topic and status controls", () => {
     expect(lastParams()?.query).toBe("fed cuts");
   });
 
-  it("keeps the default request unchanged when no topic is entered", () => {
+  it("sends the first page of the default browse request when no topic is entered", () => {
     render(<POLYPane code="POLY" />);
-    expect(lastParams()).toEqual({ status: "open", min_liquidity_usd: 10_000 });
+    expect(lastParams()).toEqual({
+      status: "open",
+      limit: 20,
+      offset: 0,
+      sort: "volume",
+      min_liquidity_usd: 10_000,
+      mode: "markets",
+      include_tags: true,
+    });
   });
 
   it("names the selected status in the empty state instead of always saying open", () => {

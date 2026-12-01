@@ -284,6 +284,8 @@ def _match_rank(field: str, mnemonic: str, description: str, category: str, pref
 
 @FunctionRegistry.register
 class FLDSFunction(BaseFunction):
+    DATA_MODE = "reference"
+
     code = "FLDS"
     name = "Field Lookup"
     category = "api"

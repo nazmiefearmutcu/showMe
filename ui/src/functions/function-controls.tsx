@@ -102,35 +102,22 @@ export function RowLimitControl({
   );
 }
 
-export function RefreshButton({
-  loading,
-  onClick,
-  disabled,
-  title = "Refresh",
-  label,
-  busy,
-}: {
-  loading?: boolean;
-  onClick: () => void;
-  disabled?: boolean;
-  title?: string;
-  label?: string;
-  busy?: boolean;
-}) {
-  return (
-    <button
-      type="button"
-      className={`btn btn--ghost fn-refresh-btn${label ? " fn-refresh-btn--labeled" : ""}`}
-      onClick={onClick}
-      disabled={disabled || loading}
-      title={title}
-      aria-label={title}
-      aria-busy={busy ?? undefined}
-    >
-      {loading ? "..." : label ?? "↻"}
-    </button>
-  );
-}
+// An "ok" request whose payload says one of these is not a healthy (green) state.
+const WARN_STATUSES = new Set([
+  "empty",
+  "provider_unavailable",
+  "ready_no_positions",
+  "key_missing",
+  "not_configured",
+  "no_data",
+  "loading",
+  "partial",
+  "stale",
+  "unavailable",
+]);
+
+// Waiting on the user, not a fault and not data: neutral, no green dot.
+const NEUTRAL_STATUSES = new Set(["needs_input", "not_requested", "idle"]);
 
 export function LoadStatePill({
   state,
@@ -140,7 +127,11 @@ export function LoadStatePill({
   status?: string | null;
 }) {
   const normalized = status?.trim().toLowerCase();
-  const label = state === "ok" && normalized && normalized !== "ok" ? normalized : state;
+  // Backend statuses are identifiers (key_missing); show them as words.
+  const label = (state === "ok" && normalized && normalized !== "ok" ? normalized : state).replace(
+    /_/g,
+    " ",
+  );
   const tone =
     state === "loading" || state === "refreshing"
       ? "warn"
@@ -149,10 +140,10 @@ export function LoadStatePill({
           normalized === "input_error" ||
           normalized === "calc_error"
         ? "negative"
-        : normalized === "empty" ||
-            normalized === "provider_unavailable" ||
-            normalized === "ready_no_positions"
+        : normalized !== undefined && WARN_STATUSES.has(normalized)
           ? "warn"
+          : normalized !== undefined && NEUTRAL_STATUSES.has(normalized)
+            ? "muted"
           : state === "ok"
       ? "positive"
           : "muted";

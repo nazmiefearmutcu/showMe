@@ -9,12 +9,11 @@
  *
  * Honesty: the backend marks this feed data_mode "live" when every row was
  * fetched in the same call, and "provider_unavailable" on an outage; the pane
- * shows that mode verbatim. The auto-refresh control polls the sidecar on an
- * interval (15/30/60s) only while the pane is mounted; "Off" is the
- * default. Provider outages arrive as status "provider_unavailable" with
+ * shows that mode verbatim. The shared data lifecycle updates visible panes
+ * automatically. Provider outages arrive as status "provider_unavailable" with
  * warnings — surfaced verbatim, never backfilled with synthetic vitals.
  */
-import { useEffect, useMemo, useRef, type CSSProperties } from "react";
+import { useMemo, type CSSProperties } from "react";
 import {
   DataGrid,
   type DataGridColumn,
@@ -31,13 +30,7 @@ import {
   StatusSection,
 } from "@/design-system";
 import { useFunction } from "@/lib/useFunction";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-  SegmentedControl,
-} from "./function-controls";
-import { usePersistentOption } from "./function-control-state";
+import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
 
 interface ONCHRow {
@@ -71,36 +64,8 @@ interface ONCHData {
   next_actions?: string[];
 }
 
-const REFRESH_OPTIONS = [
-  { value: 0, label: "Off" },
-  { value: 15, label: "15s" },
-  { value: 30, label: "30s" },
-  { value: 60, label: "60s" },
-] as const;
-const REFRESH_IDS: readonly number[] = REFRESH_OPTIONS.map((o) => o.value);
-
 export function ONCHPane({ code }: FunctionPaneProps) {
-  const [refreshSec, setRefreshSec] = usePersistentOption<number>(
-    "showme.onch.refresh",
-    REFRESH_IDS,
-    0,
-  );
-
   const { state, data, error, refetch } = useFunction<ONCHData>({ code });
-
-  // Auto-refresh: `refetch` is recreated every render, so keep the latest
-  // one in a ref and let the interval read through it — the interval itself
-  // is (re)armed only when the cadence changes, and cleared on unmount or
-  // cadence change (same ref + clearInterval idiom as MIS).
-  const refetchRef = useRef(refetch);
-  useEffect(() => {
-    refetchRef.current = refetch;
-  }, [refetch]);
-  useEffect(() => {
-    if (!refreshSec) return;
-    const id = setInterval(() => refetchRef.current(), refreshSec * 1000);
-    return () => clearInterval(id);
-  }, [refreshSec]);
 
   const payload = data?.data;
   const rows: ONCHRow[] = useMemo(() => payload?.rows ?? [], [payload]);
@@ -253,24 +218,8 @@ export function ONCHPane({ code }: FunctionPaneProps) {
               >
                 {dataMode}
               </Pill>
-              {refreshSec > 0 && (
-                <Pill tone="accent" variant="soft" withDot>
-                  {`auto ${refreshSec}s`}
-                </Pill>
-              )}
-              <SegmentedControl
-                label="AUTO"
-                value={refreshSec}
-                options={REFRESH_OPTIONS}
-                onChange={(next) => setRefreshSec(next as number)}
-                title="Auto-refresh cadence"
-              />
               <LoadStatePill state={state} status={status} />
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                title="Refresh on-chain vitals"
-              />
+
             </FunctionControlGroup>
           }
         />
@@ -292,7 +241,7 @@ export function ONCHPane({ code }: FunctionPaneProps) {
           <StatusDivider />
           <StatusSection
             label="auto"
-            value={refreshSec > 0 ? `${refreshSec}s` : "off"}
+            value="live"
             tone="accent"
           />
         </PaneFooter>

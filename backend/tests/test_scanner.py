@@ -41,8 +41,12 @@ def test_zak_matrix_has_every_class_with_descending_weights():
 
 def test_universes_match_asset_class_prefix():
     listed = list_universes()
-    assert {u["key"] for u in listed} == set(UNIVERSES)
+    # ICX index presets are added to the static list; they are equity index rosters.
+    assert set(UNIVERSES) <= {u["key"] for u in listed}
     for u in listed:
+        if u["key"].startswith("ICX:"):
+            assert u["asset_class"] == "EQUITY"
+            continue
         assert u["key"].startswith(u["asset_class"] + ":")
 
 

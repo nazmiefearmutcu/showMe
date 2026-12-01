@@ -1,0 +1,1 @@
+{"series": {"num_found": 1, "docs": [{"code": "M.U2.Y.V.M30.X.1.U2.2300.Z01.E", "dataset_code": "ILM", "provider_code": "ECB", "series_name": "M3 growth rate, euro area", "frequency": "monthly", "unit": "Percentage points", "period": ["2024-01", "2024-02", "2024-03", "2024-04"], "value": [1.5, "NA", 1.7, null]}]}}

@@ -12,6 +12,34 @@ from showme.engine.indicators.base import BaseIndicator, IndicatorResult, Signal
 from showme.engine.indicators.adx_di import wilder_rma
 
 
+def keltner_series(
+    df: pd.DataFrame, ema_period: int = 20, atr_period: int = 10, multiplier: float = 2.0
+) -> pd.DataFrame:
+    """Keltner midline (EMA of close), Wilder ATR and the channel bands per bar.
+
+    Columns: ``mid``, ``upper``, ``lower``, ``atr``. Shared by
+    :class:`KeltnerIndicator` and the TECH per-bar series.
+    """
+    high = df["high"]
+    low = df["low"]
+    close = df["close"]
+    mid = close.ewm(span=ema_period, adjust=False).mean()
+    tr = pd.concat(
+        [high - low, (high - close.shift(1)).abs(), (low - close.shift(1)).abs()],
+        axis=1,
+    ).max(axis=1)
+    atr = wilder_rma(tr, atr_period)
+    return pd.DataFrame(
+        {
+            "mid": mid,
+            "upper": mid + multiplier * atr,
+            "lower": mid - multiplier * atr,
+            "atr": atr,
+        },
+        index=df.index,
+    )
+
+
 class KeltnerIndicator(BaseIndicator):
     @property
     def name(self) -> str:
@@ -32,15 +60,11 @@ class KeltnerIndicator(BaseIndicator):
         if len(close) < max(ema_period, atr_period, bb_period) + 5:
             return self._make_result(Signal.NEUTRAL, "Keltner data insufficient")
 
-        mid = close.ewm(span=ema_period, adjust=False).mean()
-        tr = pd.concat(
-            [high - low, (high - close.shift(1)).abs(), (low - close.shift(1)).abs()],
-            axis=1,
-        ).max(axis=1)
-        atr = wilder_rma(tr, atr_period)
-
-        upper = mid + multiplier * atr
-        lower = mid - multiplier * atr
+        bands = keltner_series(df, ema_period, atr_period, multiplier)
+        mid = bands["mid"]
+        atr = bands["atr"]
+        upper = bands["upper"]
+        lower = bands["lower"]
 
         # Bollinger for squeeze detection
         bb_mid = close.rolling(window=bb_period).mean()

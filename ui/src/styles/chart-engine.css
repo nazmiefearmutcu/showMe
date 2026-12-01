@@ -520,8 +520,10 @@
 }
 
 .wei-chart-modal__panel {
-  width: min(1080px, 96vw);
-  height: min(680px, 88vh);
+  /* Sized by the resizable chart frame inside it. */
+  width: fit-content;
+  max-width: 98vw;
+  max-height: 96vh;
   display: flex;
   flex-direction: column;
   background: var(--surface-1);
@@ -582,7 +584,154 @@
 }
 
 .wei-chart-modal__body {
-  flex: 1;
+  flex: 0 0 auto;
   min-height: 0;
   padding: 10px;
+}
+
+/* ── milestone 4: drawing menu, view menu, context menu, tool hint ── */
+
+.sm-chart__menu--draw,
+.sm-chart__menu--view {
+  min-width: 220px;
+  max-height: 420px;
+}
+
+.sm-chart__menu--draw .sm-chart__menu-item,
+.sm-chart__menu--view .sm-chart__menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+}
+
+.sm-chart__menu-glyph {
+  display: inline-block;
+  width: 22px;
+  text-align: center;
+  color: var(--accent);
+  font-size: 11px;
+}
+
+.sm-chart__draw-text {
+  width: 150px;
+}
+
+.sm-chart__tool-strip {
+  position: absolute;
+  left: 8px;
+  bottom: 30px;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 90px);
+  padding: 3px 8px;
+  border: 1px solid color-mix(in srgb, var(--accent) 48%, transparent);
+  border-radius: var(--radius-sm);
+  background: var(--surface-1);
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.sm-chart__tool-strip > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sm-chart__tool-strip input {
+  pointer-events: auto;
+}
+
+.sm-chart__context {
+  position: absolute;
+  z-index: 45;
+  min-width: 190px;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface-1);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.24);
+  padding: 6px;
+}
+
+.sm-chart__context .sm-chart__menu-item {
+  text-align: left;
+  padding: 4px 6px;
+}
+
+.sm-chart__menu-item--buy {
+  color: var(--positive);
+}
+
+.sm-chart__menu-item--sell {
+  color: var(--negative);
+}
+
+/* Time-zone picker: sits in the corner where the price axis meets the time
+   axis, like the clock readout of a desk terminal — out of the way until used. */
+.sm-chart__tz {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  /* left-aligned: the frame's resize grip owns the bottom-right corner */
+  justify-content: flex-start;
+  padding-left: 2px;
+}
+
+.sm-chart__tz-btn {
+  font: 10px "JetBrains Mono", monospace;
+  color: var(--text-mute);
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-sm);
+  padding: 2px 4px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.sm-chart__tz-btn:hover,
+.sm-chart__tz-btn[aria-expanded="true"] {
+  color: var(--text-primary);
+  background: var(--surface-2);
+}
+
+.sm-chart__tz-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 4px);
+  z-index: 45;
+  min-width: 220px;
+  max-height: 320px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface-1);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.24);
+  padding: 6px;
+}
+
+.sm-chart__tz-menu .sm-chart__menu-item {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.sm-chart__tz-menu .sm-chart__menu-item.is-active {
+  color: var(--accent);
+}
+
+.sm-chart__tz-offset {
+  color: var(--text-mute);
+  font-variant-numeric: tabular-nums;
 }

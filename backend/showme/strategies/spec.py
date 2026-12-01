@@ -47,11 +47,33 @@ class IndicatorRef(BaseModel):
         return v
 
 
+class RuleFilter(BaseModel):
+    """Optional gate on a rule: the rule fires only while this comparison holds.
+
+    ``operand`` is an indicator alias or a price field (close, open, high, low,
+    volume). It is compared with a plain numeric ``threshold``, for example
+    ``adx > 25`` as a trend filter in front of a crossover rule.
+    """
+
+    operand: str = Field(..., min_length=1)
+    kind: Literal["greater_than", "less_than"] = "greater_than"
+    threshold: float
+
+    @field_validator("threshold")
+    @classmethod
+    def _finite_threshold(cls, v: float) -> float:
+        import math
+        if not math.isfinite(v):
+            raise ValueError("filter threshold must be a finite number")
+        return v
+
+
 class Rule(BaseModel):
     kind: RuleKind
     left: str = Field(..., min_length=1)
     right: str = Field(..., min_length=1)
     tolerance: float | None = None  # only for equals_approximately
+    filter: RuleFilter | None = None  # optional gate; the rule must also pass it
 
 
 class Position(BaseModel):
@@ -133,6 +155,10 @@ class StrategySpec(BaseModel):
         price_fields = {"close", "open", "high", "low", "volume"}
         all_rules = self.entry_rules + self.exit_rules
         for rule in all_rules:
+            if rule.filter is not None:
+                f_operand = rule.filter.operand
+                if f_operand not in price_fields and f_operand not in aliases:
+                    raise ValueError(f"unknown filter operand: {f_operand}")
             for operand in (rule.left, rule.right):
                 if operand.startswith("literal:"):
                     try:

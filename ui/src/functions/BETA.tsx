@@ -37,12 +37,8 @@ import {
   gridCsvFilename,
   type GridCsvColumn,
 } from "@/design-system/grid-csv";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-  SegmentedControl,
-} from "./function-controls";
+import { Heatmap } from "@/viz";
+import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 
@@ -65,12 +61,22 @@ interface BetaHistoryPoint {
   samples?: number;
 }
 
+interface BetaGrid {
+  horizon_labels?: string[];
+  dates?: string[];
+  values?: (number | null)[][];
+  step_days?: number;
+  observations?: number;
+  as_of?: string | null;
+}
+
 interface BetaData {
   status?: string;
   reason?: string;
   benchmark?: string;
   rows?: BetaWindowRow[];
   history?: BetaHistoryPoint[];
+  beta_grid?: BetaGrid;
   methodology?: string;
 }
 
@@ -285,6 +291,7 @@ export function BetaPane({ code, symbol }: FunctionPaneProps) {
           <span className="u-text-mute">No rolling beta history returned.</span>
         )}
       </section>
+      <BetaHorizonGrid grid={payload?.beta_grid} benchmark={payload?.benchmark} />
       <WindowTable rows={rows} />
     </div>
   );
@@ -333,12 +340,7 @@ export function BetaPane({ code, symbol }: FunctionPaneProps) {
                 CSV
               </button>
               <LoadStatePill state={state} status={status} />
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                disabled={!effectiveSymbol}
-                title="Recompute beta"
-              />
+
             </FunctionControlGroup>
           }
         />
@@ -446,6 +448,36 @@ function fmtPct(v: unknown): string {
   const n = typeof v === "number" ? v : Number(v);
   if (!Number.isFinite(n)) return "—";
   return `${(n * 100).toFixed(1)}%`;
+}
+
+/**
+ * SURFCMP: beta by trailing horizon (rows) and month-spaced end date (columns), against
+ * the same benchmark as the headline beta. A cell without enough history is a gap.
+ */
+function BetaHorizonGrid({ grid, benchmark }: { grid: BetaGrid | undefined; benchmark?: string }) {
+  const labels = grid?.horizon_labels ?? [];
+  const dates = grid?.dates ?? [];
+  const values = grid?.values ?? [];
+  if (labels.length === 0 || dates.length === 0 || values.length !== labels.length) return null;
+  const finiteValues = values.flat().filter((v): v is number => typeof v === "number" && Number.isFinite(v));
+  if (finiteValues.length === 0) return null;
+  return (
+    <section aria-label="Beta by horizon and end date">
+      <Heatmap
+        title="Beta by horizon and end date"
+        subtitle={`Trailing-window beta versus ${benchmark ?? "the benchmark"}, sampled every ${grid?.step_days ?? 21} trading days. Blank cells lack enough history.`}
+        rows={labels}
+        cols={dates}
+        values={values}
+        scale="sequential"
+        valueFormat={{ decimals: 2 }}
+        height={180}
+        source="Daily simple returns (Yahoo daily close)"
+        asOf={grid?.as_of ?? undefined}
+        exportName="beta-horizon-grid"
+      />
+    </section>
+  );
 }
 
 function SectionTitle({ children }: { children: string }) {

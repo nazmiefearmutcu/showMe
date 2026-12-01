@@ -114,6 +114,19 @@ export async function loadPreset(name: string): Promise<boolean> {
   return true;
 }
 
+/** The saved layout behind a preset, for exporting it as a file. Null when it cannot be read. */
+export async function readPresetState(name: string): Promise<SerializedWorkspace | null> {
+  if (usingTauri()) {
+    try {
+      const state = await invoke<SerializedWorkspace | null>("read_preset", { name });
+      return state ?? null;
+    } catch {
+      return null;
+    }
+  }
+  return readLS().presets.find((p) => p.name === name)?.state ?? null;
+}
+
 export async function deletePreset(name: string): Promise<boolean> {
   if (usingTauri()) {
     try {

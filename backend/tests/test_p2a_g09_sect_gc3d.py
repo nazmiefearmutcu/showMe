@@ -134,18 +134,22 @@ def test_gc3d_unsupported_country_is_input_error_without_fetch(_fresh_fred_cache
     assert "surface" not in out.data
 
 
-def test_gc3d_template_span_is_reported_truthfully(_fresh_fred_cache) -> None:
-    out = _run(_gc3d(_CsvClient()).execute(reference=True, days=365))
-    assert out.sources == ["yield_curve_model"]
-    assert out.data["summary"]["days"] == 45, out.data["summary"]
-    assert any("365-day look-back is not applied" in w for w in out.warnings), out.warnings
+def test_gc3d_reference_template_is_retired_not_served(_fresh_fred_cache) -> None:
+    """The reference template is gone: reference=true is an unavailable state with no numbers."""
+    client = _CsvClient()
+    out = _run(_gc3d(client).execute(reference=True, days=365))
+    assert out.data["status"] == "provider_unavailable"
+    assert out.sources == []
+    assert out.data["surface"] == []
+    assert client.calls == [], "a retired reference request must not fetch or fabricate values"
 
 
-def test_gc3d_template_fallback_reports_span_when_live_fails(_fresh_fred_cache) -> None:
+def test_gc3d_no_fred_data_is_unavailable_not_template(_fresh_fred_cache) -> None:
     out = _run(_gc3d(_CsvClient(boom=True)).execute(days=365))
-    assert out.sources == ["yield_curve_model"]
-    assert out.data["summary"]["days"] == 45
-    assert any("365-day look-back" in w for w in out.warnings)
+    assert out.data["status"] == "provider_unavailable"
+    assert out.sources == []
+    assert out.data["surface"] == []
+    assert "FRED returned no usable observations" in out.data["reason"]
 
 
 def test_gc3d_semantic_tests_use_declared_inputs_only() -> None:
@@ -159,11 +163,11 @@ def test_gc3d_semantic_tests_use_declared_inputs_only() -> None:
         assert not unknown, f"{test.name} uses undeclared inputs {sorted(unknown)}"
 
 
-def test_gc3d_template_semantic_test_switches_on_reference() -> None:
+def test_gc3d_retired_template_semantic_test_switches_on_reference() -> None:
     from showme.manifest.seeds.gc3d_seed import gc3d
 
-    template = next(t for t in gc3d.semantic_tests if t.name == "gc3d_template_dates_are_rolling")
-    assert template.inputs == {"reference": True}
+    retired = next(t for t in gc3d.semantic_tests if t.name == "gc3d_reference_template_removed")
+    assert retired.inputs == {"reference": True}
 
 
 def test_gc3d_seed_does_not_advertise_3d_surface() -> None:

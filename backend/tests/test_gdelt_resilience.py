@@ -44,7 +44,7 @@ async def test_429_retry_after_prevents_next_network_request():
 
     adapter = GDELTAdapter()
     adapter._client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
-    with pytest.raises(httpx.HTTPStatusError):
+    with pytest.raises(DataSourceError, match="rate limiting"):
         await adapter.search("inflation")
     assert adapter._next_request - time.monotonic() > 119
     with pytest.raises(DataSourceError, match="backoff"):
@@ -133,3 +133,35 @@ def _awareness_offline(monkeypatch):
             raise AwarenessUnavailable("awareness disabled in tests")
 
     monkeypatch.setattr(_aw_common, "get_awareness_client", lambda: _Offline())
+
+
+@pytest.mark.asyncio
+async def test_plain_text_throttle_notice_is_a_readable_rate_limit_with_backoff():
+    # GDELT can answer 200 with a text notice instead of JSON; that must not
+    # surface as a raw JSONDecodeError, and it must back off like a 429.
+    calls = []
+
+    async def handle(request):
+        calls.append(request)
+        return httpx.Response(200, text="Please limit requests to one every 5 seconds or contact us.")
+
+    adapter = GDELTAdapter()
+    adapter._client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    with pytest.raises(DataSourceError, match="rate limiting"):
+        await adapter.search("inflation")
+    with pytest.raises(DataSourceError, match="backoff"):
+        await adapter.search("inflation")
+    assert len(calls) == 1
+    await adapter.aclose()
+
+
+@pytest.mark.asyncio
+async def test_other_plain_text_reply_names_the_text():
+    async def handle(request):
+        return httpx.Response(200, text="Your query was too short or too long.")
+
+    adapter = GDELTAdapter()
+    adapter._client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    with pytest.raises(DataSourceError, match="too short"):
+        await adapter.search("x")
+    await adapter.aclose()

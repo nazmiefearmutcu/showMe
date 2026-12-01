@@ -18,6 +18,7 @@ from typing import Any
 from showme.engine.core.base_data_source import DataKind, DataRequest
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import AssetClass, Instrument
+from showme.engine.functions.derivative._gex_csv import parse_gex_csv
 from showme.engine.services.gamma_exposure import chain_gex
 
 # Manifest defaults (manifest/seeds/gex_seed.py) for the model inputs.
@@ -283,6 +284,57 @@ class GEXFunction(BaseFunction):
             metadata=metadata or {},
         )
 
+    def _user_csv(self, instrument: Instrument | None, text: Any) -> FunctionResult:
+        """Strike-level GEX from the user's own file (no market fetch, labelled USER CSV).
+
+        The file states the net GEX per strike, so only the sorted ladder, the cumulative
+        sum and the net total are computed. The gamma flip and the walls need the option
+        chain and are reported as not derivable, never estimated.
+        """
+        parsed = parse_gex_csv(str(text or ""))
+        common_notes = [
+            "gamma_flip and the call and put walls need the option chain; a strike-level file does not carry them.",
+            "Strikes the file does not list are not drawn; a strike with no GEX value is left out, never zero.",
+        ]
+        if parsed["status"] != "ok":
+            data = {
+                "status": "input_error",
+                "reason": parsed["reason"],
+                "data_label": "USER CSV",
+                "rows": [],
+                "summary": {"net_gex": None, "n_strikes": 0, "source_mode": "user_csv", "gamma_flip": None,
+                            "call_wall": None, "put_wall": None},
+                "errors": parsed["errors"],
+                "preview": [],
+                "notes": common_notes,
+                "next_actions": ["Fix the listed lines and import again."],
+            }
+            # input_error: the engine stamps the honest failure mode.
+            return self._result(instrument, data, sources=["user_csv"], metadata={"live": False})
+        warnings = [f"Line {e['line']}: {e['message']}" for e in parsed["errors"][:10]]
+        data = {
+            "status": "ok",
+            "data_label": "USER CSV",
+            "data_mode": "user_supplied",
+            "as_of": None,
+            "rows": parsed["rows"],
+            "summary": {
+                "net_gex": parsed["net_gex"],
+                "n_strikes": parsed["n_strikes"],
+                "source_mode": "user_csv",
+                "gamma_flip": None,
+                "call_wall": None,
+                "put_wall": None,
+            },
+            "errors": parsed["errors"],
+            "preview": parsed["preview"],
+            "warnings": warnings,
+            "notes": common_notes,
+            "next_actions": ["Your file is shown as USER CSV, not market data."],
+        }
+        return self._result(instrument, data, sources=["user_csv"],
+                            metadata={"live": False, "data_mode": "user_supplied"})
+
     async def _live_spot(self, inst: Instrument, timeout: float) -> float | None:
         try:
             quote = await asyncio.wait_for(
@@ -297,6 +349,11 @@ class GEXFunction(BaseFunction):
         return _positive(getattr(quote, "last", None))
 
     async def execute(self, instrument: Instrument | None = None, **params: Any) -> FunctionResult:
+        # A user-supplied strike ladder (the pane's CSV import) never touches the market.
+        # The router's default symbol is not the user's file's underlying, so the result is
+        # not attached to any instrument.
+        if "user_csv_text" in params:
+            return self._user_csv(None, params.get("user_csv_text"))
         # The underlying must be a user choice. The router injects a default
         # symbol and flags it __explicit_symbol=False (it drops that default
         # ``symbol`` key). The manifest's primary input is ``underlying``, which
@@ -481,6 +538,10 @@ class GEXFunction(BaseFunction):
             data_mode=data_mode,
             model_inputs=model_inputs,
         )
+        # Every GEX, gamma and wall figure is in the underlying's currency. It is declared only
+        # when the instrument carries one; with no instrument the unit is unknown (null), so the
+        # UI shows the number without a symbol rather than assuming dollars.
+        shaped["currency"] = instrument.currency if instrument is not None else None
         sources = ["yfinance_options", "black_scholes_gamma_formula"]
         if spot_source == "yfinance_quote":
             sources.insert(0, "yfinance_quote")

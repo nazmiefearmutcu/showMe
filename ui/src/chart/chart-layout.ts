@@ -7,7 +7,8 @@
  * silently and the caller falls back to defaults — "restore only what was
  * saved", never a half-invented state.
  */
-import type { Drawing } from "./drawings";
+import { DRAWING_TEXT_MAX, createDrawing, isDrawingKind } from "./drawings";
+import type { DrawPoint, Drawing } from "./drawings";
 import { TIMEFRAMES } from "./timeframes";
 import type { ChartType, IndicatorInstance, PriceMode } from "./types";
 
@@ -21,9 +22,20 @@ export interface ChartLayout {
   indicators: IndicatorInstance[];
   drawings: Drawing[];
   compareSymbols: string[];
+  /** Milestone 4 (optional so older saved layouts still load). */
+  showLastPrice?: boolean;
+  showHighLow?: boolean;
 }
 
-const CHART_TYPES: ChartType[] = ["candles", "line", "area", "bars", "heikin"];
+const CHART_TYPES: ChartType[] = [
+  "candles",
+  "hollow",
+  "hollow-up",
+  "line",
+  "area",
+  "bars",
+  "heikin",
+];
 const PRICE_MODES: PriceMode[] = ["linear", "log", "percent"];
 
 function safeStorage(storage?: Storage | null): Storage | null {
@@ -59,21 +71,32 @@ function isPoint(v: unknown): v is { index: number; price: number } {
   );
 }
 
+/**
+ * Rebuild a saved drawing through `createDrawing`, so a stored entry obeys
+ * the same anchor rules as a freshly drawn one (an unknown kind, a missing
+ * or non-finite anchor, or a degenerate shape is dropped).
+ */
 function sanitizeDrawing(v: unknown): Drawing | null {
   if (typeof v !== "object" || v === null) return null;
   const d = v as Record<string, unknown>;
-  if (typeof d.id !== "string") return null;
+  if (typeof d.id !== "string" || !isDrawingKind(d.kind)) return null;
   if (d.kind === "hline") {
     return typeof d.price === "number" && Number.isFinite(d.price)
       ? { id: d.id, kind: "hline", price: d.price }
       : null;
   }
-  if (d.kind === "trend" || d.kind === "fib") {
-    return isPoint(d.p1) && isPoint(d.p2)
-      ? { id: d.id, kind: d.kind, p1: { ...d.p1 }, p2: { ...d.p2 } }
-      : null;
+  const points: DrawPoint[] = [];
+  for (const raw of [d.p1, d.p2, d.p3]) {
+    if (!isPoint(raw)) break;
+    const t = (raw as { t?: unknown }).t;
+    points.push(
+      typeof t === "number" && Number.isFinite(t)
+        ? { index: raw.index, price: raw.price, t }
+        : { index: raw.index, price: raw.price },
+    );
   }
-  return null;
+  const text = typeof d.text === "string" ? d.text.slice(0, DRAWING_TEXT_MAX) : undefined;
+  return createDrawing(d.kind, points, text, d.id);
 }
 
 function sanitizeInstance(v: unknown): IndicatorInstance | null {
@@ -87,7 +110,8 @@ function sanitizeInstance(v: unknown): IndicatorInstance | null {
   ) {
     return null;
   }
-  if (typeof i.params !== "object" || i.params === null || Array.isArray(i.params)) return null;
+  if (typeof i.params !== "object" || i.params === null || Array.isArray(i.params))
+    return null;
   const params: Record<string, number | string> = {};
   for (const [key, value] of Object.entries(i.params as Record<string, unknown>)) {
     if (typeof value === "number" && Number.isFinite(value)) params[key] = value;
@@ -125,13 +149,21 @@ export function loadLayout(
   if (typeof raw.interval === "string" && TIMEFRAMES.some((t) => t.id === raw.interval)) {
     out.interval = raw.interval;
   }
-  if (typeof raw.chartType === "string" && CHART_TYPES.includes(raw.chartType as ChartType)) {
+  if (
+    typeof raw.chartType === "string" &&
+    CHART_TYPES.includes(raw.chartType as ChartType)
+  ) {
     out.chartType = raw.chartType as ChartType;
   }
-  if (typeof raw.priceMode === "string" && PRICE_MODES.includes(raw.priceMode as PriceMode)) {
+  if (
+    typeof raw.priceMode === "string" &&
+    PRICE_MODES.includes(raw.priceMode as PriceMode)
+  ) {
     out.priceMode = raw.priceMode as PriceMode;
   }
   if (typeof raw.showVolume === "boolean") out.showVolume = raw.showVolume;
+  if (typeof raw.showLastPrice === "boolean") out.showLastPrice = raw.showLastPrice;
+  if (typeof raw.showHighLow === "boolean") out.showHighLow = raw.showHighLow;
   if (Array.isArray(raw.indicators)) {
     out.indicators = raw.indicators
       .map(sanitizeInstance)

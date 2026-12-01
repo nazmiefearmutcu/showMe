@@ -51,6 +51,11 @@ from typing import Any, Callable
 import numpy as np
 import pandas as pd
 
+from showme.engine.services.backtest_analytics import round_trip_returns, trade_stats
+from showme.engine.services.purged_kfold import (
+    DEFAULT_EMBARGO_PCT,
+    LeakageError,
+)
 
 StrategyFn = Callable[[pd.DataFrame, dict[str, Any]], int]
 
@@ -153,6 +158,15 @@ class Backtest:
         ps = pd.Series(positions, index=eq.index)
         metrics = self._metrics(eq, trades, risk_free=self.risk_free, mar=self.mar)
         metrics["in_sample"] = True
+        # True per-trade statistics from the position path (round trips), not
+        # the old count-of-changes proxy kept above for back-compat.
+        closes = bars["close"].to_numpy(dtype=float)[start:start + len(equity)]
+        rt = round_trip_returns(closes, positions[: len(closes)])
+        stats = trade_stats(rt)
+        metrics["win_rate"] = stats["win_rate"]
+        metrics["profit_factor"] = stats["profit_factor"]
+        metrics["expectancy"] = stats["expectancy"]
+        metrics["round_trips"] = stats["trade_count"]
         return BacktestResult(equity_curve=eq, positions=ps, trades=trades,
                               metrics=metrics, final_equity=float(eq.iloc[-1]))
 
@@ -294,6 +308,8 @@ class WalkForwardFold:
     params: dict[str, Any]
     metrics: dict[str, Any]
     oos_return: float
+    purged: int = 0
+    embargoed: int = 0
 
 
 @dataclass
@@ -302,66 +318,90 @@ class WalkForwardResult:
     folds: list[WalkForwardFold] = field(default_factory=list)
     summary: dict[str, Any] = field(default_factory=dict)
     trades: list[dict[str, Any]] = field(default_factory=list)
-
-
-class LeakageError(AssertionError):
-    """Raised when a fold's test slice is not strictly after its train slice."""
+    oos_positions: pd.Series | None = None
 
 
 class WalkForwardBacktest:
-    """Sequential train/test evaluation — the thing BTFW always claimed to do.
+    """Sequential train/test evaluation with a leakage tripwire.
 
-    The history is cut into ``n_splits`` successive folds. For fold *k* the
-    first ``train_pct`` of the fold fits the strategy's parameters by grid
-    search; the remainder is then evaluated with those frozen parameters and
-    contributes to the reported result. Nothing from a test slice ever
-    influences the fit that produced it, and a tripwire asserts the boundary
-    on every fold rather than trusting the arithmetic.
+    Two schemes share one fit-then-score loop:
 
-    ``anchored`` mode expands the train window from the very first bar;
-    ``rolling`` slides a fixed-length train window.
+    * ``walk_forward`` (default): the history is cut into ``n_splits``
+      successive folds. For fold k the first ``train_pct`` of the fold fits the
+      parameters by grid search; the remainder is scored with those frozen
+      parameters. ``anchored`` expands the train window from the first bar,
+      ``rolling`` slides a fixed-length window.
+    * ``purged_kfold``: the history is cut into ``n_splits`` contiguous test
+      blocks. The fit for block k may use every bar outside the block, minus a
+      ``purge_len`` label horizon before it and an ``embargo_pct`` window after
+      it. Each fold reports how many bars were purged and embargoed.
 
-    Reported metrics come from the stitched OOS curve ONLY. The per-fold
-    table and ``summary["worst_fold"]`` are always populated so a single
-    lucky fold cannot be quoted on its own.
+    The strategy is either a registry name (``strategy_name``) or any callable
+    StrategyFn passed as ``strategy_fn`` (for example a saved StrategySpec via
+    ``showme.strategies.walkforward_spec``). Reported metrics come from the
+    stitched OOS curve only.
     """
 
-    def __init__(self, bars: pd.DataFrame, strategy_name: str, *,
+    SCHEMES = ("walk_forward", "purged_kfold")
+
+    def __init__(self, bars: pd.DataFrame, strategy_name: str | None = None, *,
                  n_splits: int = 5, train_pct: float = 0.7,
                  mode: str = "anchored", initial_cash: float = 10_000.0,
                  fee_bps: float = 5.0, allow_short: bool = True,
                  warmup: int = 30, risk_free: float = 0.0,
                  mar: float = 0.0,
-                 param_grid: dict[str, list[Any]] | None = None) -> None:
+                 param_grid: dict[str, list[Any]] | None = None,
+                 strategy_fn: StrategyFn | None = None,
+                 scheme: str = "walk_forward",
+                 purge_len: int | None = None,
+                 embargo_pct: float = DEFAULT_EMBARGO_PCT) -> None:
         if "close" not in bars.columns:
             raise ValueError("bars must have a 'close' column")
-        if strategy_name not in STRATEGY_REGISTRY:
-            raise ValueError(f"unknown strategy {strategy_name!r}")
+        if strategy_fn is None:
+            if strategy_name not in STRATEGY_REGISTRY:
+                raise ValueError(f"unknown strategy {strategy_name!r}")
+            base_fn = STRATEGY_REGISTRY[strategy_name]
+            label = strategy_name
+        else:
+            base_fn = strategy_fn
+            label = strategy_name or "custom_strategy"
         if not 0.1 <= train_pct <= 0.95:
             raise ValueError("train_pct must be within [0.1, 0.95]")
         if n_splits < 2:
             raise ValueError("n_splits must be >= 2")
         if mode not in ("anchored", "rolling"):
             raise ValueError("mode must be 'anchored' or 'rolling'")
+        if scheme not in self.SCHEMES:
+            raise ValueError(f"scheme must be one of {self.SCHEMES}")
         self.bars = bars.copy()
-        self.strategy_name = strategy_name
-        self.base_fn = STRATEGY_REGISTRY[strategy_name]
+        self.strategy_name = label
+        self.base_fn = base_fn
         self.n_splits = int(n_splits)
         self.train_pct = float(train_pct)
         self.mode = mode
+        self.scheme = scheme
         self.initial_cash = float(initial_cash)
+        self.fee = float(fee_bps)
         self.fee_bps = float(fee_bps)
         self.allow_short = bool(allow_short)
         self.warmup = int(warmup)
         self.risk_free = float(risk_free)
         self.mar = float(mar)
-        self.param_grid = (STRATEGY_PARAM_GRID.get(strategy_name, {})
-                           if param_grid is None else param_grid)
+        self.purge_len = self.warmup if purge_len is None else int(purge_len)
+        if self.purge_len < 0:
+            raise ValueError("purge_len must be >= 0")
+        self.embargo_pct = float(embargo_pct)
+        if strategy_fn is not None:
+            self.param_grid = {} if param_grid is None else param_grid
+        else:
+            self.param_grid = (STRATEGY_PARAM_GRID.get(strategy_name, {})
+                               if param_grid is None else param_grid)
 
     def _bind(self, params: dict[str, Any]) -> StrategyFn:
         fn = self.base_fn
         if not params:
             return fn
+
         def bound(bars: pd.DataFrame, state: dict[str, Any]) -> int:
             return fn(bars, state, **params)
         return bound
@@ -374,20 +414,19 @@ class WalkForwardBacktest:
         tr = res.metrics.get("total_return") or 0.0
         return float(s) + 1e-9 * float(tr)
 
-    def _fit(self, bars: pd.DataFrame, train_lo: int, train_hi: int) -> dict[str, Any]:
-        """Grid-search on bars[train_lo:train_hi] ONLY."""
+    def _fit_frame(self, frame: pd.DataFrame, eval_start: int, warmup: int) -> dict[str, Any]:
+        """Grid-search on ``frame`` only; the frame must hold no test bar."""
         combos = _param_combos(self.param_grid)
         if len(combos) == 1:
             return combos[0]
-        train = bars.iloc[:train_hi]          # history up to (not including) test
         best, best_score = combos[0], float("-inf")
         for kw in combos:
             try:
                 res = Backtest(
-                    train, self._bind(kw), initial_cash=self.initial_cash,
+                    frame, self._bind(kw), initial_cash=self.initial_cash,
                     fee_bps=self.fee_bps, allow_short=self.allow_short,
-                    warmup=max(self.warmup, train_lo), risk_free=self.risk_free,
-                    mar=self.mar, eval_start=train_lo,
+                    warmup=warmup, risk_free=self.risk_free,
+                    mar=self.mar, eval_start=eval_start,
                 ).run()
             except Exception:
                 continue
@@ -396,7 +435,16 @@ class WalkForwardBacktest:
                 best, best_score = kw, score
         return best
 
+    def _fit(self, bars: pd.DataFrame, train_lo: int, train_hi: int) -> dict[str, Any]:
+        """Grid-search on bars[train_lo:train_hi] ONLY (history before it is context)."""
+        return self._fit_frame(bars.iloc[:train_hi], train_lo, max(self.warmup, train_lo))
+
     def run(self) -> WalkForwardResult:
+        if self.scheme == "purged_kfold":
+            return self._run_purged()
+        return self._run_walk_forward()
+
+    def _run_walk_forward(self) -> WalkForwardResult:
         bars = self.bars
         n = len(bars)
         # Reserve warmup bars up front so fold 0 has indicator history.
@@ -412,6 +460,7 @@ class WalkForwardBacktest:
         folds: list[WalkForwardFold] = []
         oos_returns: list[float] = []
         oos_index: list[Any] = []
+        oos_pos: list[float] = []
         all_trades: list[dict[str, Any]] = []
 
         for k in range(self.n_splits):
@@ -442,34 +491,95 @@ class WalkForwardBacktest:
                 )
 
             params = self._fit(bars, train_lo, train_hi)
-
-            # OOS: frozen params, scored only on [test_lo, test_hi).
-            res = Backtest(
-                bars.iloc[:test_hi], self._bind(params),
-                initial_cash=self.initial_cash, fee_bps=self.fee_bps,
-                allow_short=self.allow_short,
-                warmup=max(self.warmup, test_lo), risk_free=self.risk_free,
-                mar=self.mar, eval_start=test_lo,
-            ).run()
-
-            fold_ret = res.equity_curve.pct_change().dropna()
-            oos_returns.extend(fold_ret.tolist())
-            oos_index.extend(list(res.equity_curve.index[1:]))
-            for t in res.trades:
-                all_trades.append({**t, "fold": k})
-
-            folds.append(WalkForwardFold(
-                fold=k,
-                train_start=idx_labels[train_lo], train_end=idx_labels[train_hi - 1],
-                test_start=idx_labels[test_lo], test_end=idx_labels[test_hi - 1],
-                train_bars=train_hi - train_lo, test_bars=test_hi - test_lo,
-                params=params, metrics=res.metrics,
-                oos_return=float(res.metrics.get("total_return") or 0.0),
+            folds.append(self._score_fold(
+                k, bars, idx_labels, params, train_lo, train_hi, test_lo, test_hi,
+                train_bars=train_hi - train_lo, purged=0, embargoed=0,
+                oos_returns=oos_returns, oos_index=oos_index, oos_pos=oos_pos,
+                all_trades=all_trades,
             ))
 
+        return self._finish(folds, oos_returns, oos_index, oos_pos, all_trades)
+
+    def _run_purged(self) -> WalkForwardResult:
+        from showme.engine.services.purged_kfold import (
+            assert_no_leakage, purged_kfold_splits,
+        )
+
+        bars = self.bars
+        n = len(bars)
+        usable = n - self.warmup
+        if usable < self.n_splits * 4:
+            raise ValueError(
+                f"not enough bars for {self.n_splits} folds: {n} bars with "
+                f"warmup={self.warmup} leaves {usable} usable"
+            )
+        splits = purged_kfold_splits(
+            n, self.n_splits, purge_len=self.purge_len, embargo_pct=self.embargo_pct,
+        )
+        assert_no_leakage(splits, n=n)
+        idx_labels = [str(v) for v in bars.index]
+        folds: list[WalkForwardFold] = []
+        oos_returns: list[float] = []
+        oos_index: list[Any] = []
+        oos_pos: list[float] = []
+        all_trades: list[dict[str, Any]] = []
+        for sp in splits:
+            if sp.test_hi - sp.test_lo < 2:
+                continue
+            # The fit frame holds ONLY the allowed training bars (no test or
+            # purged/embargoed bar), in time order. Scoring still runs on the
+            # prefix up to the block end so indicators have their history.
+            train_frame = bars.iloc[sp.train_idx]
+            params = self._fit_frame(train_frame, 0, self.warmup) if len(train_frame) > self.warmup + 2 else {}
+            folds.append(self._score_fold(
+                sp.fold, bars, idx_labels, params,
+                train_lo=int(sp.train_idx[0]) if sp.train_idx.size else 0,
+                train_hi=int(sp.train_idx[-1]) + 1 if sp.train_idx.size else 0,
+                test_lo=sp.test_lo, test_hi=sp.test_hi,
+                train_bars=int(sp.train_idx.size), purged=sp.purged,
+                embargoed=sp.embargoed, oos_returns=oos_returns,
+                oos_index=oos_index, oos_pos=oos_pos, all_trades=all_trades,
+            ))
+        return self._finish(folds, oos_returns, oos_index, oos_pos, all_trades)
+
+    def _score_fold(self, k: int, bars: pd.DataFrame, idx_labels: list[str],
+                    params: dict[str, Any], train_lo: int, train_hi: int,
+                    test_lo: int, test_hi: int, *, train_bars: int, purged: int,
+                    embargoed: int, oos_returns: list[float], oos_index: list[Any],
+                    oos_pos: list[float], all_trades: list[dict[str, Any]]) -> WalkForwardFold:
+        # OOS: frozen params, scored only on [test_lo, test_hi).
+        res = Backtest(
+            bars.iloc[:test_hi], self._bind(params),
+            initial_cash=self.initial_cash, fee_bps=self.fee_bps,
+            allow_short=self.allow_short,
+            warmup=max(self.warmup, test_lo), risk_free=self.risk_free,
+            mar=self.mar, eval_start=test_lo,
+        ).run()
+        fold_ret = res.equity_curve.pct_change().dropna()
+        oos_returns.extend(fold_ret.tolist())
+        oos_index.extend(list(res.equity_curve.index[1:]))
+        # Position held over each scored bar = position at the prior bar.
+        held = res.positions.shift(1).fillna(0.0).iloc[1:]
+        oos_pos.extend(held.tolist())
+        for t in res.trades:
+            all_trades.append({**t, "fold": k})
+        return WalkForwardFold(
+            fold=k,
+            train_start=idx_labels[train_lo] if train_bars else idx_labels[0],
+            train_end=idx_labels[max(train_hi - 1, 0)],
+            test_start=idx_labels[test_lo], test_end=idx_labels[test_hi - 1],
+            train_bars=int(train_bars), test_bars=test_hi - test_lo,
+            params=params, metrics=res.metrics,
+            oos_return=float(res.metrics.get("total_return") or 0.0),
+            purged=int(purged), embargoed=int(embargoed),
+        )
+
+    def _finish(self, folds: list[WalkForwardFold], oos_returns: list[float],
+                oos_index: list[Any], oos_pos: list[float],
+                all_trades: list[dict[str, Any]]) -> WalkForwardResult:
+        bars = self.bars
         if not folds:
             raise ValueError("no usable walk-forward folds were produced")
-
         # Stitch: compound the per-fold OOS returns into one continuous curve.
         eq_vals = [self.initial_cash]
         for r in oos_returns:
@@ -481,14 +591,18 @@ class WalkForwardBacktest:
         oos_metrics = Backtest._metrics(oos_eq, all_trades,
                                         risk_free=self.risk_free, mar=self.mar)
         oos_metrics["in_sample"] = False
-
         worst = min(folds, key=lambda f: f.oos_return)
         positive = sum(1 for f in folds if f.oos_return > 0)
         summary = {
             "strategy": self.strategy_name,
             "walk_mode": self.mode,
+            "scheme": self.scheme,
             "n_splits": len(folds),
             "train_pct": self.train_pct,
+            "purge_bars": self.purge_len if self.scheme == "purged_kfold" else 0,
+            "embargo_pct": self.embargo_pct if self.scheme == "purged_kfold" else 0.0,
+            "purged_bars_total": int(sum(f.purged for f in folds)),
+            "embargoed_bars_total": int(sum(f.embargoed for f in folds)),
             "oos_sharpe": oos_metrics.get("sharpe"),
             "oos_cagr": oos_metrics.get("cagr"),
             "oos_total_return": oos_metrics.get("total_return"),
@@ -507,6 +621,15 @@ class WalkForwardBacktest:
                 "max_drawdown": worst.metrics.get("max_drawdown"),
             },
             "params_per_fold": [f.params for f in folds],
+            "folds_detail": [
+                {"fold": f.fold, "train_bars": f.train_bars, "test_bars": f.test_bars,
+                 "purged": f.purged, "embargoed": f.embargoed}
+                for f in folds
+            ],
         }
+        oos_positions = pd.Series(
+            [0.0] + oos_pos, index=oos_eq.index, name="position",
+        ) if len(oos_pos) + 1 == len(oos_eq) else None
         return WalkForwardResult(oos_equity_curve=oos_eq, folds=folds,
-                                 summary=summary, trades=all_trades)
+                                 summary=summary, trades=all_trades,
+                                 oos_positions=oos_positions)

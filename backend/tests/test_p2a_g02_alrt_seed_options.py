@@ -1,9 +1,10 @@
-"""ALRT#2 follow-up: the seed must not advertise direction options the handler refuses.
+"""ALRT#2 follow-up: the seed may only advertise direction options the handler stores.
 
-``cross_up`` / ``cross_down`` need a stateful crossing evaluator that this build
-does not have, so ``add`` always returns ``input_error`` for them. Offering them
-in the seed means the control always fails, so the seed may only list the
-directions the handler actually stores.
+When this test was written, ``cross_up`` / ``cross_down`` had no crossing evaluator,
+so the seed had to drop them. The alert engine now evaluates ``cross_above`` /
+``cross_below`` statefully (it keeps the previous observation per rule), and the
+seed offers the crossings again. The contract stays the same: every option the
+seed lists maps to an operator the engine evaluates, and ``add`` accepts it.
 """
 
 from __future__ import annotations
@@ -34,11 +35,22 @@ def _direction_options() -> list[str]:
     return list(spec.options or [])
 
 
-def test_seed_offers_no_cross_direction() -> None:
+def test_every_seed_direction_maps_to_an_operator_the_engine_evaluates() -> None:
+    from showme.engine.functions.misc.alrt import _SEED_DIRECTION_OPS
+    from showme.engine.services import alert_engine
+
     options = _direction_options()
     assert options, "direction must declare options"
-    cross = [o for o in options if o.startswith("cross")]
-    assert not cross, f"seed advertises directions the handler refuses: {cross}"
+    for option in options:
+        op = _SEED_DIRECTION_OPS.get(option)
+        assert op is not None, f"seed advertises a direction the handler does not map: {option}"
+        # The engine evaluates the stored operator; a crossing needs the previous value.
+        if op.startswith("cross"):
+            up = op == "cross_above"
+            assert alert_engine._compare(201.0 if up else 199.0, op, 200.0, prev=199.0 if up else 201.0)
+            assert not alert_engine._compare(201.0 if up else 199.0, op, 200.0, prev=None)
+        else:
+            assert alert_engine._compare(201.0 if op == ">" else 199.0, op, 200.0)
 
 
 @pytest.mark.asyncio

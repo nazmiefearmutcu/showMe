@@ -31,12 +31,7 @@ import { NewsBodyBlock, WhyShown } from "./awareness/StoryRow";
 import { SubstanceBadge } from "./awareness/SubstanceBadge";
 import { TierBadge } from "./awareness/TierBadge";
 import { relevanceTag, resolveNewsBody, rowCorroborationLabel } from "./awareness/format";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-  SegmentedControl,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 
@@ -306,11 +301,7 @@ export function BRIEFPane({ code }: FunctionPaneProps) {
                 title="Section filter"
               />
               <LoadStatePill state={state} status={status} />
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                title="Refresh briefing"
-              />
+
             </FunctionControlGroup>
           }
         />
@@ -397,7 +388,7 @@ function ArticleItem({ article }: { article: BRIEFArticle }) {
       <div className="u-text-mute" style={citationStyle}>
         {citationParts(article).join(" · ")}
       </div>
-      <NewsBodyBlock body={resolveNewsBody(article)} />
+      <NewsBodyBlock body={resolveNewsBody(article)} markdown testId="brief-summary" />
       <WhyShown reasons={article.quality_reasons} />
     </li>
   );

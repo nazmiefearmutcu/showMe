@@ -77,6 +77,7 @@ function livePayload() {
         status: "ok",
         data_mode: "live_official",
         symbol: "AAPL",
+        currency: "USD", // the backend declares every Form 4 amount in USD
         n: 3,
         rows: [
           {
@@ -406,6 +407,7 @@ describe("FORM4 pane — monthly net flow render", () => {
           status: "ok",
           data_mode: "delayed_reference",
           symbol: "AAPL",
+          currency: "USD",
           n: NET_ROWS.length,
           rows: NET_ROWS,
           filings: [],

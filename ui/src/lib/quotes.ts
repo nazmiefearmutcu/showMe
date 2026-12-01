@@ -12,6 +12,12 @@ export interface QuoteSnapshot {
   volume: number | null;
   bid: number | null;
   ask: number | null;
+  /** Session open, day high and day low. null when the provider did not return them. */
+  open?: number | null;
+  high?: number | null;
+  low?: number | null;
+  /** Short instrument name from the provider; null when not returned. */
+  name?: string | null;
   source: string;
   provider_symbol: string;
   currency: string | null;

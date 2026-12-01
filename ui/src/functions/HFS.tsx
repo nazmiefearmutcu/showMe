@@ -37,11 +37,7 @@ import {
 import { useFunction } from "@/lib/useFunction";
 import { navigate } from "@/lib/router";
 import { useWorkspace } from "@/lib/workspace";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
 
 interface HFSRow {
@@ -366,12 +362,7 @@ export function HFSPane({ code, symbol }: FunctionPaneProps) {
                 {isLive ? "live" : isReference ? "reference" : status}
               </Pill>
               <LoadStatePill state={state} status={status} />
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                disabled={!lookup}
-                title="Refresh 13F lookup"
-              />
+
             </FunctionControlGroup>
           }
         />

@@ -40,12 +40,12 @@ def _random_walk_ohlcv(n: int = 600, seed: int = 3) -> pd.DataFrame:
 def test_feature_importance_is_invariant_to_feature_units(no_ml_backends: None) -> None:
     """Rescaling ATR (price units vs cents) must not change any importance."""
     features = make_features(_random_walk_ohlcv(), horizon=1)
-    base = fit_predict(features)
+    base = fit_predict(features, model_family="ridge")
     scaled = features.copy()
     scaled["atr_14"] = scaled["atr_14"] * 1000.0
-    rescaled = fit_predict(scaled)
+    rescaled = fit_predict(scaled, model_family="ridge")
 
-    assert base["backend"] == "lstsq_linear_probability"
+    assert base["backend"] == "ridge_numpy"
     assert base["feature_importance"]["atr_14"] == pytest.approx(
         rescaled["feature_importance"]["atr_14"], rel=1e-6
     )
@@ -57,10 +57,10 @@ def test_feature_importance_is_invariant_to_feature_units(no_ml_backends: None) 
 def test_rescaling_a_feature_leaves_predictions_unchanged(no_ml_backends: None) -> None:
     """Standardisation is affine, so the OOS calls and the accuracy must not move."""
     features = make_features(_random_walk_ohlcv(), horizon=1)
-    base = fit_predict(features)
+    base = fit_predict(features, model_family="ridge")
     scaled = features.copy()
     scaled["atr_14"] = scaled["atr_14"] * 1000.0
-    rescaled = fit_predict(scaled)
+    rescaled = fit_predict(scaled, model_family="ridge")
 
     assert base["test_accuracy"] == pytest.approx(rescaled["test_accuracy"])
     assert base["strategy_sharpe"] == pytest.approx(rescaled["strategy_sharpe"], rel=1e-9)

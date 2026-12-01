@@ -1,10 +1,9 @@
-"""BQUANT — Local notebook bridge (JupyterLab embed pointer).
+"""BQUANT — notebook pane manifest.
 
-BQUANT is a thin manifest surface: it reports whether the packaged sidecar
-has a Jupyter runtime mounted plus a set of local example notebooks, and
-honestly declares ``not_configured`` (rather than claiming readiness) when
-no notebook server is reachable. Real notebook execution lives in the
-launcher process, not in the sidecar.
+The Notebook tab runs Python cells in a local kernel subprocess that starts
+only when the user clicks Start kernel (actions kernel_start ... kernel_stop).
+The ``status`` action is a separate, read-only readiness check of the optional
+JupyterLab bridge; it never starts a kernel and never sets readiness from a flag.
 """
 from __future__ import annotations
 
@@ -38,9 +37,9 @@ def bquant() -> FunctionManifest:
         name="BQuant Notebook",
         category=Category.API_DEV,
         intent=(
-            "Surface the readiness of the local JupyterLab bridge — notebook URL, kernel "
-            "modules, and example notebooks — without claiming execution unless a Jupyter "
-            "server is actually mounted."
+            "Local notebook workspace: run Python cells in a kernel started by the user, list and "
+            "open the bundled example notebooks, and report the JupyterLab bridge readiness "
+            "(notebook URL, kernel modules, examples) without claiming execution it did not run."
         ),
         asset_classes=[
             AssetClass.EQUITY,
@@ -71,12 +70,94 @@ def bquant() -> FunctionManifest:
                     "change readiness; ok requires a successful loopback probe of the notebook route."
                 ),
             ),
+            InputSpec(
+                name="action",
+                label="Action",
+                control=ControlKind.SELECT,
+                required=False,
+                options=[
+                    "status",
+                    "kernel_start",
+                    "kernel_status",
+                    "kernel_run",
+                    "kernel_poll",
+                    "kernel_interrupt",
+                    "kernel_stop",
+                    "interpreters",
+                    "examples",
+                    "example",
+                ],
+                description=(
+                    "status (default) reports the Jupyter bridge readiness. The kernel_* actions run cells "
+                    "in a local Python subprocess that starts only on kernel_start; interpreters lists the "
+                    "Python environments that can run cells (probed, nothing installed); examples and example "
+                    "list and read the bundled notebooks."
+                ),
+            ),
+            InputSpec(
+                name="interpreter",
+                label="Python environment",
+                control=ControlKind.TEXT,
+                required=False,
+                description=(
+                    "Interpreter path for kernel_start, chosen from the interpreters action. A path that is not "
+                    "in the detected list is refused; empty uses the default interpreter."
+                ),
+            ),
+            InputSpec(
+                name="session_id",
+                label="Kernel session",
+                control=ControlKind.TEXT,
+                required=False,
+                description="Kernel session id returned by kernel_start.",
+            ),
+            InputSpec(
+                name="code",
+                label="Cell source",
+                control=ControlKind.TEXT,
+                required=False,
+                description="Python source of the cell to run (kernel_run).",
+            ),
+            InputSpec(
+                name="cell_id",
+                label="Cell id",
+                control=ControlKind.TEXT,
+                required=False,
+                description="Notebook cell id, echoed back with the run.",
+            ),
+            InputSpec(
+                name="run_id",
+                label="Run id",
+                control=ControlKind.TEXT,
+                required=False,
+                description="Run id returned by kernel_run (kernel_poll).",
+            ),
+            InputSpec(
+                name="timeout_s",
+                label="Cell time limit",
+                control=ControlKind.NUMBER,
+                required=False,
+                min=1,
+                max=1800,
+                step=1,
+                unit="s",
+                description="Per-cell limit in seconds (1 to 1800). A cell over the limit is stopped with a TimeoutError.",
+            ),
+            InputSpec(
+                name="name",
+                label="Example",
+                control=ControlKind.TEXT,
+                required=False,
+                description="Example notebook file name from the examples action.",
+            ),
         ],
         defaults={
+            "action": "status",
             "notebook_url": "/notebook",
             "jupyter_running": False,
+            "timeout_s": 60,
         },
-        # Internal-only surface: BQUANT is a readiness pointer, not a live
+        # BQUANT's status action is a readiness pointer; kernel_* actions run cells locally.
         # data provider. acceptable_modes declares NOT_CONFIGURED so the UI
         # surfaces "no Jupyter mounted" without treating it as an error.
         provider_chain=ProviderChain(
@@ -121,8 +202,8 @@ def bquant() -> FunctionManifest:
             "base URL comes from SHOWME_JUPYTER_URL). The jupyter_running hint is recorded but never "
             "sets readiness. Kernel modules (showme.data, showme.functions, showme.portfolio) are "
             "reported available only when they import, and example notebooks are the .ipynb files in "
-            "the backend examples folder. It never claims notebook execution succeeded; running notebooks belongs to "
-            "the launcher process that owns the Jupyter runtime."
+            "the backend examples folder. Cell execution is a separate set of actions (kernel_*) that run only "
+            "after kernel_start; a failed or timed-out cell is reported as an error with its reason, never as success."
         ),
         field_dict={
             "status": FieldDef(description="ok when a notebook runtime is reachable; not_configured otherwise.", source="bquant"),
@@ -167,9 +248,9 @@ def bquant() -> FunctionManifest:
             ),
             SemanticTest(
                 name="bquant_no_silent_notebook_execution",
-                description="BQUANT must never claim notebook execution succeeded — only readiness reporting.",
+                description="The status action is readiness reporting only: it never starts a kernel or claims a cell ran.",
                 inputs={},
-                assertions=["no_kernel_call_made"],
+                assertions=["status_action_starts_no_kernel"],
             ),
         ],
     )

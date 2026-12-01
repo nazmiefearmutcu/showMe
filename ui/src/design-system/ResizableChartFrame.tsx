@@ -16,8 +16,17 @@
  *     a number (interpreted as px).
  *
  * Persistence: ``localStorage["showme.chart-size.<storageId>"]`` carries a
- * ``{width, height}`` JSON record once the user has dragged. The legacy
+ * ``{width, height, fullWidth}`` JSON record once the user has dragged, so
+ * every function remembers the size its chart was last given. The legacy
  * vertical-only hook used the same key; surviving entries are honoured.
+ *
+ * Fit to the page (2026-11-13):
+ *   - Until the user drags, the height tracks the window: it is re-resolved
+ *     from the viewport whenever the window is resized, not frozen at mount.
+ *   - A height-only drag keeps the frame at 100% width. The old behaviour
+ *     stored the pixel width of that moment, so the chart stopped following
+ *     its column the first time its bottom edge was touched.
+ *   - Dragging the width back out to the column's edge re-attaches it.
  *
  * UX:
  *   - Double-click the corner grip to reset to the viewport-aware default.
@@ -41,6 +50,8 @@ import { Resizable, type ResizableProps } from "re-resizable";
 export type ChartFrameSize = {
   width: number;
   height: number;
+  /** True while the frame should span its column instead of a fixed width. */
+  fullWidth?: boolean;
 };
 
 export type ResizableChartFrameProps = {
@@ -56,6 +67,17 @@ export type ResizableChartFrameProps = {
    * ignored. So we resolve viewport math ourselves at mount time.
    */
   defaultHeight?: number | { vh: number; max: number; min?: number };
+  /**
+   * Initial pixel width; omitted = 100% of the parent column. Only frames
+   * whose parent shrink-wraps them (a dialog) need a number here.
+   */
+  defaultWidth?: number;
+  /**
+   * Clamp the width to the parent column (default). Turn off when the
+   * parent shrink-wraps the frame — clamping to a box that takes its width
+   * FROM the frame would pin the frame at its current width.
+   */
+  clampToParent?: boolean;
   minWidth?: number;
   minHeight?: number;
   maxWidth?: number;
@@ -74,16 +96,44 @@ const DEFAULT_MIN_HEIGHT = 200;
 const DEFAULT_MAX_WIDTH = 2400;
 const DEFAULT_MAX_HEIGHT = 1600;
 
-function resolveDefaultHeight(
+/** Snap distance (px): a width dragged this close to the column edge spans it. */
+const FULL_WIDTH_SNAP_PX = 6;
+
+function currentViewportHeight(): number {
+  return typeof window !== "undefined" ? window.innerHeight || 720 : 720;
+}
+
+export function resolveDefaultHeight(
   spec: ResizableChartFrameProps["defaultHeight"],
+  viewportH: number = currentViewportHeight(),
 ): number {
-  const viewportH =
-    typeof window !== "undefined" ? window.innerHeight || 720 : 720;
   if (typeof spec === "number") return spec;
   const fit = spec ?? DEFAULT_HEIGHT_FIT;
   const raw = Math.round(viewportH * fit.vh);
   const min = fit.min ?? DEFAULT_HEIGHT_FIT.min!;
   return Math.max(min, Math.min(fit.max, raw));
+}
+
+/**
+ * What a finished drag stores. A bottom-edge drag changes the height only,
+ * so the frame keeps spanning its column if it did before (an untouched
+ * frame always does). A drag that moves the width ends in a fixed width,
+ * unless it was pulled out to the column's edge — that re-attaches it.
+ */
+export function sizeAfterDrag(
+  direction: string,
+  rect: { width: number; height: number },
+  prev: ChartFrameSize | null,
+  parentWidth: number | null,
+): ChartFrameSize {
+  const width = Math.round(rect.width);
+  const height = Math.round(rect.height);
+  const heightOnly = direction === "bottom";
+  const wasFull = prev === null || prev.fullWidth === true;
+  const fullWidth = heightOnly
+    ? wasFull
+    : parentWidth !== null && width >= parentWidth - FULL_WIDTH_SNAP_PX;
+  return { width, height, fullWidth };
 }
 
 // Three visible handles. We deliberately skip bottomLeft/topLeft/topRight
@@ -103,6 +153,8 @@ const ENABLE_HANDLES: ResizableProps["enable"] = {
 export function ResizableChartFrame({
   storageId,
   defaultHeight,
+  defaultWidth,
+  clampToParent = true,
   minWidth = DEFAULT_MIN_WIDTH,
   minHeight = DEFAULT_MIN_HEIGHT,
   maxWidth = DEFAULT_MAX_WIDTH,
@@ -133,6 +185,9 @@ export function ResizableChartFrame({
     if (!parent) return;
     const measure = () => {
       const rect = parent.getBoundingClientRect();
+      // A hidden or not-yet-laid-out parent measures 0: that is "unknown",
+      // not "the column is 0 px wide" — keep the last real measurement.
+      if (!(rect.width > 1)) return;
       // Subtract 1px so a max-clamped chart never lands *exactly* on the
       // parent's edge — WebKit otherwise rounds up and we still leak by 1.
       setParentBounds({
@@ -141,6 +196,7 @@ export function ResizableChartFrame({
       });
     };
     measure();
+    if (typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(measure);
     ro.observe(parent);
     return () => ro.disconnect();
@@ -166,16 +222,17 @@ export function ResizableChartFrame({
   );
 
   const handleResizeStop = useCallback<NonNullable<ResizableProps["onResizeStop"]>>(
-    (_event, _direction, ref) => {
-      const rect = ref.getBoundingClientRect();
-      const next: ChartFrameSize = {
-        width: Math.round(rect.width),
-        height: Math.round(rect.height),
-      };
+    (_event, direction, ref) => {
+      const next = sizeAfterDrag(
+        direction,
+        ref.getBoundingClientRect(),
+        size,
+        clampToParent && parentBounds ? parentBounds.w : null,
+      );
       setSize(next);
       onResizeStop?.(next);
     },
-    [onResizeStop],
+    [onResizeStop, size, parentBounds, clampToParent],
   );
 
   const reset = useCallback((event: ReactMouseEvent) => {
@@ -184,21 +241,46 @@ export function ResizableChartFrame({
     setSize(null);
   }, []);
 
-  // Controlled vs uncontrolled: pass ``size`` only when the user has
-  // resized. While null, re-resizable uses ``defaultSize`` (viewport CSS).
-  const controlledSize = size ?? undefined;
+  // Until the user drags, the height follows the window: a chart that was
+  // sized for the window it was opened in stays a strip (or overflows) when
+  // the window is then maximised or shrunk.
+  const [viewportH, setViewportH] = useState(currentViewportHeight);
+  useEffect(() => {
+    if (size) return;
+    const onResize = () => setViewportH(currentViewportHeight());
+    onResize();
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, [size]);
 
-  // Resolve viewport-aware default once at mount. Re-resolves only when
-  // ``defaultHeight`` changes — NOT on every viewport resize, since the
-  // user expects the chart size to stay stable after page load.
   const resolvedDefaultHeight = useMemo(
-    () => resolveDefaultHeight(defaultHeight),
-    [defaultHeight],
+    () => resolveDefaultHeight(defaultHeight, viewportH),
+    [defaultHeight, viewportH],
   );
 
   const defaultSize = useMemo<ResizableProps["defaultSize"]>(
-    () => ({ width: "100%", height: resolvedDefaultHeight }),
-    [resolvedDefaultHeight],
+    () => ({ width: defaultWidth ?? "100%", height: resolvedDefaultHeight }),
+    [defaultWidth, resolvedDefaultHeight],
+  );
+
+  // Always controlled, so the default can move with the window and a
+  // remembered size can keep spanning the column.
+  const controlledSize = useMemo<ResizableProps["size"]>(
+    () =>
+      size
+        ? {
+            /* A remembered width wider than today's column is narrowed for
+               display only. The stored size is left alone, so it comes back
+               when the window (or a workspace split) is widened again. */
+            width: size.fullWidth
+              ? "100%"
+              : clampToParent && parentBounds
+                ? Math.min(size.width, parentBounds.w)
+                : size.width,
+            height: size.height,
+          }
+        : { width: defaultWidth ?? "100%", height: resolvedDefaultHeight },
+    [size, defaultWidth, resolvedDefaultHeight, clampToParent, parentBounds],
   );
 
   const mergedStyle = useMemo<CSSProperties>(
@@ -218,21 +300,24 @@ export function ResizableChartFrame({
   // back into the clamp: a cycle that effectively pins the chart at
   // the current row height. Height is instead clamped to the prop's
   // configured max (which the caller can tie to viewport with vh*).
-  const effectiveMaxWidth = parentBounds
-    ? Math.min(maxWidth, parentBounds.w)
-    : maxWidth;
+  const effectiveMaxWidth =
+    clampToParent && parentBounds ? Math.min(maxWidth, parentBounds.w) : maxWidth;
   const effectiveMaxHeight = maxHeight;
 
-  // If the parent's WIDTH shrinks (workspace split, window resize) and
-  // the saved size is wider than the new column, clamp it back down so
-  // the chart never sticks out past its column.
+  // Narrowing to the column happens at render time (see controlledSize);
+  // the only state change here is healing sizes saved before the
+  // full-width flag existed.
   useEffect(() => {
-    if (!parentBounds || !size) return;
-    const clampedW = Math.min(size.width, parentBounds.w);
-    if (clampedW !== size.width) {
-      setSize({ width: clampedW, height: size.height });
+    if (!clampToParent || !parentBounds || !size || size.fullWidth) return;
+    /* A size saved before the full-width flag existed: if it matches the
+       column it was almost certainly a height-only drag — re-attach it. */
+    if (
+      size.fullWidth === undefined &&
+      Math.abs(size.width - parentBounds.w) <= FULL_WIDTH_SNAP_PX
+    ) {
+      setSize({ ...size, fullWidth: true });
     }
-  }, [parentBounds, size]);
+  }, [parentBounds, size, clampToParent]);
 
   return (
     <Resizable
@@ -352,8 +437,7 @@ const CORNER_GRIP_STYLE: CSSProperties = {
   // colours (lightweight-charts canvases are dark by default — but
   // some panels use lighter surfaces). Combined with the bright
   // accent triangle clip-path it gives a clean ‟drag from here” cue.
-  background:
-    "linear-gradient(135deg, var(--bg-elev-3) 0 38%, var(--accent) 38% 100%)",
+  background: "linear-gradient(135deg, var(--bg-elev-3) 0 38%, var(--accent) 38% 100%)",
   borderTop: "2px solid var(--border-strong)",
   borderLeft: "2px solid var(--border-strong)",
   borderTopLeftRadius: 6,
@@ -369,22 +453,25 @@ function clampSize(value: number, min: number, max: number): number {
   return Math.round(Math.min(max, Math.max(min, value)));
 }
 
-function readChartSize(id: string): ChartFrameSize | null {
+export function readChartSize(id: string): ChartFrameSize | null {
   try {
     if (typeof window === "undefined") return null;
     const raw = window.localStorage.getItem(chartStorageKey(id));
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<ChartFrameSize>;
+    const parsed = JSON.parse(raw) as Partial<ChartFrameSize> | null;
+    if (typeof parsed !== "object" || parsed === null) return null;
     if (!Number.isFinite(parsed.width) || !Number.isFinite(parsed.height)) return null;
     const width = Number(parsed.width);
     const height = Number(parsed.height);
     // Width 0 was a sentinel used by the legacy hook ("ignore width, use
     // 100%"). Treat that case as "not user-resized".
     if (width <= 0 || height <= 0) return null;
-    return {
+    const out: ChartFrameSize = {
       width: clampSize(width, DEFAULT_MIN_WIDTH, DEFAULT_MAX_WIDTH),
       height: clampSize(height, DEFAULT_MIN_HEIGHT, DEFAULT_MAX_HEIGHT),
     };
+    if (typeof parsed.fullWidth === "boolean") out.fullWidth = parsed.fullWidth;
+    return out;
   } catch {
     return null;
   }

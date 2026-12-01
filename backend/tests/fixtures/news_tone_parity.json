@@ -1,0 +1,40 @@
+{
+  "description": "Shared golden fixture for the news tone rule. backend nsig._trending (the NSIG trending board) and ui feed-model aggregateTags (the feed summary entity panel) must both reproduce the expected values from these rows. A row counts once per ticker; tone is signed (positive label keeps the magnitude, negative flips it, neutral is zero); a missing score or an unknown label is a gap, not a zero.",
+  "rows": [
+    {
+      "id": "p1",
+      "symbols": ["AAPL", "MSFT"],
+      "sentiment": "positive",
+      "sentiment_score": 0.5
+    },
+    {
+      "id": "p2",
+      "symbols": ["AAPL"],
+      "sentiment": "negative",
+      "sentiment_score": 0.3
+    },
+    {
+      "id": "p3",
+      "symbols": ["AAPL", "AAPL"],
+      "sentiment": "neutral",
+      "sentiment_score": 0.12
+    },
+    {
+      "id": "p4",
+      "symbols": ["AAPL"],
+      "sentiment": "positive",
+      "sentiment_score": null
+    },
+    {
+      "id": "p5",
+      "symbols": ["NVDA"],
+      "sentiment": "mixed",
+      "sentiment_score": 0.4
+    }
+  ],
+  "expected_tickers": {
+    "AAPL": { "mentions": 4, "mean_tone": 0.0667 },
+    "MSFT": { "mentions": 1, "mean_tone": 0.5 },
+    "NVDA": { "mentions": 1, "mean_tone": null }
+  }
+}

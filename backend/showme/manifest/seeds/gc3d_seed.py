@@ -3,8 +3,8 @@
 A date-by-tenor US Treasury yield grid so the user can read curve drift
 over a look-back window. The engine returns a ``surface`` array of
 {date, tenor, tenor_years, yield} points. Live mode fans out the selected
-FRED DGS* series; the reference template ships rolling-anchored dates so it
-never advertises stale timestamps.
+FRED series for the chosen dataset (nominal, real, breakeven or forward). There
+is no template: when FRED returns nothing the engine reports provider_unavailable.
 """
 from __future__ import annotations
 
@@ -61,11 +61,29 @@ def gc3d() -> FunctionManifest:
                 label="Look-back",
                 control=ControlKind.NUMBER,
                 required=False,
-                description="Look-back window in days. Clamped to [7, 3650].",
-                min=7,
+                description="Look-back window in days. Clamped to [1, 3650].",
+                min=1,
                 max=3650,
                 step=1,
                 unit="days",
+            ),
+            InputSpec(
+                name="start",
+                label="Start date",
+                control=ControlKind.TEXT,
+                required=False,
+                description=(
+                    "Custom range start, YYYY-MM-DD. Used only with end; empty means the look-back applies."
+                ),
+            ),
+            InputSpec(
+                name="end",
+                label="End date",
+                control=ControlKind.TEXT,
+                required=False,
+                description=(
+                    "Custom range end, YYYY-MM-DD (capped at today). Used only with start; empty means the look-back applies."
+                ),
             ),
             InputSpec(
                 name="tenors",
@@ -77,10 +95,22 @@ def gc3d() -> FunctionManifest:
             ),
             InputSpec(
                 name="reference",
-                label="Reference template",
+                label="Reference template (retired)",
                 control=ControlKind.BOOLEAN,
                 required=False,
-                description="When true, serve the labelled reference template (fixed levels, 45-day span) instead of live FRED.",
+                description="Retired. Accepted for old callers; a true value returns an explicit unavailable state, never template numbers.",
+            ),
+            InputSpec(
+                name="dataset",
+                label="Dataset",
+                control=ControlKind.SELECT,
+                required=False,
+                description=(
+                    "nominal: Treasury par yields (DGS*). real: TIPS yields (DFII*, 5Y to 30Y). "
+                    "breakeven: nominal minus real with FRED T5YIE/T10YIE cross-check. "
+                    "forward: simple forwards between consecutive selected tenors."
+                ),
+                options=["nominal", "real", "breakeven", "forward"],
             ),
             InputSpec(
                 name="provider_mode",
@@ -99,7 +129,7 @@ def gc3d() -> FunctionManifest:
             "country": "US",
             "days": 365,
             "tenors": ["3M", "6M", "1Y", "2Y", "5Y", "10Y", "30Y"],
-            "reference": False,
+            "dataset": "nominal",
             "provider_mode": DataMode.LIVE_OFFICIAL.value,
         },
         provider_chain=ProviderChain(
@@ -159,16 +189,27 @@ def gc3d() -> FunctionManifest:
             " the selected tenors (FRED DGS3MO/DGS6MO/DGS1/DGS2/DGS3/DGS5/DGS7/DGS10/DGS20/DGS30) over the"
             " look-back window and emits a flat list of {date, tenor, tenor_years, yield} points with FRED"
             " observation dates passed through unchanged (no calendar normalisation). Other countries return"
-            " input_error. With reference=true, or when FRED is unavailable, the response carries a labelled"
-            " template with rolling-anchored dates over a fixed 45-day span; summary.days reports that span and"
-            " a warning says the requested look-back is not applied. ``days`` is clamped to [7, 3650]."
+            " input_error. The dataset input selects nominal DGS*, real DFII* (TIPS 5Y to 30Y), breakeven"
+            " (nominal minus real on shared dates, cross-checked against FRED T5YIE/T10YIE) or forward"
+            " (simple forwards between consecutive selected tenors, method stated in methodology). When FRED"
+            " returns nothing the response is provider_unavailable with no surface: no template values are"
+            " ever served as data. ``days`` is clamped to [7, 3650]."
         ),
         formula_dict={},
         field_dict={
             "surface[].date": FieldDef(unit="date", description="Observation date.", source="fred"),
             "surface[].tenor": FieldDef(description="Treasury maturity label.", source="catalog"),
             "surface[].tenor_years": FieldDef(unit="years", description="Numeric maturity for ordering.", source="catalog"),
-            "surface[].yield": FieldDef(unit="%", description="FRED Treasury yield percentage.", source="fred"),
+            "surface[].value": FieldDef(
+                unit="%",
+                description="Dataset metric: nominal or real yield (%), breakeven (pp) or simple forward rate (%).",
+                source="fred",
+            ),
+            "surface[].yield": FieldDef(
+                unit="%",
+                description="Legacy alias of surface[].value for nominal and real datasets.",
+                source="fred",
+            ),
         },
         provenance=ProvenanceSpec(
             require_source_list=True,
@@ -197,13 +238,22 @@ def gc3d() -> FunctionManifest:
                 assertions=["days_clamped_to_3650"],
             ),
             SemanticTest(
-                name="gc3d_template_dates_are_rolling",
+                name="gc3d_reference_template_removed",
                 description=(
-                    "Template (live off) mode emits rolling-anchored dates relative to today, never"
-                    " hard-coded 2026-04 strings from the source file."
+                    "A reference=true request returns an explicit unavailable state with no surface:"
+                    " GC3D never serves template numbers as data."
                 ),
                 inputs={"reference": True},
-                assertions=["template_dates_anchored_to_today_minus_offsets"],
+                assertions=["status_provider_unavailable_and_no_surface_points"],
+            ),
+            SemanticTest(
+                name="gc3d_breakeven_dataset_uses_fred_pair",
+                description=(
+                    "Breakeven is nominal minus real per tenor on shared dates, with the FRED published"
+                    " breakeven cross-check reported in bp."
+                ),
+                inputs={"dataset": "breakeven"},
+                assertions=["breakeven_points_are_nominal_minus_real"],
             ),
             SemanticTest(
                 name="gc3d_live_routes_to_fred",

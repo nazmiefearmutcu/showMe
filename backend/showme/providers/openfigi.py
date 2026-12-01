@@ -7,9 +7,10 @@ behind the anon limit or your own bucket.
 """
 from __future__ import annotations
 
-import os
 import time
 from typing import Any, ClassVar
+
+from showme.secret_store import resolve_env
 
 from .base import AdapterError, DataMode, ProviderAdapter
 from ._http import get_client
@@ -31,7 +32,7 @@ class OpenFigiAdapter(ProviderAdapter):
 
     def _api_key(self) -> str | None:
         # Resolved per-call so the host can rotate the key without a restart.
-        key = os.environ.get("OPENFIGI_API_KEY")
+        key = resolve_env("OPENFIGI_API_KEY")
         return key.strip() if key else None
 
     # auth_state stays at the default "not_required" — OpenFIGI explicitly

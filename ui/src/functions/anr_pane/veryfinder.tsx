@@ -118,7 +118,7 @@ export function VeryfinderAnalysisCard({
             className="btn"
             onClick={onTweetSearch}
             disabled={!enabled || state === "loading"}
-            title="Apply rolling tweet window and refresh now"
+            title="Apply rolling tweet window"
             style={tweetSearchGoButtonStyle}
           >
             GO

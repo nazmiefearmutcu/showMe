@@ -95,11 +95,19 @@ def dcf() -> FunctionManifest:
                 step=1,
                 unit="years",
             ),
+            InputSpec(
+                name="growth_fade",
+                label="Fade growth to terminal",
+                control=ControlKind.BOOLEAN,
+                required=False,
+                description="Off: stage-1 growth holds at the Stage-1 rate for every year (two-stage model). On: growth glides linearly down to the terminal growth rate across the projection years.",
+            ),
         ],
         defaults={
             "growth_high": 0.08,
             "growth_terminal": 0.025,
             "years": 10,
+            "growth_fade": False,
         },
         provider_chain=ProviderChain(
             primary="internal",

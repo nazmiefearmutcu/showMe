@@ -12,6 +12,7 @@
  * guidance and a one-click filter reset.
  */
 import { useMemo, type CSSProperties } from "react";
+import { useDisplayCurrency } from "@/lib/display-currency";
 import {
   DataGrid,
   type DataGridColumn,
@@ -37,12 +38,7 @@ import {
   gridCsvFilename,
   type GridCsvColumn,
 } from "@/design-system/grid-csv";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-  SegmentedControl,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 
@@ -243,8 +239,14 @@ export function FSRCPane({ code }: FunctionPaneProps) {
     downloadGridCsv(gridCsvFilename("fsrc-funds"), csv);
   };
 
+  // Amounts in these columns follow the display currency; the memo lists it so a
+  // currency change rebuilds the column formatters too.
+  const displayCurrency = useDisplayCurrency();
   const COLS: DataGridColumn<FSRCRow>[] = useMemo(
-    () => [
+    () => {
+      // formatCurrency below reads the display currency; the dependency keeps the columns in step.
+      void displayCurrency;
+      return [
       {
         key: "symbol",
         header: "Symbol",
@@ -399,8 +401,9 @@ export function FSRCPane({ code }: FunctionPaneProps) {
             <span className="u-text-mute">—</span>
           ),
       },
-    ],
-    [],
+      ];
+    },
+    [displayCurrency],
   );
 
   const chips =
@@ -536,11 +539,7 @@ export function FSRCPane({ code }: FunctionPaneProps) {
                 CSV
               </button>
               <LoadStatePill state={state} status={status} />
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                title="Re-run fund screen"
-              />
+
             </FunctionControlGroup>
           }
         />

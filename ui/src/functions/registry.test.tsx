@@ -189,6 +189,61 @@ describe("function pane registry", () => {
     "WIRP",
     "XSEN",
     "YAS",
+    "PNAV",
+    "SWPM",
+    "CDSW",
+    "RMAP",
+    "TRDF",
+    "GEO",
+    "PAPR",
+    "ORDQ",
+    "MCP",
+    "NSIG",
+    "MNA",
+    "ALTV",
+    "FCST",
+    "FACT",
+    "COT",
+    "ARENA",
+    "GOV",
+    "SOVR",
+    "SURF",
+    "DEXP",
+    "RPT",
+    "SHEET",
+    "VSL",
+    "GTAI",
+    "TPCL",
+    "NODE",
+    "NOTE",
+    "FILES",
+    "DOCS",
+    "SUPH",
+    "WLT",
+    "SWQ",
+    "FIIF",
+    "QLAB",
+    "CIDX",
+    "GOAL",
+    "ASIA",
+    "CONX",
+    "AKSH",
+    "TAXR",
+    "PMAC",
+    "QLEX",
+    "BISD",
+    "CHMA",
+    "IMFX",
+    "MKT",
+    "OECD",
+    "TEYC",
+    "EVALRPT",
+    "ECBS",
+    "EUST",
+    "STCA",
+    "WBDA",
+    "PHUB",
+    "PMEX",
   ];
 
   it("registers the COMPLETE native pane set (exact pin — deletions fail CI)", () => {
@@ -288,14 +343,19 @@ describe("158-function merged catalog invariant", () => {
     "WATCH",
     "XSEN",
     "TXNS",
+    "NODE",
   ];
 
-  it("static index is exactly 147 entries", () => {
-    expect(STATIC_FUNCTION_INDEX).toHaveLength(147);
+  it("static index is exactly 201 entries", () => {
+    expect(STATIC_FUNCTION_INDEX).toHaveLength(201);
   });
 
-  it("merged catalog is exactly 162 entries", () => {
-    expect(mergeNativeFunctionIndex(STATIC_FUNCTION_INDEX)).toHaveLength(162);
+  it("merged catalog consolidates the sector map into MAP", () => {
+    const merged = mergeNativeFunctionIndex(STATIC_FUNCTION_INDEX);
+    expect(merged).toHaveLength(216);
+    expect(merged.some(entry => entry.code === "SECT")).toBe(false);
+    expect(merged.find(entry => entry.code === "MAP")?.name).toBe("Market Map");
+    expect(resolvePane("SECT")).toBe(resolvePane("MAP"));
   });
 
   it("every native-only entry is appended after merge", () => {

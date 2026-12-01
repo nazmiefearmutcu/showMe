@@ -194,6 +194,16 @@ class SECTFunction(BaseFunction):
                     except Exception:
                         base = None
             chg_pct = (last / base - 1) * 100 if has_last and base else None
+            quote_time = getattr(q, "timestamp", None)
+            # Only provider observation time qualifies as price freshness.
+            # Fetch-time and unclassified timestamps must not make a stale
+            # sector quote look current.
+            as_of = (
+                quote_time.isoformat()
+                if has_last and isinstance(quote_time, datetime)
+                and getattr(q, "timestamp_source", None) == "upstream_market_time"
+                else None
+            )
             return {
                 "sector": name, "etf": etf, "last": last,
                 "change_pct": chg_pct,
@@ -201,6 +211,8 @@ class SECTFunction(BaseFunction):
                 "period": period,
                 "quote_type": "live" if has_last else "unavailable",
                 "high_24h": q.high_24h, "low_24h": q.low_24h,
+                "as_of": as_of,
+                "source": getattr(q, "source", None) or "yfinance",
             }
 
         rows = _rank(list(await asyncio.gather(*(_one(n, e) for n, e in _SECTOR_ETFS.items()))))

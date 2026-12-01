@@ -32,24 +32,35 @@ import {
 } from "@/design-system";
 import { useFunction } from "@/lib/useFunction";
 import { defaultSymbolForFunction } from "@/lib/symbols";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-  SegmentedControl,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import {
   usePersistentNumber,
   usePersistentOption,
   usePersistentString,
 } from "./function-control-state";
+import { publishModelOutputs } from "@/sheet/model-outputs";
+import {
+  SheetLinkRow,
+  isLinked,
+  linkedOrTyped,
+  useSheetCellReading,
+} from "./sheet-link-field";
 import type { FunctionPaneProps } from "./registry-types";
 
 interface DCFCashflowRow {
   year?: number;
+  growth?: number;
   fcfe?: number;
   pv?: number;
   discount_factor?: number;
+}
+
+interface DCFReverse {
+  status?: string;
+  reason?: string | null;
+  market_price?: number | null;
+  implied_growth_high?: number | null;
+  bounds?: number[];
 }
 
 interface DCFBridgeRow {
@@ -71,6 +82,9 @@ interface DCFData {
   pv_explicit?: number;
   terminal_value?: number;
   pv_terminal?: number;
+  terminal_value_share?: number | null;
+  growth_fade?: boolean;
+  reverse_dcf?: DCFReverse | null;
   equity_value?: number;
   fair_value_per_share?: number | null;
   shares_outstanding?: number | null;
@@ -89,6 +103,11 @@ const YEARS_OPTIONS = [
   { value: 10, label: "10y" },
 ] as const;
 const YEARS_IDS = YEARS_OPTIONS.map((o) => o.value);
+const FADE_OPTIONS = [
+  { value: "off", label: "Hold" },
+  { value: "on", label: "Fade" },
+] as const;
+const FADE_IDS = FADE_OPTIONS.map((o) => o.value);
 
 export function DCFPane({ code, symbol }: FunctionPaneProps) {
   // FCFE and shares are optional manual overrides ($M). Empty = provider.
@@ -111,10 +130,30 @@ export function DCFPane({ code, symbol }: FunctionPaneProps) {
   const [waccM, setWaccM] = usePersistentString("showme.dcf.wacc_override_pct", "");
   const waccOverridePct = parseOverrideM(waccM);
   const [markPct, setMarkPct] = usePersistentNumber("showme.dcf.price", 0);
+  // Sheet cell links (ui/src/sheet/cell-links.ts): a bound input reads its SHEET cell in the field's
+  // own unit (percent fields take 8 for 8%). Only the link text is kept per viewer, never the value.
+  const [growthLink, setGrowthLink] = usePersistentString("showme.dcf.link.growth_high_pct", "");
+  const [termLink, setTermLink] = usePersistentString("showme.dcf.link.gterm", "");
+  const [waccLink, setWaccLink] = usePersistentString("showme.dcf.link.wacc_override_pct", "");
+  const [markLink, setMarkLink] = usePersistentString("showme.dcf.link.price", "");
+  const growthReading = useSheetCellReading(growthLink);
+  const termReading = useSheetCellReading(termLink);
+  const waccReading = useSheetCellReading(waccLink);
+  const markReading = useSheetCellReading(markLink);
+  const growthEff = linkedOrTyped(growthPct, growthReading) ?? growthPct;
+  const termEff = linkedOrTyped(termPct, termReading) ?? termPct;
+  const waccOverrideEff = linkedOrTyped(waccOverridePct, waccReading);
+  const markEff = linkedOrTyped(markPct, markReading) ?? markPct;
   const [years, setYears] = usePersistentOption<number>(
     "showme.dcf.projection_years",
     YEARS_IDS,
     10,
+  );
+  // Growth fade is off by default, so the two-stage result is unchanged unless chosen.
+  const [fade, setFade] = usePersistentOption<string>(
+    "showme.dcf.growth_fade",
+    FADE_IDS,
+    "off",
   );
   const effectiveSymbol =
     symbol || defaultSymbolForFunction(code, ["EQUITY", "ETF"]);
@@ -124,10 +163,14 @@ export function DCFPane({ code, symbol }: FunctionPaneProps) {
     params: {
       ...(fcfeOverride != null ? { fcfe: fcfeOverride * 1e6 } : {}),
       ...(sharesOverride != null ? { shares_outstanding: sharesOverride * 1e6 } : {}),
-      growth_high: round6(growthPct / 100),
-      growth_terminal: round6(termPct / 100),
-      ...(waccOverridePct != null ? { wacc: round6(waccOverridePct / 100) } : {}),
+      growth_high: round6(growthEff / 100),
+      growth_terminal: round6(termEff / 100),
+      ...(waccOverrideEff != null ? { wacc: round6(waccOverrideEff / 100) } : {}),
+      // The MARK price is the reverse-DCF target as well as the upside reference, so the
+      // solver and the upside card read the same number (sent only when the user set one).
+      ...(markEff > 0 ? { market_price: markEff } : {}),
       years,
+      growth_fade: fade === "on",
     },
     enabled: !!effectiveSymbol,
   });
@@ -142,11 +185,41 @@ export function DCFPane({ code, symbol }: FunctionPaneProps) {
     payload?.fcfe_source === "user_override" || payload?.shares_source === "user_override";
 
   const fairValue = payload?.fair_value_per_share ?? null;
-  const mark = markPct > 0 ? markPct : null;
+
+  // Headline outputs for SHEET's MODEL("DCF", name). Only an "ok" result is published; anything
+  // else clears the last published values so a sheet never reads an old model run.
+  useEffect(() => {
+    publishModelOutputs(
+      "DCF",
+      payload?.status === "ok"
+        ? {
+            fair_value_per_share: payload.fair_value_per_share,
+            equity_value: payload.equity_value,
+            wacc: payload.wacc,
+            terminal_value_share: payload.terminal_value_share,
+          }
+        : null,
+      data?.asOf ?? null,
+    );
+  }, [payload, data?.asOf]);
+  const mark = markEff > 0 ? markEff : null;
   const upsidePct =
     fairValue != null && mark != null && mark > 0
       ? (fairValue / mark - 1) * 100
       : null;
+  const reverse = payload?.reverse_dcf ?? null;
+  const reverseValue =
+    reverse?.status === "ok" ? fmtPct(reverse.implied_growth_high) : "—";
+  const reverseCaption = (() => {
+    if (reverse?.status === "ok") {
+      return reverse.market_price != null
+        ? `STAGE-1 GROWTH AT MARK ${reverse.market_price.toFixed(2)}`
+        : "STAGE-1 GROWTH";
+    }
+    if (reverse?.status === "outside_bounds") return "PRICE OUTSIDE -20% TO 60% GROWTH";
+    if (reverse?.status === "no_price") return "NO MARKET PRICE FROM PROVIDER";
+    return (reverse?.reason ?? "NOT SOLVED").toUpperCase();
+  })();
 
   const CF_COLS: DataGridColumn<DCFCashflowRow>[] = useMemo(
     () => [
@@ -158,6 +231,13 @@ export function DCFPane({ code, symbol }: FunctionPaneProps) {
         render: (r) => (
           <span style={monoStrongStyle}>{r.year ?? "—"}</span>
         ),
+      },
+      {
+        key: "growth",
+        header: "Growth",
+        numeric: true,
+        width: 104,
+        render: (r) => <span style={monoMutedStyle}>{fmtPct(r.growth)}</span>,
       },
       {
         key: "fcfe",
@@ -265,36 +345,73 @@ export function DCFPane({ code, symbol }: FunctionPaneProps) {
         <NumField
           label="GROWTH %"
           ariaLabel="High growth percent"
-          value={growthPct}
+          value={growthEff}
           onCommit={setGrowthPct}
           step={0.5}
           min={-50}
+          disabled={isLinked(growthReading)}
         />
         <NumField
           label="TERM G %"
           ariaLabel="Terminal growth percent"
-          value={termPct}
+          value={termEff}
           onCommit={setTermPct}
           step={0.25}
           min={0}
+          disabled={isLinked(termReading)}
         />
         <OverrideField
           label="WACC %"
           ariaLabel="WACC percent"
-          value={waccM}
+          value={waccReading.status === "linked" ? String(waccReading.value) : waccM}
           onCommit={setWaccM}
           step={0.25}
           placeholder="model"
+          disabled={isLinked(waccReading)}
         />
         <NumField
           label="MARK $"
           ariaLabel="Market price per share for comparison"
-          value={markPct}
+          value={markEff}
           onCommit={setMarkPct}
           step={1}
           min={0}
+          disabled={isLinked(markReading)}
         />
       </section>
+      <details style={linkDetailsStyle}>
+        <summary style={linkSummaryStyle}>Link inputs to SHEET cells</summary>
+        <div style={linkListStyle} role="group" aria-label="Sheet cell links for DCF inputs">
+          <SheetLinkRow
+            field="GROWTH %"
+            linkRef={growthLink}
+            onLinkRef={setGrowthLink}
+            reading={growthReading}
+            fallbackText={`${growthPct}%`}
+          />
+          <SheetLinkRow
+            field="TERM G %"
+            linkRef={termLink}
+            onLinkRef={setTermLink}
+            reading={termReading}
+            fallbackText={`${termPct}%`}
+          />
+          <SheetLinkRow
+            field="WACC %"
+            linkRef={waccLink}
+            onLinkRef={setWaccLink}
+            reading={waccReading}
+            fallbackText={waccM.trim() === "" ? "model WACC" : `${waccM}%`}
+          />
+          <SheetLinkRow
+            field="MARK $"
+            linkRef={markLink}
+            onLinkRef={setMarkLink}
+            reading={markReading}
+            fallbackText={`$${markPct}`}
+          />
+        </div>
+      </details>
       {modelError ? (
         <div role="note" style={errorNoticeStyle}>
           <strong>Model error.</strong> {modelError} — adjust WACC or terminal
@@ -339,6 +456,18 @@ export function DCFPane({ code, symbol }: FunctionPaneProps) {
           label="PV terminal"
           value={fmtMoney(payload?.pv_terminal)}
           caption={`G_HIGH ${fmtPct(payload?.g_high)} · G_TERM ${fmtPct(payload?.g_terminal)}`}
+          tone="neutral"
+        />
+        <StatCard
+          label="Terminal share"
+          value={fmtPct(payload?.terminal_value_share)}
+          caption="PV TERMINAL / (PV EXPLICIT + PV TERMINAL)"
+          tone="neutral"
+        />
+        <StatCard
+          label="Market-implied growth"
+          value={reverseValue}
+          caption={reverseCaption}
           tone="neutral"
         />
       </section>
@@ -391,7 +520,7 @@ export function DCFPane({ code, symbol }: FunctionPaneProps) {
         <PaneHeader
           code={code}
           title={`DCF — ${effectiveSymbol ?? ""}`}
-          subtitle={`two-stage FCFE · ${payload?.years ?? years}y @ discount rate ${payload?.discount_rate != null ? fmtPct(payload.discount_rate) : "—"}${payload?.wacc_source === "cost_of_equity" ? " (cost of equity)" : payload?.wacc_source === "input" ? " (input)" : ""}${manualOverride ? " · manual override" : ""}`}
+          subtitle={`${fade === "on" ? "FCFE, growth fading to terminal" : "two-stage FCFE"} · ${payload?.years ?? years}y @ discount rate ${payload?.discount_rate != null ? fmtPct(payload.discount_rate) : "—"}${payload?.wacc_source === "cost_of_equity" ? " (cost of equity)" : payload?.wacc_source === "input" ? " (input)" : ""}${manualOverride ? " · manual override" : ""}`}
           trailing={
             <FunctionControlGroup>
               <Pill tone="muted" variant="soft" withDot={false}>
@@ -403,12 +532,14 @@ export function DCFPane({ code, symbol }: FunctionPaneProps) {
                 options={YEARS_OPTIONS}
                 onChange={setYears}
               />
-              <LoadStatePill state={state} status={status} />
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                title="Recompute DCF"
+              <SegmentedControl
+                label="GROWTH"
+                value={fade}
+                options={FADE_OPTIONS}
+                onChange={setFade}
               />
+              <LoadStatePill state={state} status={status} />
+
             </FunctionControlGroup>
           }
         />
@@ -448,6 +579,7 @@ function NumField({
   onCommit,
   step,
   min,
+  disabled = false,
 }: {
   label: string;
   ariaLabel: string;
@@ -455,6 +587,8 @@ function NumField({
   onCommit: (next: number) => void;
   step: number;
   min: number;
+  /** True while the input is bound to a SHEET cell, which supplies the value. */
+  disabled?: boolean;
 }) {
   const [draft, setDraft] = useState(String(value));
   useEffect(() => {
@@ -469,6 +603,7 @@ function NumField({
         value={draft}
         step={step}
         min={min}
+        disabled={disabled}
         onChange={(e) => {
           setDraft(e.target.value);
           const n = Number(e.target.value);
@@ -490,6 +625,7 @@ function OverrideField({
   onCommit,
   step,
   placeholder,
+  disabled = false,
 }: {
   label: string;
   ariaLabel: string;
@@ -497,6 +633,7 @@ function OverrideField({
   onCommit: (next: string) => void;
   step: number;
   placeholder: string;
+  disabled?: boolean;
 }) {
   return (
     <label style={fieldRowStyle}>
@@ -506,6 +643,7 @@ function OverrideField({
         aria-label={ariaLabel}
         value={value}
         placeholder={placeholder}
+        disabled={disabled}
         step={step}
         onChange={(e) => onCommit(e.target.value)}
         style={numInputStyle}
@@ -563,6 +701,23 @@ const inputsRowStyle: CSSProperties = {
   flexWrap: "wrap",
   gap: 12,
   alignItems: "flex-end",
+};
+
+const linkDetailsStyle: CSSProperties = {
+  fontSize: "var(--font-size-xs, 12px)",
+  color: "var(--text-mute)",
+};
+
+const linkSummaryStyle: CSSProperties = {
+  cursor: "pointer",
+  color: "var(--text-mute)",
+  padding: "2px 0",
+};
+
+const linkListStyle: CSSProperties = {
+  display: "grid",
+  gap: 8,
+  padding: "8px 0 2px",
 };
 
 const fieldRowStyle: CSSProperties = {

@@ -80,11 +80,78 @@ UNIVERSES: dict[str, list[str]] = {
 }
 
 
+def _icx_presets() -> dict[str, dict[str, Any]]:
+    """Index presets from ICX's bundled constituent tables (real members, no network).
+
+    A preset with fewer names than its index's official count is labelled partial,
+    so a subset is never presented as the full index. The S&P 500 preset takes the
+    full bundled 503-name roster; a universe scan takes up to 520 symbols.
+    """
+    try:
+        from showme.engine.functions.screen import icx
+    except Exception:  # noqa: BLE001 - presets are optional; the static list still works
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    specs = (
+        ("ICX:DJIA", "DJIA", "Dow Jones 30 (ICX roster)"),
+        ("ICX:DAX", "DAX", "DAX 40 (ICX roster)"),
+        ("ICX:CAC", "CAC", "CAC 40 (ICX roster)"),
+        ("ICX:NDX", "NDX", "Nasdaq-100 high-weight subset (ICX, partial)"),
+    )
+    for key, code, label in specs:
+        members = icx._INDEX_CONSTITUENTS.get(code) or []
+        if not members:
+            continue
+        official = icx._INDEX_OFFICIAL_COUNT.get(code, len(members))
+        out[key] = {
+            "symbols": [sym for sym, _name in members],
+            "label": label,
+            "coverage": "full" if len(members) >= official else "partial",
+        }
+    try:
+        sp500 = [sym for sym, _name in icx._sp500_members()]
+    except Exception:  # noqa: BLE001
+        sp500 = []
+    if sp500:
+        out["ICX:SPX500"] = {
+            "symbols": sp500,
+            "label": f"S&P 500 (ICX roster, {len(sp500)} of 503 listed names)",
+            "coverage": "full" if len(sp500) >= 503 else "partial",
+        }
+    return out
+
+
+def catalog() -> dict[str, dict[str, Any]]:
+    """Every universe the scanner accepts, keyed by its name.
+
+    Read at call time so tests and callers always see the current tables.
+    """
+    out: dict[str, dict[str, Any]] = {
+        key: {"symbols": list(members), "label": "Hand-picked list", "coverage": "preset"}
+        for key, members in UNIVERSES.items()
+    }
+    out.update(_icx_presets())
+    return out
+
+
+def resolve_universe(key: str) -> list[str] | None:
+    """Symbols of a universe, or None when the name is unknown."""
+    row = catalog().get(key)
+    return list(row["symbols"]) if row is not None else None
+
+
 def list_universes() -> list[dict[str, Any]]:
-    return [
-        {"key": k, "asset_class": k.split(":")[0], "size": len(v)}
-        for k, v in UNIVERSES.items()
-    ]
+    rows: list[dict[str, Any]] = []
+    for key, row in catalog().items():
+        asset_class = "EQUITY" if key.startswith("ICX:") else key.split(":")[0]
+        rows.append({
+            "key": key,
+            "asset_class": asset_class,
+            "size": len(row["symbols"]),
+            "label": row["label"],
+            "coverage": row["coverage"],
+        })
+    return rows
 
 
 # ── Consensus engine (pure-numpy, no SciPy / TA-lib) ──────────────────────

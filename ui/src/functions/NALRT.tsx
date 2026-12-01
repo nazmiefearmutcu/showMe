@@ -9,20 +9,18 @@ import { Pane, PaneBody, PaneHeader } from "@/design-system";
 import { useFunction } from "@/lib/useFunction";
 import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { NewsFrame } from "./awareness/NewsFrame";
+import { NewsAlertsPanel } from "./awareness/NewsAlertsPanel";
+import { SignalList } from "./awareness/SignalList";
 import { hourOption } from "./awareness/format";
 import type { NewsPayload, NewsRow } from "./awareness/news-types";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-  SegmentedControl,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 
 const REFRESH_MS = 60_000;
 const THRESHOLDS: readonly number[] = [50, 70, 85];
 const WINDOWS: readonly number[] = [6, 24];
+const VIEWS: readonly ("stories" | "alerts")[] = ["stories", "alerts"];
 
 const THRESHOLD_LABEL: Record<number, string> = {
   50: "50+",
@@ -37,6 +35,7 @@ export function NALRTPane({ code }: FunctionPaneProps) {
     70,
   );
   const [hours, setHours] = usePersistentOption("aw.nalrt.hours", WINDOWS, 6);
+  const [view, setView] = usePersistentOption("aw.nalrt.view", VIEWS, "stories");
   const params = useMemo(
     () => ({ hours, min_importance: minImportance, limit: 50 }),
     [hours, minImportance],
@@ -54,10 +53,25 @@ export function NALRTPane({ code }: FunctionPaneProps) {
 
   const rows: NewsRow[] = data?.data?.rows ?? [];
   const critical = rows.filter((r) => r.severity === "critical").length;
+  const signals = data?.data?.signals ?? [];
+  const signalsMeta = data?.data?.signals_meta;
+
+  const viewControl = (
+    <SegmentedControl
+      label="View"
+      value={view}
+      options={[
+        { value: "stories" as const, label: "Stories" },
+        { value: "alerts" as const, label: "Delivered alerts" },
+      ]}
+      onChange={setView}
+    />
+  );
 
   const toolbar = (
     <div className="aw-toolbar" role="toolbar" aria-label="News alert filters">
       <div className="aw-toolbar__row">
+        {viewControl}
         <SegmentedControl
           label="Importance"
           value={minImportance}
@@ -73,11 +87,6 @@ export function NALRTPane({ code }: FunctionPaneProps) {
         <span className="aw-toolbar__spacer" />
         <FunctionControlGroup>
           <LoadStatePill state={state} status={data?.data?.status ?? data?.status} />
-          <RefreshButton
-            loading={state === "loading"}
-            onClick={refetch}
-            title="Refresh alerts"
-          />
         </FunctionControlGroup>
       </div>
     </div>
@@ -89,42 +98,65 @@ export function NALRTPane({ code }: FunctionPaneProps) {
         <PaneHeader
           code={code}
           title="News alerts"
-          subtitle={`Importance ${THRESHOLD_LABEL[minImportance]}, last ${hours}h`}
+          subtitle={
+            view === "alerts"
+              ? "Delivered alerts and alert types"
+              : `Importance ${THRESHOLD_LABEL[minImportance]}, last ${hours}h`
+          }
         />
         <PaneBody>
-          <NewsFrame
-            code={code}
-            subject="news alerts"
-            state={state}
-            error={error}
-            data={data}
-            datasets={data?.data?.dataset_freshness}
-            onRetry={refetch}
-            toolbar={toolbar}
-            emptyTitle="No alerts in this window"
-            emptyBody={`No stories with importance ${THRESHOLD_LABEL[minImportance]} in the last ${hours}h.`}
-            emptyAction={
-              <div className="aw-relaxers">
-                {minImportance > 50 ? (
-                  <button
-                    type="button"
-                    className="aw-btn"
-                    onClick={() => setMinImportance(50)}
-                  >
-                    Lower to importance 50+
-                  </button>
-                ) : null}
-                {hours < 24 ? (
-                  <button type="button" className="aw-btn" onClick={() => setHours(24)}>
-                    Widen to 24h
-                  </button>
-                ) : null}
+          {view === "alerts" ? (
+            <>
+              <div className="aw-toolbar" role="toolbar" aria-label="News alert view">
+                <div className="aw-toolbar__row">{viewControl}</div>
               </div>
-            }
-            ariaLabel="News alerts"
-            renderLeading={(row) => <SeverityPill severity={row.severity} />}
-            summary={`${rows.length} alerts, ${critical} critical, last ${hours}h`}
-          />
+              <NewsAlertsPanel />
+            </>
+          ) : (
+            <>
+              {rows.length > 0 ? (
+                <SignalList
+                  signals={signals}
+                  meta={signalsMeta}
+                  rows={rows}
+                  loadedCount={rows.length}
+                />
+              ) : null}
+              <NewsFrame
+                code={code}
+                subject="news alerts"
+                state={state}
+                error={error}
+                data={data}
+                datasets={data?.data?.dataset_freshness}
+                onRetry={refetch}
+                toolbar={toolbar}
+                emptyTitle="No alerts in this window"
+                emptyBody={`No stories with importance ${THRESHOLD_LABEL[minImportance]} in the last ${hours}h.`}
+                emptyAction={
+                  <div className="aw-relaxers">
+                    {minImportance > 50 ? (
+                      <button
+                        type="button"
+                        className="aw-btn"
+                        onClick={() => setMinImportance(50)}
+                      >
+                        Lower to importance 50+
+                      </button>
+                    ) : null}
+                    {hours < 24 ? (
+                      <button type="button" className="aw-btn" onClick={() => setHours(24)}>
+                        Widen to 24h
+                      </button>
+                    ) : null}
+                  </div>
+                }
+                ariaLabel="News alerts"
+                renderLeading={(row) => <SeverityPill severity={row.severity} />}
+                summary={`${rows.length} alerts, ${critical} critical, last ${hours}h`}
+              />
+            </>
+          )}
         </PaneBody>
       </Pane>
     </div>

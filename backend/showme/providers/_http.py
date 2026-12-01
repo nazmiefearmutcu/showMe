@@ -15,11 +15,30 @@ from typing import Final
 
 import httpx
 
-__all__ = ["get_client", "aclose_shared", "DEFAULT_USER_AGENT"]
+__all__ = ["get_client", "aclose_shared", "DEFAULT_USER_AGENT", "FRED_USER_AGENT", "user_agent_for"]
 
 # SEC EDGAR REQUIRES a real User-Agent; share it across adapters so every
 # upstream sees a consistent identifier.
 DEFAULT_USER_AGENT: Final[str] = "showMe/2026.05 (contact@local)"
+
+# fred.stlouisfed.org (keyless fredgraph.csv) stalls requests whose User-Agent is a
+# browser string or a custom application string, and answers the HTTP library's
+# own agent at once (checked 2026-11-30: ~0.1 s versus a 12-19 s stall). FRED
+# hosts therefore get httpx's own, truthful agent string; every other host keeps
+# DEFAULT_USER_AGENT (SEC EDGAR requires a descriptive one).
+FRED_USER_AGENT: Final[str] = f"python-httpx/{httpx.__version__}"
+_FRED_HOSTS: Final[tuple[str, ...]] = ("stlouisfed.org",)
+
+
+def user_agent_for(url: str) -> str:
+    """The User-Agent to send to ``url``: FRED hosts get FRED_USER_AGENT."""
+    try:
+        host = httpx.URL(url).host or ""
+    except Exception:  # noqa: BLE001 - an unparsable URL keeps the default agent
+        return DEFAULT_USER_AGENT
+    if any(host == h or host.endswith("." + h) for h in _FRED_HOSTS):
+        return FRED_USER_AGENT
+    return DEFAULT_USER_AGENT
 
 _DEFAULT_TIMEOUT_S: Final[float] = 20.0
 

@@ -1,0 +1,129 @@
+{
+  "countries": [
+    {
+      "page": 1,
+      "pages": 1,
+      "per_page": 400,
+      "total": 5
+    },
+    [
+      {
+        "id": "USA",
+        "iso2Code": "US",
+        "name": "United States",
+        "region": {
+          "id": "NAC",
+          "value": "North America"
+        },
+        "incomeLevel": {
+          "id": "HIC",
+          "value": "High income"
+        }
+      },
+      {
+        "id": "GBR",
+        "iso2Code": "GB",
+        "name": "United Kingdom",
+        "region": {
+          "id": "ECS",
+          "value": "Europe & Central Asia"
+        },
+        "incomeLevel": {
+          "id": "HIC",
+          "value": "High income"
+        }
+      },
+      {
+        "id": "DEU",
+        "iso2Code": "DE",
+        "name": "Germany",
+        "region": {
+          "id": "ECS",
+          "value": "Europe & Central Asia"
+        },
+        "incomeLevel": {
+          "id": "HIC",
+          "value": "High income"
+        }
+      },
+      {
+        "id": "WLD",
+        "iso2Code": "1W",
+        "name": "World",
+        "region": {
+          "id": "NA",
+          "value": "Aggregates"
+        },
+        "incomeLevel": {
+          "id": "NA",
+          "value": "Aggregates"
+        }
+      },
+      {
+        "id": "EUU",
+        "iso2Code": "EU",
+        "name": "European Union",
+        "region": {
+          "id": "NA",
+          "value": "Aggregates"
+        },
+        "incomeLevel": {
+          "id": "NA",
+          "value": "Aggregates"
+        }
+      }
+    ]
+  ],
+  "rank": [
+    {
+      "page": 1,
+      "pages": 1,
+      "per_page": 20000,
+      "total": 7
+    },
+    [
+      {
+        "countryiso3code": "USA",
+        "date": "2022",
+        "value": 76000,
+        "unit": ""
+      },
+      {
+        "countryiso3code": "USA",
+        "date": "2023",
+        "value": 80000,
+        "unit": ""
+      },
+      {
+        "countryiso3code": "GBR",
+        "date": "2023",
+        "value": 50000,
+        "unit": ""
+      },
+      {
+        "countryiso3code": "DEU",
+        "date": "2023",
+        "value": 60000,
+        "unit": ""
+      },
+      {
+        "countryiso3code": "DEU",
+        "date": "2022",
+        "value": 58000,
+        "unit": ""
+      },
+      {
+        "countryiso3code": "WLD",
+        "date": "2023",
+        "value": 100000,
+        "unit": ""
+      },
+      {
+        "countryiso3code": "GBR",
+        "date": "2022",
+        "value": null,
+        "unit": ""
+      }
+    ]
+  ]
+}

@@ -22,6 +22,7 @@ from showme.engine.functions.news.awareness_news import (
     filters_echo,
     input_required_result,
     ok_result,
+    search_input_error,
     story_detail,
     text_param,
     unavailable_result,
@@ -44,7 +45,9 @@ class NSEFunction(BaseFunction):
     async def execute(self, instrument: Instrument | None = None, **params: Any) -> FunctionResult:
         client = client_for(self._awareness)
         story_id = text_param(params.get("story_id"))
-        query = text_param(params.get("q"))
+        query = text_param(params.get("q")) or text_param(params.get("query"))
+        if not story_id and len(query) > 200:
+            return search_input_error(self.code, instrument)
         symbol = normalise_symbol(params.get("symbol")) if not query else ""
         if not query and not symbol and not story_id:
             return input_required_result(

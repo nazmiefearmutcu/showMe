@@ -191,7 +191,7 @@ describe("A2. BRIEF live wiring", () => {
 });
 
 describe("B3. aria-labels on interactive elements", () => {
-  it("market tiles, mover rows and quick-functions carry aria-labels", async () => {
+  it("market tiles and quick-functions carry aria-labels", async () => {
     const { findByTestId, container } = render(<Welcome />);
     const btc = await findByTestId("kpi-tile-BTC");
     expect(btc.getAttribute("aria-label")).toMatch(/bitcoin/i);
@@ -200,9 +200,6 @@ describe("B3. aria-labels on interactive elements", () => {
       b.textContent?.includes("OMON"),
     );
     expect(quick?.getAttribute("aria-label")).toMatch(/OMON/);
-    // A mover row exposes its symbol.
-    const anyMover = container.querySelector("[data-testid^='mover-row-']");
-    expect(anyMover?.getAttribute("aria-label")).toBeTruthy();
   });
 
   it("watchlist rows carry aria-labels", async () => {
@@ -276,15 +273,14 @@ describe("D. loading regions render role=status", () => {
 });
 
 describe("Movers data honesty", () => {
-  it("demo mover rows render the missing sentinel for change, not a fake tick", async () => {
-    const { container } = render(<Welcome />);
+  it("never renders demo mover rows: no live MOST rows means an empty panel", async () => {
+    const { container, getByTestId } = render(<Welcome />);
     await waitFor(() => {
-      expect(container.querySelector("[data-testid^='mover-row-']")).not.toBeNull();
+      expect(getByTestId("movers-demo-banner").textContent).toMatch(/No live rows/i);
     });
-    const demoRow = container.querySelector("[data-testid^='mover-row-'][data-demo='1']");
-    expect(demoRow).not.toBeNull();
-    // The change cell must not show a fabricated "+0.01%/-0.01%".
-    expect(demoRow!.textContent).not.toMatch(/0\.01%/);
-    expect(demoRow!.textContent).toContain("—");
+    const movers = container.querySelector(".terminal-panel--movers");
+    expect(movers).not.toBeNull();
+    expect(movers!.querySelector("[data-testid^='mover-row-']")).toBeNull();
+    expect(movers!.querySelector("[data-demo='1']")).toBeNull();
   });
 });

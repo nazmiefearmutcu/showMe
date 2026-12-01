@@ -7,7 +7,6 @@ import logging
 import math
 import os
 import re
-import threading
 import uuid
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timezone
@@ -17,18 +16,76 @@ from typing import Any
 from showme.app_paths import runtime_path
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import Instrument
+from showme.engine.services.alert_engine import ALERT_STORE_LOCK, parse_indicator_condition
 
 LOG = logging.getLogger("showme.alrt")
 
 # Serializes the load→mutate→save cycle across concurrent FastAPI requests
 # so two simultaneous `add`s on the same `/api/fn/ALRT` cannot drop one alert.
-_STORE_LOCK = threading.Lock()
+# Shared with the evaluator's fire bookkeeping, so add / remove / toggle and a
+# fire cannot overwrite each other's writes to alerts.json.
+_STORE_LOCK = ALERT_STORE_LOCK
 
 _MUTATING_ACTIONS = frozenset({"add", "remove", "toggle"})
 
+def _evaluator_running() -> bool:
+    try:
+        from showme.engine.services.alert_engine import engine_status
+
+        return bool(engine_status().get("running"))
+    except Exception:  # noqa: BLE001 - status is advisory
+        return False
+
+
+def _channel_fields() -> dict:
+    """Optional delivery channels and whether each one is configured (environment only)."""
+    try:
+        from showme.engine.services.alert_engine import notification_channels
+
+        return {"notification_channels": notification_channels()}
+    except Exception:  # noqa: BLE001 - channel status is advisory
+        return {"notification_channels": []}
+
+
+def _evaluator_fields() -> dict:
+    """Honest evaluator state for the list response: running only when the
+    server lifespan actually started the background engine."""
+    if _evaluator_running():
+        from showme.engine.services.alert_engine import engine_status
+
+        st = engine_status()
+        return {
+            "evaluator_status": "running",
+            "evaluator_note": (
+                f"Enabled alerts are evaluated every {st.get('interval_seconds') or 30} s while showMe runs; "
+                "a rule fires on the false-to-true edge, then waits out its cooldown."
+            ),
+            "last_tick_at": st.get("last_tick_at"),
+            **_channel_fields(),
+        }
+    return {
+        "evaluator_status": "not_running",
+        "evaluator_note": (
+            "Alerts are persisted, but the background evaluator is not running in this process "
+            "(disabled for audits, or the app is still starting), so rules will not fire yet."
+        ),
+        "last_tick_at": None,
+        **_channel_fields(),
+    }
+
+
+def _armed_fields() -> dict:
+    running = _evaluator_running()
+    return {
+        "status": "armed" if running else "stored_not_armed",
+        "armed": running,
+        "evaluator_status": "running" if running else "not_running",
+    }
+
+
 _NOT_ARMED_WARNING = (
-    "Alert stored but not armed: no background evaluator is wired in this build, "
-    "so this rule will not fire."
+    "Alert stored but not armed: the background evaluator is not running in this process, "
+    "so this rule will not fire until it is."
 )
 
 
@@ -47,13 +104,19 @@ class Alert:
     created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     enabled: bool = True
     note: str | None = None   # operator rationale (alrt_seed.py "note" input)
+    # Monitor fields. Rules without an interval keep the evaluator's pass-by-pass check.
+    # ``source`` tells rules the ALRT pane syncs ("pane") apart from ones added here ("alrt").
+    interval_seconds: int | None = None
+    source: str = "alrt"
 
 
 # Condition grammar the evaluator in services/alert_engine.py understands:
 #   <SYMBOL>.<field> <op> <number>      e.g. AAPL.price > 200
 #   NEWS(<SYMBOL>).importance <op> <n>  e.g. NEWS(AAPL).importance >= 70
+#   <SYMBOL>.<field> cross_above|cross_below <number>   e.g. AAPL.price cross_above 200
 _QUOTE_RE = re.compile(
-    r"^\s*([A-Za-z0-9._\^]+)\.([A-Za-z_]+)\s*(>=|<=|==|!=|>|<|=)\s*(-?\d+(?:\.\d+)?)\s*$"
+    r"^\s*([A-Za-z0-9._\^]+)\.([A-Za-z_]+)\s*(cross_above|cross_below|>=|<=|==|!=|>|<|=)\s*(-?\d+(?:\.\d+)?)\s*$",
+    re.IGNORECASE,
 )
 _NEWS_RE = re.compile(
     r"^\s*NEWS\(([^)]+)\)\.importance\s*(>=|<=|==|!=|>|<|=)\s*(\d+(?:\.\d+)?)\s*$",
@@ -63,7 +126,15 @@ _NEWS_RE = re.compile(
 _QUOTE_FIELDS = frozenset({"price", "bid", "ask", "volume", "change_pct", "chg"})
 # Structured inputs declared by alrt_seed.py (field / direction).
 _SEED_FIELDS = frozenset({"price", "change_pct", "volume"})
-_SEED_DIRECTION_OPS = {"above": ">", "below": "<"}
+_SEED_DIRECTION_OPS = {
+    "above": ">",
+    "below": "<",
+    # Crossings are stateful: AlertEngine keeps the last observed value per rule.
+    "cross_up": "cross_above",
+    "cross_down": "cross_below",
+    "cross_above": "cross_above",
+    "cross_below": "cross_below",
+}
 _SYMBOL_RE = re.compile(r"^[A-Za-z0-9._\^]+$")
 
 
@@ -101,12 +172,22 @@ def _save_alerts(alerts: list[Alert]) -> None:
 
 @FunctionRegistry.register
 class ALRTFunction(BaseFunction):
+    DATA_MODE = "user_supplied"
+
     code = "ALRT"
     name = "Alerts"
     category = "misc"
 
     async def execute(self, instrument: Instrument | None = None, **params: Any) -> FunctionResult:
+        # /api/fn binds a `symbol` field into the Instrument and drops it from the
+        # params; the symbol + threshold form needs it back.
+        if instrument is not None and not params.get("symbol"):
+            params["symbol"] = instrument.symbol
         action = params.get("action", "list")
+        if action == "test":
+            # Outside the store lock: test_fire awaits notifiers, and the lock must
+            # never be held across an await.
+            return await _test_fire(self.code, params)
         with _STORE_LOCK:
             alerts, load_warning = _load_alerts()
             warnings = [load_warning] if load_warning else []
@@ -129,16 +210,13 @@ class ALRTFunction(BaseFunction):
                         "rows": [asdict(a) for a in alerts],
                         "count": len(alerts),
                         "actions": ["list", "add", "remove", "toggle"],
-                        "evaluator_status": "not_running",
-                        "evaluator_note": (
-                            "Alerts are persisted but a background evaluator "
-                            "that fires them is not wired in this build."
-                        ),
+                        **_evaluator_fields(),
                         "condition_examples": [
                             "AAPL.price > 200",
                             "BTCUSDT.price < 80000",
                             "NEWS(BTCUSDT).importance >= 70",
                             "NEWS(AAPL).importance >= 70",
+                            "AAPL.rsi14 cross_above 30",
                         ],
                     },
                     warnings=warnings,
@@ -167,11 +245,9 @@ class ALRTFunction(BaseFunction):
                     instrument=None,
                     data={
                         **asdict(a),
-                        "status": "stored_not_armed",
-                        "armed": False,
-                        "evaluator_status": "not_running",
+                        **_armed_fields(),
                     },
-                    warnings=warnings + [_NOT_ARMED_WARNING],
+                    warnings=warnings + ([] if _evaluator_running() else [_NOT_ARMED_WARNING]),
                 )
             if action == "remove":
                 alert_id = params.get("id")
@@ -199,9 +275,12 @@ class ALRTFunction(BaseFunction):
                         "Pass id=<alert-id> from a prior list/add call.",
                         warnings,
                     )
+                wanted = _parse_enabled(params.get("enabled"))
                 for a in alerts:
                     if a.id == alert_id:
-                        a.enabled = not a.enabled
+                        # An explicit enabled=true/false sets the state; without it the
+                        # legacy flip is kept so older callers behave as before.
+                        a.enabled = wanted if wanted is not None else not a.enabled
                 _save_alerts(alerts)
                 return FunctionResult(
                     code=self.code,
@@ -220,6 +299,43 @@ class ALRTFunction(BaseFunction):
                 },
                 warnings=warnings + [f"unknown action {action}"],
             )
+
+
+async def _test_fire(code: str, params: dict[str, Any]) -> FunctionResult:
+    """action=test: dispatch one stored rule's notifiers now and log a history row
+    flagged ``test``. It does not evaluate the condition and does not touch
+    ``last_fired`` or the edge memory, so it never suppresses a real fire."""
+    alert_id = params.get("id")
+    if not alert_id:
+        return _alrt_input_required(
+            code, "ALRT test requires an id.",
+            "Pass id=<alert-id> from a prior list/add call.",
+        )
+    with _STORE_LOCK:
+        alerts, load_warning = _load_alerts()
+    match = next((a for a in alerts if a.id == str(alert_id)), None)
+    if match is None:
+        return _alrt_input_error(
+            code, f"ALRT has no alert {alert_id!r}.",
+            "Pass id=<alert-id> from a prior list/add call.",
+        )
+    from showme.engine.services import alert_engine
+
+    engine = alert_engine._ACTIVE or alert_engine.AlertEngine()
+    result = await engine.test_fire(asdict(match))
+    return FunctionResult(
+        code=code,
+        instrument=None,
+        data={
+            "test_fired": True,
+            "id": match.id,
+            "delivered": result["delivered"],
+            "notifiers": result["notifiers"],
+            "event": result["event"],
+            **_evaluator_fields(),
+        },
+        warnings=[load_warning] if load_warning else [],
+    )
 
 
 _DEFAULT_COOLDOWN_S = 300
@@ -268,8 +384,27 @@ def _clean_note(value: Any) -> str | None:
 def _condition_is_parseable(condition: str) -> bool:
     if _NEWS_RE.match(condition):
         return True
+    if parse_indicator_condition(condition) is not None:
+        return True
     m = _QUOTE_RE.match(condition)
-    return bool(m) and m.group(2).lower() in _QUOTE_FIELDS
+    if m and m.group(2).lower() in _QUOTE_FIELDS:
+        return True
+    # Indicator form, e.g. BTC.RSI(1h) < 30, shared with the evaluator.
+    from showme.engine.services.alert_dsl import is_supported
+
+    return is_supported(condition)
+
+
+def _parse_enabled(raw: Any) -> bool | None:
+    """Tri-state: True/False for an explicit flag, None when absent or unreadable."""
+    if isinstance(raw, bool):
+        return raw
+    text = str(raw).strip().lower() if raw is not None else ""
+    if text in {"1", "true", "yes", "on"}:
+        return True
+    if text in {"0", "false", "no", "off"}:
+        return False
+    return None
 
 
 def _format_threshold(value: float) -> str:
@@ -285,8 +420,9 @@ def _resolve_add_condition(
     Either a condition DSL string is passed, or the seed's structured inputs
     (symbol / field / direction / threshold) are turned into one. Nothing is
     stored unless the resulting condition is in the grammar the evaluator
-    understands (ALRT#3), and cross_up / cross_down are refused because no
-    stateful evaluator exists to honour them (ALRT#2).
+    understands (ALRT#3). Crossings (cross_up / cross_down, or the grammar
+    cross_above / cross_below) are stored and evaluated by AlertEngine, which
+    keeps the last observed value per rule (ALRT#2).
     """
     raw_condition = params.get("condition")
     if raw_condition is not None and str(raw_condition).strip():
@@ -295,7 +431,7 @@ def _resolve_add_condition(
             return None, _alrt_input_error(
                 code,
                 f"ALRT condition {condition!r} does not parse, so no evaluator could run it.",
-                "Use <SYMBOL>.<price|bid|ask|volume|change_pct> <op> <number>, "
+                "Use <SYMBOL>.<price|bid|ask|volume|change_pct> <op> <number>, <SYMBOL>.<rsi14|ema20|sma50|atr14> cross_above|cross_below <number>, "
                 "e.g. AAPL.price > 200, or NEWS(AAPL).importance >= 70.",
                 warnings,
             )
@@ -325,14 +461,11 @@ def _resolve_add_condition(
         )
     op = _SEED_DIRECTION_OPS.get(direction)
     if op is None:
-        reason = (
-            f"ALRT direction {direction!r} needs a stateful crossing evaluator, "
-            "which is not wired in this build."
-            if direction.startswith("cross")
-            else f"ALRT direction {direction!r} is not supported."
-        )
         return None, _alrt_input_error(
-            code, reason, "Use direction=above or direction=below.", warnings,
+            code,
+            f"ALRT direction {direction!r} is not supported.",
+            "Use direction=above, below, cross_up or cross_down.",
+            warnings,
         )
     try:
         threshold = float(threshold_raw)

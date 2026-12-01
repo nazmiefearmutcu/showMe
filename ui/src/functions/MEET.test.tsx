@@ -473,10 +473,26 @@ describe("MEET pane — states", () => {
       screen.getAllByText(/No world-events provider responded/i).length,
     ).toBeGreaterThanOrEqual(1);
     expect(screen.queryByLabelText(/UPCOMING/)).toBeNull();
+    expect(screen.getByLabelText("Days ahead")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Days ahead"), { target: { value: "30" } });
+    expect(mockFn.lastParams?.days_ahead).toBe(30);
   });
 });
 
 describe("MEET pane — world-events body", () => {
+  it("keeps real rows and filters available during a partial provider outage", () => {
+    setMockFn({
+      state: "ok",
+      data: { data: { ...worldPayload(), status: "provider_unavailable", reason: "Economic calendar timed out" } },
+    });
+    render(<MEETPane code="MEET" />);
+    expect(screen.getByText("Some event providers are unavailable")).toBeInTheDocument();
+    expect(screen.getAllByText("TCMB Interest Rate Decision").length).toBeGreaterThan(0);
+    expect(screen.getByLabelText("Days ahead")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(mockRefetch).toHaveBeenCalled();
+  });
+
   function okFixture() {
     setMockFn({
       state: "ok",

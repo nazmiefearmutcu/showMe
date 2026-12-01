@@ -33,6 +33,7 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ASKPane } from "./ASK";
 import * as askLib from "@/lib/ask";
+import * as agentStudio from "@/lib/agent-studio";
 import * as router from "@/lib/router";
 import type { AskResponse } from "@/lib/ask";
 
@@ -42,9 +43,25 @@ vi.mock("@/lib/sidecar", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/sidecar")>();
   return {
     ...actual,
-    sidecarFetch: vi.fn(() => Promise.reject(new Error("no sidecar in tests"))),
+    // The compliance preset checks each question through /api/ai/guard (on by default).
+    sidecarFetch: vi.fn((path: string) =>
+      path === "/api/ai/guard"
+        ? Promise.resolve(CLEAN_GUARD)
+        : Promise.reject(new Error("no sidecar in tests")),
+    ),
   };
 });
+const CLEAN_GUARD = {
+  kind: "query",
+  text: "",
+  flags: [],
+  removed: 0,
+  truncated: false,
+  original_chars: 0,
+  returned_chars: 0,
+  advice_request: false,
+  compliance_message: null,
+};
 import { sidecarFetch } from "@/lib/sidecar";
 const sidecarMock = sidecarFetch as unknown as ReturnType<typeof vi.fn>;
 
@@ -109,11 +126,16 @@ async function submitQuery(text = "find crypto opportunities") {
 
 beforeEach(() => {
   vi.spyOn(router, "navigate").mockImplementation(() => undefined);
+  // No sidecar in tests: an ask made outside a conversation fails to open one at once and
+  // runs unsaved (the one-shot ask path these tests exercise).
+  vi.spyOn(askLib, "createAskSession").mockRejectedValue(new Error("no sidecar in tests"));
   // The pane persists its thread per session (sessionStorage); isolate tests.
   sessionStorage.clear();
   // Pending forever by default: no state update fires outside act() for the
   // tests that don't care about the ledger. Ledger tests override per-call.
-  sidecarMock.mockImplementation(() => new Promise(() => {}));
+  sidecarMock.mockImplementation((path: string) =>
+    path === "/api/ai/guard" ? Promise.resolve(CLEAN_GUARD) : new Promise(() => {}),
+  );
 });
 
 afterEach(() => {
@@ -231,6 +253,19 @@ describe("ASK pane — plan-method badge (F3)", () => {
     await submitQuery();
     const badge = await screen.findByTestId("ask-plan-method");
     expect(badge).toHaveTextContent(/plan: ai \(claude-haiku-4-5\)/i);
+  });
+
+  it("keeps the rule-based badge when only the answer writer used an LLM (plan_method deterministic)", async () => {
+    const base = llmResponse();
+    vi.spyOn(askLib, "ask").mockResolvedValue({
+      ...base,
+      plan_method: "deterministic",
+      was_llm_called: true,
+    });
+    render(<ASKPane code="ASK" />);
+    await submitQuery();
+    const badge = await screen.findByTestId("ask-plan-method");
+    expect(badge).toHaveTextContent(/plan: rule-based/i);
   });
 
   it("shows the deterministic-answer disclosure", () => {
@@ -406,6 +441,31 @@ describe("ASK pane - session thread + multi-turn history (G4 OPP wave)", () => {
     ]);
   });
 
+  it("saves an answer to agent memory only when the user presses Remember", async () => {
+    vi.spyOn(askLib, "ask").mockResolvedValue(makeResponse());
+    const add = vi.spyOn(agentStudio, "addStudioMemory").mockResolvedValue({
+      id: "m1",
+      type: "note",
+      text: "",
+      enabled: true,
+      source: "ask",
+      created_at: "2026-11-30T00:00:00+00:00",
+    });
+    render(<ASKPane code="ASK" />);
+    await submitQuery("remember this");
+    await screen.findByText(/deterministic narrative/i);
+    expect(add).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Remember answer" }));
+    await waitFor(() =>
+      expect(add).toHaveBeenCalledWith(
+        "note",
+        expect.stringContaining("Q: remember this"),
+        "ask",
+      ),
+    );
+    expect(await screen.findByText(/saved to agent memory/i)).toBeInTheDocument();
+  });
+
   it("clears the session thread (and the persisted copy) on Clear", async () => {
     vi.spyOn(askLib, "ask").mockResolvedValue(makeResponse());
     render(<ASKPane code="ASK" />);
@@ -423,12 +483,19 @@ describe("ASK pane - session thread + multi-turn history (G4 OPP wave)", () => {
 describe("ASK pane - real LLM ledger (audit A8 M)", () => {
   it("reads the real /api/llm/cost ledger for the cost pill", async () => {
     vi.spyOn(askLib, "ask").mockResolvedValue(makeResponse());
-    sidecarMock.mockResolvedValueOnce({
-      today_usd: 0.42,
-      cap_usd: 5,
-      remaining_usd: 4.58,
-      exhausted: false,
-    });
+    // Route by path: the header also reads /api/llm/config (LlmStatusPill).
+    sidecarMock.mockImplementation((path: string) =>
+      path === "/api/llm/cost"
+        ? Promise.resolve({
+            today_usd: 0.42,
+            cap_usd: 5,
+            remaining_usd: 4.58,
+            exhausted: false,
+          })
+        : path === "/api/ai/guard"
+          ? Promise.resolve(CLEAN_GUARD)
+          : new Promise(() => {}),
+    );
     render(<ASKPane code="ASK" />);
     const pill = await screen.findByLabelText(/LLM spend today/i);
     expect(pill.textContent).toMatch(/\$0\.4200 \/ \$5\.00/);
@@ -439,10 +506,60 @@ describe("ASK pane - real LLM ledger (audit A8 M)", () => {
 
   it("falls back to a labelled session cost when the ledger is unavailable", async () => {
     vi.spyOn(askLib, "ask").mockResolvedValue(makeResponse());
-    sidecarMock.mockRejectedValueOnce(new Error("ledger down"));
+    sidecarMock.mockImplementation((path: string) =>
+      path === "/api/llm/cost"
+        ? Promise.reject(new Error("ledger down"))
+        : path === "/api/ai/guard"
+          ? Promise.resolve(CLEAN_GUARD)
+          : new Promise(() => {}),
+    );
     render(<ASKPane code="ASK" />);
     const pill = await screen.findByLabelText(/ledger unavailable/i);
     expect(pill.textContent).toMatch(/session \$0\.0000/);
     expect(screen.queryByText(/\$1\.00/)).toBeNull();
+  });
+});
+
+describe("ASK pane — agent memory used in an answer", () => {
+  it("lists the memory entries the model received under the answer", async () => {
+    vi.spyOn(askLib, "ask").mockResolvedValue(
+      makeResponse({
+        injected_memory: [
+          { id: "m1", type: "preference", text: "prefers EU banks", score: 1 },
+        ],
+      }),
+    );
+    render(<ASKPane code="ASK" />);
+    await submitQuery();
+    const list = await screen.findByRole("list", { name: "Memory entries sent with this answer" });
+    expect(list).toHaveTextContent("prefers EU banks");
+    expect(screen.getByText("Memory used")).toBeInTheDocument();
+  });
+
+  it("shows no memory card when no model received memory", async () => {
+    vi.spyOn(askLib, "ask").mockResolvedValue(makeResponse({ injected_memory: [] }));
+    render(<ASKPane code="ASK" />);
+    await submitQuery();
+    await screen.findByTestId("ask-plan-method");
+    expect(screen.queryByRole("list", { name: "Memory entries sent with this answer" })).toBeNull();
+  });
+});
+
+describe("ASK pane — every ask is stored in a conversation (ai01f)", () => {
+  it("opens a conversation for the first ask when none is open", async () => {
+    const create = vi
+      .spyOn(askLib, "createAskSession")
+      .mockResolvedValue({ id: "sess-new", title: "find crypto opportunities" } as never);
+    vi.spyOn(askLib, "ask").mockResolvedValue(makeResponse());
+    render(<ASKPane code="ASK" />);
+    await submitQuery();
+    await waitFor(() => expect(create).toHaveBeenCalledWith("find crypto opportunities"));
+  });
+
+  it("says so when the ask runs unsaved because no conversation could be opened", async () => {
+    vi.spyOn(askLib, "ask").mockResolvedValue(makeResponse());
+    render(<ASKPane code="ASK" />);
+    await submitQuery();
+    expect(await screen.findByText(/not saved to a conversation/)).toBeTruthy();
   });
 });

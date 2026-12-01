@@ -12,6 +12,8 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+import pytest
+
 
 ROOT = Path(__file__).resolve().parents[2]
 ENGINE = ROOT / "engine"
@@ -19,6 +21,19 @@ if str(ENGINE) not in sys.path:
     sys.path.insert(0, str(ENGINE))
 
 from showme.engine.services.gamma_exposure import bs_gamma, chain_gex  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _before_expiry_close(monkeypatch):
+    from showme.engine.services import gamma_exposure
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            value = datetime(2026, 11, 16, 15, tzinfo=timezone.utc)
+            return value.astimezone(tz) if tz else value.replace(tzinfo=None)
+
+    monkeypatch.setattr(gamma_exposure, "datetime", Clock)
 
 
 def test_bs_gamma_div_yield_changes_result() -> None:
@@ -50,7 +65,7 @@ def test_chain_gex_dividend_threaded_through() -> None:
 def test_0dte_intraday_t_is_finite() -> None:
     """0DTE call (expiry == today) used to be T=0 → gamma=0. Now it's
     a finite intraday slice."""
-    today_str = datetime.now(timezone.utc).date().isoformat()
+    today_str = "2026-11-16"  # The fixed clock is before the 16:00 New York expiry close.
     calls = [{"strike": 100, "openInterest": 5000,
               "impliedVolatility": 0.40, "expiry": today_str}]
     res = chain_gex(spot=100, calls=calls, puts=[], rate=0.045)

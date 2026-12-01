@@ -118,6 +118,7 @@ vi.mock("lightweight-charts", () => {
 import FunctionStub from "./index";
 import { useAppStore } from "@/lib/store";
 import type { FunctionEntry } from "@/lib/sidecar";
+import { PaneVisibilityContext } from "@/lib/pane-visibility";
 
 const SCREENER_ENTRY: FunctionEntry = {
   code: "TESTGEN",
@@ -135,6 +136,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   deferreds.length = 0;
+  vi.useRealTimers();
 });
 
 function resultPaneHasSkeleton(): boolean {
@@ -150,6 +152,41 @@ function resultPaneHasSkeleton(): boolean {
 }
 
 describe("FunctionStub — loading-vs-refresh flicker", () => {
+  it("updates applied read-only requests after completion and resumes when its pane becomes visible", async () => {
+    vi.useFakeTimers();
+    useAppStore.getState().setFunctionIndex([{ ...SCREENER_ENTRY, code: "ALLQ" }]);
+    const view = render(<PaneVisibilityContext.Provider value={true}><FunctionStub code="ALLQ" /></PaneVisibilityContext.Provider>);
+    const settle = async (index: number) => {
+      await act(async () => {
+        deferreds[index].resolve({ ok: true, data: { rows: [{ symbol: "AAA", value: index }] } } as unknown as FunctionCallResult<unknown>);
+      });
+    };
+    expect(deferreds).toHaveLength(1);
+    await settle(0);
+    await act(async () => { vi.advanceTimersByTime(15_000); });
+    expect(deferreds).toHaveLength(2);
+    expect(resultPaneHasSkeleton()).toBe(false);
+    await act(async () => { vi.advanceTimersByTime(60_000); });
+    expect(deferreds).toHaveLength(2);
+    await settle(1);
+    view.rerender(<PaneVisibilityContext.Provider value={false}><FunctionStub code="ALLQ" /></PaneVisibilityContext.Provider>);
+    await act(async () => { vi.advanceTimersByTime(60_000); });
+    expect(deferreds).toHaveLength(2);
+    view.rerender(<PaneVisibilityContext.Provider value={true}><FunctionStub code="ALLQ" /></PaneVisibilityContext.Provider>);
+    await act(async () => { vi.advanceTimersByTime(0); });
+    expect(deferreds).toHaveLength(3);
+  });
+
+  it("never starts unknown commands automatically", async () => {
+    vi.useFakeTimers();
+    render(<FunctionStub code="TESTGEN" />);
+    await act(async () => {
+      deferreds[0].resolve({ ok: true, data: { rows: [] } } as unknown as FunctionCallResult<unknown>);
+    });
+    await act(async () => { vi.advanceTimersByTime(3_600_000); });
+    expect(deferreds).toHaveLength(1);
+  });
+
   it("skips the skeleton on a refresh with identical fetch params", async () => {
     render(<FunctionStub code="TESTGEN" />);
 

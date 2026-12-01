@@ -166,6 +166,26 @@ async def get_redacted(
 _AuthState = Literal["ok", "missing_key", "invalid_key", "not_required"]
 
 
+def _ledger_success(name: str) -> None:
+    """Report a success to the CONX connector ledger. Never raises."""
+    try:
+        from showme.engine.data_sources.connector_state import record_success
+
+        record_success(name)
+    except Exception:  # noqa: BLE001 - telemetry must not break a fetch
+        pass
+
+
+def _ledger_failure(name: str, exc: object) -> None:
+    """Report a failure to the CONX connector ledger. Never raises."""
+    try:
+        from showme.engine.data_sources.connector_state import record_failure
+
+        record_failure(name, exc)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 class ProviderAdapter(ABC):
     """Abstract base for every upstream-data adapter."""
 
@@ -223,6 +243,7 @@ class ProviderAdapter(ABC):
         """Record a successful upstream call. Clears any prior error."""
         self._last_latency_ms = int(latency_ms)
         self._last_error = None
+        _ledger_success(getattr(self, "name", ""))
 
     def _record_failure(self, exc: Exception) -> None:
         """Record a failed upstream call. ``mode()`` will flip to UNAVAILABLE.
@@ -230,4 +251,5 @@ class ProviderAdapter(ABC):
         The stored error never carries an API key from a query string.
         """
         message = redact_secrets(exc)
+        _ledger_failure(getattr(self, "name", ""), message)
         self._last_error = exc if message == str(exc) else AdapterError(message)

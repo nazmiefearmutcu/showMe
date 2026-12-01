@@ -13,9 +13,12 @@ from typing import Any
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import Instrument
 from showme.engine.data_sources.awareness import AwarenessClient, AwarenessUnavailable
+from showme.engine.services.news_source_items import await_feed_block, start_feed_block
+from showme.engine.services.news_sources_store import NewsSourceStore
 from showme.engine.functions.news.awareness_news import (
     bounded_float,
     bounded_int,
+    choice,
     client_for,
     csv_list,
     fetch_news,
@@ -23,9 +26,13 @@ from showme.engine.functions.news.awareness_news import (
     news_freshness,
     ok_result,
     prefer_substantive,
+    reported_total,
+    search_input_error,
     story_detail,
     text_param,
     unavailable_result,
+    apply_velocity,
+    wire_snapshot,
 )
 
 
@@ -45,6 +52,7 @@ class TOPFunction(BaseFunction):
     async def execute(self, instrument: Instrument | None = None, **params: Any) -> FunctionResult:
         client = client_for(self._awareness)
         story_id = text_param(params.get("story_id"))
+        feed_task = None
         try:
             if story_id:
                 story, responses = await story_detail(client, story_id)
@@ -68,8 +76,17 @@ class TOPFunction(BaseFunction):
             countries = csv_list(params.get("countries"), upper=True)
             # ``query`` is the legacy name of ``q``; routed profile defaults no longer inject it.
             query = text_param(params.get("q")) or text_param(params.get("query"))
+            if len(query) > 200:
+                return search_input_error(self.code, instrument)
             # ``_epoch`` is the Welcome feed's cache-buster: it changes the request key, never the data.
             _ = params.get("_epoch")
+            view = choice(params.get("view"), ("stories", "wire"), "stories")
+            # Velocity and cross-story signals need a second (wire) call; callers that
+            # only want the headlines (BRIEF's macro section) pass signals=false.
+            want_signals = str(params.get("signals", "true")).strip().lower() not in ("false", "0", "no", "off")
+            # The enabled-feed block runs beside the awareness call and is started only for the stories view.
+            feed_task = start_feed_block(NewsSourceStore) if view == "stories" else None
+            wire = await wire_snapshot(client) if want_signals else {"items": None, "reason": "signals not requested"}
             # The quality-gate aside is fetched alongside the news call; its failure never fails TOP.
             gate_call = quality_gate(client, hours)
             news_call = fetch_news(
@@ -83,6 +100,7 @@ class TOPFunction(BaseFunction):
                     "countries": countries,
                     "q": query,
                 },
+                story=view == "stories",
             )
             # The gate is started first, so the news request stays the last one the client sends.
             gate, (response, rows) = await asyncio.gather(gate_call, news_call)
@@ -96,6 +114,7 @@ class TOPFunction(BaseFunction):
             "rows": rows,
             "count": len(rows),
             "next_cursor": response.meta.get("next_cursor"),
+            "total": reported_total(response.meta),
             "filters": filters_echo(
                 hours=hours,
                 limit=limit,
@@ -107,11 +126,41 @@ class TOPFunction(BaseFunction):
             ),
             "hidden_note": None,
             "gate": gate,
+            # Enabled RSS feeds beside the ranked stories: not ranked, and narrowed only by the search text.
+            "source_rows": _narrow_feed_block(await await_feed_block(feed_task), query) if feed_task is not None else None,
         }
         if not rows:
             data["next_actions"] = ["Widen the hours window or remove the topic, asset class or country filters."]
+        extra_responses, signals_block = apply_velocity(rows, wire)
+        data["view"] = view
+        data["signals"] = signals_block.pop("signals")
+        data["signals_meta"] = signals_block
         freshness = await news_freshness(client)
-        return ok_result(self.code, instrument, data, [response], extra_warnings=floor_warnings, freshness=freshness)
+        return ok_result(
+            self.code, instrument, data, [response, *extra_responses],
+            extra_warnings=floor_warnings, freshness=freshness,
+        )
+
+
+def _narrow_feed_block(block: dict[str, Any], query: str) -> dict[str, Any]:
+    """The feed block narrowed by the search text (case-insensitive, title or summary); other filters do not apply."""
+    needle = query.strip().lower()
+    if not needle or not block.get("rows"):
+        return block
+    rows = [
+        r for r in block["rows"]
+        if needle in str(r.get("title") or "").lower() or needle in str(r.get("summary") or "").lower()
+    ]
+    if not rows:
+        # Items exist but none matches: say so, rather than an "ok" block with no rows under its note.
+        return {
+            **block,
+            "status": "no_match",
+            "rows": [],
+            "count": 0,
+            "note": f"No enabled-feed item matches “{query.strip()}”.",
+        }
+    return {**block, "rows": rows, "count": len(rows)}
 
 
 # TOP never shows low-quality news: the floor is premium or standard only.

@@ -237,13 +237,14 @@ describe("Welcome movers — buildMovers contract", () => {
 });
 
 describe("Welcome movers — DOM", () => {
-  it("renders 'Demo data' badge plus per-row DEMO pill when MOST is not registered", async () => {
+  it("shows an honest empty state, never demo rows, when MOST is not registered", async () => {
     const { findByTestId } = render(<Welcome />);
     const banner = await findByTestId("movers-demo-banner");
-    expect(banner.textContent).toMatch(/Demo data/i);
-    // At least one demo pill should be visible (depends on top-4 split).
-    const anyDemoPill = document.querySelector("[data-testid^='mover-demo-']");
-    expect(anyDemoPill).not.toBeNull();
+    expect(banner.textContent).toMatch(/No live rows/i);
+    expect(banner.textContent).not.toMatch(/Demo data/i);
+    const movers = banner.closest(".terminal-panel--movers");
+    expect(movers?.querySelector("[data-demo='1']")).toBeNull();
+    expect(movers?.querySelector("[data-testid^='mover-demo-']")).toBeNull();
   });
 });
 

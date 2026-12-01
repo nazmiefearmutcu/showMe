@@ -24,11 +24,7 @@ import {
 } from "@/design-system";
 import { useFunction } from "@/lib/useFunction";
 import { defaultSymbolForFunction } from "@/lib/symbols";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
 
 interface TrendRow {
@@ -344,12 +340,7 @@ export function EREVPane({ code, symbol }: FunctionPaneProps) {
                 {isLive ? "live" : status}
               </Pill>
               <LoadStatePill state={state} status={status} />
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                disabled={!effectiveSymbol}
-                title="Refresh revisions"
-              />
+
             </FunctionControlGroup>
           }
         />

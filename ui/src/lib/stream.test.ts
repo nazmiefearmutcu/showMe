@@ -5,6 +5,11 @@
  * cold boot doesn't bother the user with a redundant toast.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("./sidecar", () => ({
+  loadSidecarAuthToken: async () => null,
+  sidecarWsUrl: () => "ws://127.0.0.1:8765",
+}));
 import { __resetStreamDisconnectToastForTests, subscribeQuote } from "./stream";
 import { useToastStore } from "./toast";
 
@@ -46,6 +51,7 @@ function restoreWebSocket(): void {
 }
 
 beforeEach(() => {
+  vi.useFakeTimers();
   sockets = [];
   installMockWebSocket();
   useToastStore.getState().clear();
@@ -55,12 +61,14 @@ beforeEach(() => {
 afterEach(() => {
   restoreWebSocket();
   useToastStore.getState().clear();
+  vi.clearAllTimers();
   vi.useRealTimers();
 });
 
 describe("subscribeQuote disconnect toast", () => {
-  it("does NOT toast when the socket fails BEFORE a successful connect", () => {
+  it("does NOT toast when the socket fails BEFORE a successful connect", async () => {
     const h = subscribeQuote("AAPL", { onTick: () => undefined });
+    await Promise.resolve();
     const sock = sockets[0];
     // Close without firing onopen → simulate the cold-boot connect failure.
     sock.onclose?.();
@@ -68,8 +76,9 @@ describe("subscribeQuote disconnect toast", () => {
     h.close();
   });
 
-  it("emits a single toast when a connected socket drops", () => {
+  it("emits a single toast when a connected socket drops", async () => {
     const h = subscribeQuote("AAPL", { onTick: () => undefined });
+    await Promise.resolve();
     const sock = sockets[0];
     sock.onopen?.();
     sock.onclose?.();
@@ -80,14 +89,14 @@ describe("subscribeQuote disconnect toast", () => {
     h.close();
   });
 
-  it("throttles repeat disconnects within the 30s window", () => {
+  it("throttles repeat disconnects within the 30s window", async () => {
     const h = subscribeQuote("AAPL", { onTick: () => undefined });
+    await Promise.resolve();
     const sock1 = sockets[0];
     sock1.onopen?.();
     sock1.onclose?.();
-    // Pretend a new socket opens + drops shortly after — the toast should not
-    // re-fire because the throttle hasn't elapsed.
-    const sock2 = sockets[0]; // mock reuses array; just simulate same close path
+    await vi.advanceTimersByTimeAsync(250);
+    const sock2 = sockets[1];
     sock2.onopen?.();
     sock2.onclose?.();
     expect(useToastStore.getState().toasts).toHaveLength(1);

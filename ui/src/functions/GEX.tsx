@@ -42,12 +42,9 @@ import {
 import { useFunction } from "@/lib/useFunction";
 import { defaultSymbolForFunction } from "@/lib/symbols";
 import { SymbolBar } from "@/shell/SymbolBar";
-import { formatCurrency, formatPrice } from "@/lib/format";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-} from "./function-controls";
+import { formatDeclaredAmount, formatPrice } from "@/lib/format";
+import { FunctionControlGroup, LoadStatePill } from "./function-controls";
+import { GexUserCsvImport } from "./surface/GexUserCsvImport";
 import type { FunctionPaneProps } from "./registry-types";
 
 interface GEXSummary {
@@ -86,6 +83,8 @@ interface GEXData {
   put_wall?: number | { strike?: number; gex?: number } | null;
   gamma_flip?: number | { strike?: number } | null;
   methodology?: string;
+  /** Currency of every gamma/GEX/wall figure (the underlying's); absent or null = unverified. */
+  currency?: string | null;
   /** Latest option trade stamp in the chain (ISO), not the request time. */
   as_of?: string | null;
   /** live_yfinance | last_session_yfinance | snapshot_time_unknown | unavailable */
@@ -130,10 +129,10 @@ function numOrNull(v: unknown): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
-/** GEX dollar magnitudes — compact "$" with 2 significant decimals via the
- * canonical formatter (missing → em-dash). */
-function gexCurrency(n: number | null | undefined): string {
-  return formatCurrency(n, { compact: true, fractionDigits: 2 });
+/** GEX magnitudes in the underlying's declared currency (compact, 2 decimals; missing → em-dash).
+ * An undeclared currency stays a plain number: it is never assumed to be dollars. */
+function gexCurrency(n: number | null | undefined, ccy: string | null | undefined): string {
+  return formatDeclaredAmount(n, ccy, { compact: true, fractionDigits: 2 });
 }
 
 /** Strike labels — price-grade precision from the canonical formatter. */
@@ -162,6 +161,8 @@ interface GexLadderProps {
   putWallStrike: number | null;
   flipStrike: number | null;
   symbol?: string;
+  /** Declared currency of the gamma figures (null when the payload does not declare one). */
+  currency?: string | null;
 }
 
 function GexLadder({
@@ -171,6 +172,7 @@ function GexLadder({
   putWallStrike,
   flipStrike,
   symbol,
+  currency,
 }: GexLadderProps) {
   const [selected, setSelected] = useState<number | null>(null);
   const rowRefs = useRef<Array<HTMLDivElement | null>>([]);
@@ -322,7 +324,7 @@ function GexLadder({
     <section className="gex-ladder" aria-label="Dealer gamma ladder">
       <div style={LADDER_HEAD}>
         <span style={LADDER_META}>Net GEX by strike</span>
-        <span style={LADDER_META}>max ±{gexCurrency(maxAbs)}</span>
+        <span style={LADDER_META}>max ±{gexCurrency(maxAbs, currency)}</span>
       </div>
       <div style={LADDER_COLS} aria-hidden="true">
         {/* FIX R2-#5: the bars encode SIGNED net GEX (the wire carries a
@@ -389,8 +391,8 @@ function GexLadder({
                 `Strike ${gexStrike(row.strike)}: ` +
                 (value == null
                   ? "net gamma —"
-                  : `${value >= 0 ? "positive" : "negative"} net gamma ${gexCurrency(Math.abs(value))}`) +
-                (cumValue != null ? `, cumulative ${gexCurrency(cumValue)}` : "") +
+                  : `${value >= 0 ? "positive" : "negative"} net gamma ${gexCurrency(Math.abs(value), currency)}`) +
+                (cumValue != null ? `, cumulative ${gexCurrency(cumValue, currency)}` : "") +
                 (tags.length ? ` (${tags.join(", ").toLowerCase()})` : "");
               const tagsNode = tagText ? (
                 <span style={TAG} data-testid="gex-row-tags">
@@ -468,8 +470,8 @@ function GexLadder({
         >
           <span style={READOUT_LABEL}>Selected</span>
           <span style={READOUT_VALUE}>{gexStrike(activeRow.strike)}</span>
-          <span>GEX {gexCurrency(activeValue)}</span>
-          <span>cum {gexCurrency(activeCum)}</span>
+          <span>GEX {gexCurrency(activeValue, currency)}</span>
+          <span>cum {gexCurrency(activeCum, currency)}</span>
           {activeTags.length ? (
             <span style={READOUT_LABEL}>{activeTags.join(" · ")}</span>
           ) : null}
@@ -598,11 +600,7 @@ export function GEXPane({ code, symbol }: FunctionPaneProps) {
             <FunctionControlGroup>
               {modePill}
               {showLoadPill && <LoadStatePill state={state} status={status} />}
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                title="Refresh GEX ladder"
-              />
+
             </FunctionControlGroup>
           }
         />
@@ -646,10 +644,10 @@ export function GEXPane({ code, symbol }: FunctionPaneProps) {
                 label="Net GEX"
                 value={
                   <span className="terminal-grid-numeric">
-                    {gexCurrency(netGex)}
+                    {gexCurrency(netGex, payload?.currency)}
                   </span>
                 }
-                caption={`Calls ${gexCurrency(summary?.call_gex_total)} · Puts ${gexCurrency(summary?.put_gex_total)}`}
+                caption={`Calls ${gexCurrency(summary?.call_gex_total, payload?.currency)} · Puts ${gexCurrency(summary?.put_gex_total, payload?.currency)}`}
                 tone={netTone}
               />
               <StatCard
@@ -669,7 +667,7 @@ export function GEXPane({ code, symbol }: FunctionPaneProps) {
                     {gexStrike(callWallStrike)}
                   </span>
                 }
-                caption={`GEX ${gexCurrency(callWallGex)}`}
+                caption={`GEX ${gexCurrency(callWallGex, payload?.currency)}`}
                 tone="neutral"
               />
               <StatCard
@@ -679,7 +677,7 @@ export function GEXPane({ code, symbol }: FunctionPaneProps) {
                     {gexStrike(putWallStrike)}
                   </span>
                 }
-                caption={`GEX ${gexCurrency(putWallGex)}`}
+                caption={`GEX ${gexCurrency(putWallGex, payload?.currency)}`}
                 tone="neutral"
               />
             </section>
@@ -690,8 +688,13 @@ export function GEXPane({ code, symbol }: FunctionPaneProps) {
               putWallStrike={putWallStrike}
               flipStrike={flipStrike}
               symbol={effectiveSymbol}
+              currency={payload?.currency ?? null}
             />
           </PaneState>
+        <details className="surf-csv-import" data-testid="gex-csv-import">
+          <summary>Your CSV for this strike ladder</summary>
+          <GexUserCsvImport testId="gex-csv" />
+        </details>
         </PaneBody>
         <PaneFooter>
           <StatusSection

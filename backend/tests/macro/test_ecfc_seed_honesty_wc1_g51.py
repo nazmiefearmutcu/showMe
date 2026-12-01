@@ -36,9 +36,10 @@ class _FakeImf:
 
 def test_seed_declares_only_inputs_the_handler_reads() -> None:
     declared = {i.name for i in ecfc_manifest.inputs}
-    # The handler reads country, indicators and years. A declared input it never
-    # reads (vintage, provider_mode) would be a control that does nothing.
-    assert declared == {"country", "indicators", "years"}
+    # The handler reads country, indicators, years and view (macro06: view=yield serves
+    # the implied yield move). A declared input it never reads (vintage, provider_mode)
+    # would be a control that does nothing.
+    assert declared == {"country", "view", "indicators", "years"}
 
 
 def test_seed_methodology_describes_the_imf_datamapper_path() -> None:

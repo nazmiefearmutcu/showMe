@@ -35,10 +35,10 @@ import pandas as pd
 LOG = logging.getLogger("showme.fred_csv")
 
 _FRED_CSV_URL = "https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}"
-_DEFAULT_TIMEOUT_S = 8.0
+_DEFAULT_TIMEOUT_S = 12.0
 _CACHE_TTL_S = 900.0
 # FRED is polite-tier: cap concurrent keyless GETs across the process.
-_MAX_CONCURRENT_FETCHES = 2
+_MAX_CONCURRENT_FETCHES = 4
 
 _cache: dict[tuple[str, int], tuple[float, pd.DataFrame]] = {}
 _semaphore: asyncio.Semaphore | None = None
@@ -117,12 +117,21 @@ async def fetch_fred_csv_series(
 
         client = await get_client()
     url = _FRED_CSV_URL.format(series_id=series_id)
+    if lookback_days:
+        # Ask fredgraph for the window only (cosd = start date): a 1-year
+        # request is ~4 KB instead of the full history since the 1960s, which
+        # keeps multi-series curves inside the function latency budget.
+        start = (datetime.now(UTC) - timedelta(days=int(lookback_days) + 7)).date().isoformat()
+        url = f"{url}&cosd={start}"
     try:
+        from showme.providers._http import FRED_USER_AGENT
+
         async with _get_semaphore():
             try:
-                resp = await client.get(url, timeout=timeout)
+                # FRED stalls custom agents; see providers._http.FRED_USER_AGENT.
+                resp = await client.get(url, timeout=timeout, headers={"User-Agent": FRED_USER_AGENT})
             except TypeError:
-                # Minimal test fakes may not accept a per-request timeout.
+                # Minimal test fakes may not accept a per-request timeout or headers.
                 resp = await client.get(url)
         resp.raise_for_status()
         frame = _parse_csv_frame(resp.text)

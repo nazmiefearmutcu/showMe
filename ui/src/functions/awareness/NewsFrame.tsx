@@ -3,11 +3,13 @@ import type { FunctionCallResult } from "@/lib/functions";
 import { PaneState } from "@/design-system";
 import { AwarenessUnavailable } from "./AwarenessUnavailable";
 import { ProviderHealthStrip } from "./ProviderHealthStrip";
-import { StoryList } from "./StoryList";
+import { StoryList, type OpenRequest } from "./StoryList";
+import { WatchBar } from "./WatchBar";
 import { newsMeta, type NewsPayload, type NewsRow } from "./news-types";
 import { uniqueCount } from "./format";
 import type { PaneStateKind } from "@/design-system/PaneState";
 import type { DatasetFreshness } from "./types";
+import type { Bookmarks } from "./bookmarks";
 
 export interface NewsFrameProps {
   code: string;
@@ -34,6 +36,12 @@ export interface NewsFrameProps {
   onShowLow?: () => void;
   /** `data.dataset_freshness` rows for the news datasets, shown in the health strip. */
   datasets?: DatasetFreshness[] | null;
+  /** Extra footer content, e.g. the load-more control of a paged feed. */
+  footerExtra?: ReactNode;
+  /** Open the drawer for one story (the banner's Open story). */
+  openRequest?: OpenRequest | null;
+  /** Reading-list state for the Bookmark control on each row. */
+  bookmarks?: Bookmarks;
 }
 
 /**
@@ -59,6 +67,9 @@ export function NewsFrame({
   summary,
   onShowLow,
   datasets,
+  footerExtra,
+  openRequest,
+  bookmarks,
 }: NewsFrameProps) {
   const payload = data?.data;
   const status = payload?.status ?? data?.status;
@@ -84,6 +95,7 @@ export function NewsFrame({
   return (
     <div className="aw-frame">
       {toolbar}
+      <WatchBar />
       <ProviderHealthStrip
         providers={meta.providers}
         feedHealth={meta.feed_health}
@@ -131,6 +143,8 @@ export function NewsFrame({
           onFilter={onFilter}
           renderLeading={renderLeading}
           ariaLabel={ariaLabel}
+          openRequest={openRequest}
+          bookmarks={bookmarks}
         />
       </PaneState>
       {hasRows ? (
@@ -153,6 +167,7 @@ export function NewsFrame({
               </span>
             )
           ) : null}
+          {footerExtra}
           <span className="aw-mono">awareness /v1/markets/news</span>
         </footer>
       ) : null}

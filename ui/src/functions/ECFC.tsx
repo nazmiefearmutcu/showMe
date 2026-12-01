@@ -22,14 +22,10 @@ import {
   StatCard,
   StatusDivider,
   StatusSection,
+  Tabs,
 } from "@/design-system";
 import { useFunction } from "@/lib/useFunction";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-  SegmentedControl,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 
@@ -47,6 +43,43 @@ const COUNTRY_IDS = COUNTRIES.map((c) => c.value);
 
 // Indicators whose `forecast_value` should be read as a signed delta (growth %).
 const DELTA_INDICATORS = new Set(["NGDP_RPCH", "PCPIPCH"]);
+
+// Two views of the same country: the IMF WEO table, and the yield implied move per maturity.
+const VIEW_IDS = ["forecasts", "yield"] as const;
+type EcfcView = (typeof VIEW_IDS)[number];
+const VIEW_TABS: { id: EcfcView; label: string }[] = [
+  { id: "forecasts", label: "IMF forecasts" },
+  { id: "yield", label: "Yield implied move" },
+];
+
+interface EcfcYieldRow {
+  country?: string;
+  maturity?: string | null;
+  current_yield?: number | null;
+  forecast_yield?: number | null;
+  implied_move_bp?: number | null;
+  status?: string;
+  reason?: string | null;
+}
+
+interface EcfcForecastSource {
+  source?: string;
+  configured?: boolean;
+  state?: string;
+  needs?: string;
+  reason?: string;
+}
+
+interface EcfcYieldForecast {
+  status?: string;
+  source?: string | null;
+  forecast_sources?: EcfcForecastSource[];
+  formula?: string;
+  as_of?: string | null;
+  base_maturity?: string | null;
+  reason?: string | null;
+  rows?: EcfcYieldRow[];
+}
 
 interface EcfcRow {
   country?: string;
@@ -75,6 +108,7 @@ interface EcfcPayload {
   methodology?: string;
   field_dictionary?: Record<string, string>;
   source_mode?: string;
+  yield_forecast?: EcfcYieldForecast;
 }
 
 export function ECFCPane({ code }: FunctionPaneProps) {
@@ -83,10 +117,21 @@ export function ECFCPane({ code }: FunctionPaneProps) {
     COUNTRY_IDS,
     "USA",
   );
+  const [view, setView] = usePersistentOption<EcfcView>(
+    "showme.ecfc.view",
+    VIEW_IDS,
+    "forecasts",
+  );
 
   const { state, data, error, refetch } = useFunction<EcfcPayload>({
     code,
     params: { country },
+  });
+  // The yield view is its own request (policy-futures ladder only), fired when its tab opens.
+  const yieldQuery = useFunction<EcfcPayload>({
+    code,
+    params: { country, view: "yield" },
+    enabled: view === "yield",
   });
 
   const payload = data?.data ?? {};
@@ -215,16 +260,28 @@ export function ECFCPane({ code }: FunctionPaneProps) {
                 onChange={setCountry}
               />
               <LoadStatePill state={state} />
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                title="Refresh forecasts"
-              />
+
             </FunctionControlGroup>
           }
         />
         <PaneBody>
-          {state === "loading" || state === "idle" ? (
+          <Tabs
+            items={VIEW_TABS}
+            active={view}
+            onChange={(id) => setView(id as EcfcView)}
+            variant="segmented"
+            ariaLabel="ECFC views"
+          />
+          {view === "yield" ? (
+            <YieldForecastPanel
+              yieldForecast={yieldQuery.data?.data?.yield_forecast}
+              country={country}
+              loading={yieldQuery.state === "loading" || yieldQuery.state === "idle"}
+              requestFailed={yieldQuery.state === "error"}
+              errorMessage={yieldQuery.error?.message}
+              onRetry={yieldQuery.refetch}
+            />
+          ) : state === "loading" || state === "idle" ? (
             <div className="u-grid-gap-12">
               <Skeleton height={88} />
               <Skeleton height={240} />
@@ -256,9 +313,7 @@ export function ECFCPane({ code }: FunctionPaneProps) {
               title="No forecast rows"
               body={`No forecast data for ${country} in the current view.`}
               action={
-                <button onClick={refetch} className="btn">
-                  Refresh
-                </button>
+                null
               }
             />
           ) : (
@@ -387,6 +442,194 @@ function ForecastCell({ row }: { row: EcfcRow }): ReactNode {
     </span>
   );
 }
+
+/**
+ * Yield implied move per maturity. The backend computes every number (SURF policy path,
+ * keyless US ladder); the pane shows them with the formula and the source beside them.
+ * A country without a keyless source gets a "no forecast source" row, never an estimate.
+ */
+function YieldForecastPanel({
+  yieldForecast,
+  country,
+  loading,
+  requestFailed,
+  errorMessage,
+  onRetry,
+}: {
+  yieldForecast?: EcfcYieldForecast;
+  country: string;
+  loading: boolean;
+  requestFailed: boolean;
+  errorMessage?: string;
+  onRetry: () => void;
+}) {
+  const rows = useMemo<EcfcYieldRow[]>(
+    () => (Array.isArray(yieldForecast?.rows) ? yieldForecast.rows : []),
+    [yieldForecast],
+  );
+  const COLS: DataGridColumn<EcfcYieldRow>[] = useMemo(
+    () => [
+      {
+        key: "country",
+        header: "Country",
+        width: 84,
+        render: (row) => <span style={metricNameStyle}>{row.country ?? "—"}</span>,
+      },
+      {
+        key: "maturity",
+        header: "Maturity (contract)",
+        render: (row) =>
+          row.maturity ? (
+            <span style={yearCellStyle}>{row.maturity}</span>
+          ) : (
+            <span style={metricCodeStyle}>—</span>
+          ),
+      },
+      {
+        key: "current_yield",
+        header: "Current yield",
+        width: 140,
+        numeric: true,
+        render: (row) => <span style={primaryNumStyle}>{fmtRate(row.current_yield)}</span>,
+      },
+      {
+        key: "forecast_yield",
+        header: "Futures-implied yield",
+        width: 140,
+        numeric: true,
+        render: (row) => <span style={primaryNumStyle}>{fmtRate(row.forecast_yield)}</span>,
+      },
+      {
+        key: "implied_move_bp",
+        header: "Implied move (bp)",
+        width: 160,
+        numeric: true,
+        render: (row) => (
+          <span style={primaryNumStyle}>{fmtBp(row.implied_move_bp)}</span>
+        ),
+      },
+      {
+        key: "status",
+        header: "Status",
+        width: 180,
+        render: (row) => (
+          <Pill
+            tone={row.status === "ok" ? "positive" : "warn"}
+            variant="soft"
+            withDot={false}
+          >
+            {row.status === "ok" ? "policy futures" : "no forecast source"}
+          </Pill>
+        ),
+      },
+    ],
+    [],
+  );
+
+  if (loading) {
+    return (
+      <div className="u-grid-gap-12">
+        <Skeleton height={56} />
+        <Skeleton height={200} />
+      </div>
+    );
+  }
+  if (requestFailed) {
+    return (
+      <Empty
+        title="Forecast load failed"
+        body={errorMessage ?? "—"}
+        icon="!"
+        action={
+          <button onClick={onRetry} className="btn btn--accent">
+            Retry
+          </button>
+        }
+      />
+    );
+  }
+  if (!yieldForecast) {
+    return (
+      <Empty
+        title="No yield forecast returned"
+        body={`The backend returned no yield block for ${country}.`}
+        action={null}
+      />
+    );
+  }
+  const asOf = yieldForecast.as_of ? String(yieldForecast.as_of).slice(0, 10) : "—";
+  return (
+    <div className="u-grid-gap-12" data-testid="ecfc-yield-panel">
+      <p role="note" style={yieldNoteStyle}>
+        <strong>Formula.</strong> {yieldForecast.formula ?? "—"}
+      </p>
+      <p role="note" style={yieldNoteStyle} data-testid="ecfc-yield-caveat">
+        <strong>Read with care.</strong> These yields are market-implied (risk-neutral) rates
+        from policy-futures prices, not an economic forecast.
+      </p>
+      <p style={yieldSourceStyle}>
+        Source: {yieldForecast.source ?? "no keyless source"} · as of {asOf}
+        {yieldForecast.base_maturity ? ` · current = ${yieldForecast.base_maturity}` : ""}
+      </p>
+      {(yieldForecast.forecast_sources ?? []).map((fs) => (
+        <p
+          key={fs.source ?? fs.reason ?? "forecast-source"}
+          role="note"
+          data-testid="ecfc-forecast-source"
+          data-state={fs.state ?? "unknown"}
+          style={yieldSourceStyle}
+        >
+          Paid forecast source ({fs.source === "trading_economics" ? "Trading Economics" : fs.source ?? "unknown"}):{" "}
+          {fs.reason ?? "not configured"}
+        </p>
+      ))}
+      {rows.length === 0 ? (
+        <Empty
+          title={
+            yieldForecast.status === "no_forecast_source"
+              ? "No forecast source"
+              : "Yield forecast unavailable"
+          }
+          body={yieldForecast.reason ?? "No yield forecast is available for this view."}
+          action={null}
+        />
+      ) : (
+        <DataGrid
+          columns={COLS}
+          rows={rows}
+          rowKey={(row, i) => `${row.country ?? ""}-${row.maturity ?? "none"}-${i}`}
+          density="compact"
+          ariaLabel="ECFC yield implied move"
+        />
+      )}
+    </div>
+  );
+}
+
+function fmtRate(value: number | null | undefined): string {
+  if (value == null || !Number.isFinite(value)) return "—";
+  return value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+}
+
+function fmtBp(value: number | null | undefined): string {
+  if (value == null || !Number.isFinite(value)) return "—";
+  const sign = value > 0 ? "+" : "";
+  return `${sign}${value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} bp`;
+}
+
+const yieldNoteStyle: CSSProperties = {
+  margin: 0,
+  fontSize: "var(--font-size-sm)",
+  color: "var(--text-secondary)",
+};
+
+const yieldSourceStyle: CSSProperties = {
+  margin: 0,
+  fontFamily: "JetBrains Mono, monospace",
+  fontSize: "var(--font-size-2xs)",
+  color: "var(--text-mute)",
+  letterSpacing: "0.04em",
+};
 
 function normalizeRows(payload: unknown): EcfcRow[] {
   if (Array.isArray(payload)) {

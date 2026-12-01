@@ -82,7 +82,13 @@ async def test_micro_crypto_returns_real_l2_or_graceful_unavailable():
 
 
 @pytest.mark.asyncio
-async def test_micro_equity_is_explicit_unavailable_not_synthetic():
+async def test_micro_equity_is_explicit_unavailable_not_synthetic(monkeypatch):
+    from showme import quotes
+
+    async def _no_quote(symbol):  # no live top-of-book -> explicit_unavailable
+        raise quotes.QuoteFetchError("offline test")
+
+    monkeypatch.setattr(quotes, "fetch_quote_snapshot", _no_quote)
     handler = _make_handler()
     instrument = Instrument(symbol="AAPL", asset_class=AssetClass.EQUITY)
     result = await handler.execute(instrument=instrument)

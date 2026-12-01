@@ -4,6 +4,7 @@
  * Mirrors `showme-payload-contract.md` "News" section: rows are `mapping.news_row`
  * output, flat sentiment fields, story detail via `story_id`.
  */
+import type { FeedRowsBlock } from "./news-sources";
 import type { AwarenessMeta, DatasetFreshness } from "./types";
 
 export type NewsQuality = "premium" | "standard" | "low" | "rejected";
@@ -39,6 +40,35 @@ export interface NewsRelevance {
   model?: string | null;
 }
 
+/** Per-story wire velocity (story_velocity): items in the last hour and in the hour before. */
+export interface NewsVelocity {
+  trend: "rising" | "stable" | "falling";
+  recent: number;
+  prior: number;
+  window_min: number;
+}
+
+export interface NewsSignal {
+  kind: "velocity_spike" | "triangulation" | "keyword_spike";
+  severity: number;
+  label: string;
+  title: string | null;
+  /** Row ids (lead items) that support the signal. */
+  evidence: string[];
+  /** The http(s) links of the evidence stories that carry one (a subset, not index-aligned). */
+  evidence_links?: string[];
+  story_id: string | null;
+  published_at: string | null;
+}
+
+export interface SignalsMeta {
+  velocity_available: boolean;
+  velocity_reason: string | null;
+  as_of: string;
+  methodology: string;
+  wire_items: number;
+}
+
 export interface NewsRow {
   id: string;
   title: string;
@@ -71,11 +101,16 @@ export interface NewsRow {
   quality_label: NewsQuality;
   quality_score: number;
   quality_reasons: string[];
+  /** Optional geocode of the story location (WGS84). Absent when the feed carries none. */
+  lat?: number | null;
+  lon?: number | null;
   story_id?: string | null;
   story_size: number;
   /** Independent-source count (Awareness is adding it). Absent or null on older payloads. */
   story_corroboration?: number | null;
   is_paywalled: boolean;
+  /** Wire velocity for the row's story; null when the wire history is unknown. */
+  velocity?: NewsVelocity | null;
   /** NALRT only: `critical` when importance >= 85, otherwise `high`. */
   severity?: "critical" | "high";
   /** Awareness v2 fields. Absent on older payloads. */
@@ -127,9 +162,16 @@ export interface StoryDetail {
 export interface NewsPayload {
   status: string;
   reason?: string;
+  /** NI and TOP only: the enabled RSS feeds' items beside the ranked stories (never ranked). */
+  source_rows?: FeedRowsBlock | null;
   rows?: NewsRow[];
   count?: number;
   next_cursor?: string | null;
+  /**
+   * Total stories matching the query, only when the provider reports one. The awareness feed
+   * reports next_cursor alone today, so the footer shows the loaded count without a total.
+   */
+  total?: number | null;
   filters?: Record<string, unknown>;
   hidden_note?: string | null;
   relax?: { min_quality?: string } | null;
@@ -137,6 +179,10 @@ export interface NewsPayload {
   meta?: AwarenessMeta;
   /** `data.dataset_freshness` (Awareness /status) for the news datasets. */
   dataset_freshness?: DatasetFreshness[] | null;
+  /** NI and TOP: the requested view (stories or wire). */
+  view?: "stories" | "wire";
+  signals?: NewsSignal[];
+  signals_meta?: SignalsMeta;
 }
 
 /** Narrow the untyped `data.meta` (or envelope metadata) to the awareness meta shape. */

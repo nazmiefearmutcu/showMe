@@ -1,0 +1,107 @@
+/* PORT holdings panel, blotter tools and performer cards. Theme tokens only. */
+
+.port-holdings {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.port-holdings__controls {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.port-holdings__selected {
+  margin: 0;
+  color: var(--text-mute);
+  font-size: 12px;
+}
+
+.port-performers {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.port-performer {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm, 6px);
+  background: var(--surface-1);
+}
+
+.port-performer > strong,
+.port-performer > span:last-child {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.port-performer__missing {
+  color: var(--text-mute);
+}
+
+.port-blotter-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 8px 0 4px;
+}
+
+.port-blotter-tools__sector {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.port-blotter-tools__sector select {
+  background: var(--surface-1);
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm, 6px);
+  padding: 4px 8px;
+}
+
+.port-blotter-tools__count {
+  color: var(--text-mute);
+  font-size: 12px;
+  margin-left: auto;
+}
+
+.port-row--selected {
+  box-shadow: inset 2px 0 0 var(--accent);
+  background: var(--surface-2);
+}
+
+.port-concentration-badges {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+
+.port-concentration-badges__item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--surface-1);
+}
+
+.port-concentration-badges__item dd {
+  margin: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.port-concentration-badges__item dt {
+  margin: 0;
+}

@@ -11,11 +11,24 @@
  * window.confirm() is banned project-wide.
  */
 import { useEffect, useRef, useState } from "react";
-import { listPresets, loadPreset, savePreset, deletePreset } from "@/lib/presets";
+import {
+  listPresets,
+  loadPreset,
+  savePreset,
+  deletePreset,
+  readPresetState,
+} from "@/lib/presets";
 import { loadBuiltinPreset } from "@/lib/builtinPresets";
 import { ConfirmDialog } from "@/design-system";
 import { toast } from "@/lib/toast";
 import { useEscape, useFocusTrap } from "@/lib/a11y";
+import { serializeWorkspace, loadWorkspace } from "@/lib/workspace";
+import {
+  buildWorkspaceFile,
+  parseWorkspaceFile,
+  workspaceFileName,
+} from "@/lib/workspace-file";
+import { downloadTextFile } from "@/lib/file-download";
 
 import type { PresetSummary } from "@/lib/presets";
 
@@ -26,6 +39,7 @@ export function PresetMenu() {
   const [confirmReset, setConfirmReset] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const popupRef = useRef<HTMLDivElement>(null);
+  const importInput = useRef<HTMLInputElement | null>(null);
 
   const refresh = () => {
     listPresets().then(setPresets).catch(() => setPresets([]));
@@ -63,6 +77,43 @@ export function PresetMenu() {
     } catch (err) {
       toast.error("Save failed", String(err));
     }
+  };
+
+  const exportLayout = () => {
+    const label = name.trim() || "Layout";
+    const file = buildWorkspaceFile(label, serializeWorkspace());
+    const ok = downloadTextFile(
+      workspaceFileName(label),
+      JSON.stringify(file, null, 2),
+      "application/json",
+    );
+    if (ok) toast.success("Layout exported", file.name);
+    else toast.error("Export failed", "This host cannot save files.");
+  };
+
+  const importLayout = async (file: File | undefined) => {
+    if (!file) return;
+    let text = "";
+    try {
+      text = await file.text();
+    } catch {
+      toast.error("Import failed", "The file could not be read.");
+      return;
+    }
+    const parsed = parseWorkspaceFile(text);
+    if (!parsed.ok) {
+      toast.error("Import failed", parsed.error);
+      return;
+    }
+    loadWorkspace(parsed.layout);
+    try {
+      await savePreset(parsed.name);
+      toast.success("Layout imported", parsed.name);
+      refresh();
+    } catch (err) {
+      toast.warn("Layout opened, not saved", String(err));
+    }
+    setOpen(false);
   };
 
   const onResetConfirmed = () => {
@@ -133,6 +184,29 @@ export function PresetMenu() {
                 </span>
                 <button
                   type="button"
+                  className="preset-menu__export"
+                  aria-label={`Export preset ${p.name}`}
+                  title="Export this preset as a file"
+                  onClick={async () => {
+                    const state = await readPresetState(p.name);
+                    if (!state) {
+                      toast.error("Export failed", "The preset could not be read.");
+                      return;
+                    }
+                    const file = buildWorkspaceFile(p.name, state);
+                    const ok = downloadTextFile(
+                      workspaceFileName(p.name),
+                      JSON.stringify(file, null, 2),
+                      "application/json",
+                    );
+                    if (ok) toast.success("Preset exported", p.name);
+                    else toast.error("Export failed", "This host cannot save files.");
+                  }}
+                >
+                  Export
+                </button>
+                <button
+                  type="button"
                   onClick={async () => {
                     if (await deletePreset(p.name)) {
                       toast.warn("Deleted", p.name);
@@ -151,6 +225,46 @@ export function PresetMenu() {
               Destructive — discards the live layout — hence the confirm.
               Inline token styles: the .preset-menu rules live in
               styles/index.css, which this lane does not touch. */}
+          <div
+            className="preset-menu__footer"
+            style={{
+              borderTop: "1px solid var(--border-subtle)",
+              padding: "var(--space-3) var(--space-3)",
+              display: "flex",
+              gap: "var(--space-2)",
+              flexWrap: "wrap",
+            }}
+          >
+            <button
+              type="button"
+              className="preset-menu__row-btn"
+              data-testid="preset-menu-export"
+              onClick={exportLayout}
+              title="Save the live layout as a .showme-workspace.json file"
+            >
+              Export layout file
+            </button>
+            <button
+              type="button"
+              className="preset-menu__row-btn"
+              data-testid="preset-menu-import"
+              onClick={() => importInput.current?.click()}
+              title="Open a .showme-workspace.json file and save it as a preset"
+            >
+              Import layout file…
+            </button>
+            <input
+              ref={importInput}
+              type="file"
+              accept="application/json,.json"
+              aria-label="Import layout file"
+              hidden
+              onChange={(e) => {
+                void importLayout(e.target.files?.[0]);
+                e.target.value = "";
+              }}
+            />
+          </div>
           <div
             className="preset-menu__footer"
             style={{

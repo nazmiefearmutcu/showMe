@@ -1,11 +1,16 @@
 /**
- * FA — Bloomberg-grade fundamental snapshot.
+ * FA — Financial Analysis.
  *
- * Header: symbol focus + period tab (Income/Balance/Cash/Ratios) + currency.
- * Ratios screen renders a StatCard ribbon (revenue / margin / EPS / P/E /
- * P/B / ROE) when present in the payload, plus a peer-style ratio grid.
- * Statement screens keep the dense column-grid view but add tabular numerics
- * and accent-tinted period headers.
+ * Tabs: Statements · Trends · Ratios · Scores · Valuation.
+ *  - Statements: income, balance and cash-flow tables (dense grid) with a
+ *    statement selector and a CSV export of the table on screen.
+ *  - Trends: BarChart statement charts over the last 3 or 5 periods.
+ *  - Ratios: the comparable ratio set, plus the DuPont ROE decomposition.
+ *  - Scores: Altman Z, Piotroski F-score, Beneish M-score, each with its inputs.
+ *  - Valuation: EV multiples, FCF yield and the Graham number against price.
+ *
+ * Every panel states its source and as-of date. A missing value is a gap, and
+ * a provider or input that is missing is named, never filled with a default.
  */
 import { Fragment, useMemo } from "react";
 import {
@@ -22,10 +27,14 @@ import {
   Skeleton,
   StatCard,
   Tabs,
+  downloadGridCsv,
+  gridCsvFilename,
   type DataGridColumn,
+  type DataGridSheetSource,
 } from "@/design-system";
 import { SymbolBar } from "@/shell/SymbolBar";
 import { useFunction } from "@/lib/useFunction";
+import { SectorKpiDisclosure } from "./SectorKpis";
 import { defaultSymbolForFunction } from "@/lib/symbols";
 import {
   formatCompactNumber,
@@ -33,13 +42,19 @@ import {
   formatMissing,
   formatPercent,
 } from "@/lib/format";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
+import {
+  FRACTION_KEYS,
+  MULTIPLE_KEYS,
+  buildStatementCsv,
+  readAnalytics,
+  type FAAnalytics,
+} from "./fa-model";
+import { FATrends } from "./FA-trends";
+import { DuPontPanel, FAScores } from "./FA-scores";
+import { FAValuationPanel } from "./FA-valuation";
 
 interface FAData {
   status?: "ok" | "empty" | "input_error" | "provider_unavailable" | "calc_error";
@@ -55,18 +70,31 @@ interface FAData {
   currency?: string;
   filing_date?: string | null;
   period_end?: string | null;
+  source?: string;
+  asOf?: string | null;
+  ratio_basis?: string;
   [key: string]: unknown;
 }
 
 const TABS = [
-  { id: "income", label: "Income" },
-  { id: "balance", label: "Balance" },
-  { id: "cash", label: "Cash flow" },
+  { id: "statements", label: "Statements" },
+  { id: "trends", label: "Trends" },
   { id: "ratios", label: "Ratios" },
+  { id: "scores", label: "Scores" },
+  { id: "valuation", label: "Valuation" },
 ] as const;
 
 type TabId = (typeof TABS)[number]["id"];
 const TAB_IDS = TABS.map((t) => t.id);
+
+const STATEMENTS = [
+  { id: "income", label: "Income", key: "income_statement", title: "Income statement" },
+  { id: "balance", label: "Balance", key: "balance_sheet", title: "Balance sheet" },
+  { id: "cash", label: "Cash flow", key: "cash_flow", title: "Cash flow statement" },
+] as const;
+
+type StatementId = (typeof STATEMENTS)[number]["id"];
+const STATEMENT_IDS = STATEMENTS.map((s) => s.id);
 
 // Hero ratio keys that drive the KPI ribbon. The fundamentals payload
 // usually exposes a subset; we lookup variants per-key.
@@ -79,10 +107,16 @@ const HERO_RATIO_KEYS: { key: string; label: string; variants: string[] }[] = [
   { key: "pb", label: "P/B", variants: ["pb", "price_to_book", "p_b"] },
 ];
 
+const SOURCE_LABELS: Record<string, string> = {
+  sec_edgar: "SEC EDGAR (XBRL)",
+  yfinance: "yfinance statements",
+};
+
 export function FAPane({ code, symbol }: FunctionPaneProps) {
-  const [tab, setTab] = usePersistentOption<TabId>(
-    "showme.fa-tab",
-    TAB_IDS,
+  const [tab, setTab] = usePersistentOption<TabId>("showme.fa-tab", TAB_IDS, "statements");
+  const [statement, setStatement] = usePersistentOption<StatementId>(
+    "showme.fa-statement",
+    STATEMENT_IDS,
     "income",
   );
   // 2026-05-11 hotfix: when the palette opens FA without a symbol, fall
@@ -111,10 +145,18 @@ export function FAPane({ code, symbol }: FunctionPaneProps) {
   const currency = (payload?.currency as string | undefined) ?? "USD";
   // filing_date is the SEC filed date (null when the source did not supply one);
   // period_end is the statement data date. Neither is substituted for the other.
-  const filingDate = typeof payload?.filing_date === "string" ? payload.filing_date : undefined;
-  const periodEnd = typeof payload?.period_end === "string" ? payload.period_end : undefined;
+  const filingDate =
+    typeof payload?.filing_date === "string" ? payload.filing_date : undefined;
+  const periodEnd =
+    typeof payload?.period_end === "string" ? payload.period_end : undefined;
 
-  const heroRatios = useMemo(() => deriveHeroRatios(payload?.ratios), [payload?.ratios]);
+  const heroRatios = useMemo(
+    () => deriveHeroRatios(payload?.ratios, payload?.currency ?? "USD"),
+    [payload?.ratios, payload?.currency],
+  );
+  const analytics = useMemo(() => readAnalytics(payload), [payload]);
+  const sourceLabel = sourceText(payload?.source);
+  const asOf = analytics.latest_period_end ?? periodEnd ?? null;
 
   const body = !effectiveSymbol ? (
     <Empty title="Pick a symbol" body="FA needs a ticker." icon="⌖" />
@@ -155,7 +197,17 @@ export function FAPane({ code, symbol }: FunctionPaneProps) {
       nextAction={payload.nextAction ?? payload.next_actions?.[0]}
     />
   ) : (
-    <FAView data={payload} tab={tab} heroRatios={heroRatios} />
+    <FAView
+      data={payload}
+      analytics={analytics}
+      tab={tab}
+      statement={statement}
+      onStatement={setStatement}
+      heroRatios={heroRatios}
+      sourceLabel={sourceLabel}
+      asOf={asOf}
+      symbol={effectiveSymbol}
+    />
   );
 
   return (
@@ -164,7 +216,7 @@ export function FAPane({ code, symbol }: FunctionPaneProps) {
         <PaneHeader
           code={code}
           title={`Fundamentals — ${symbol ?? ""}`}
-          subtitle="Income · Balance · Cash · Ratios"
+          subtitle="Statements · Trends · Ratios · Scores · Valuation"
           trailing={
             <FunctionControlGroup>
               <Pill tone="muted" variant="soft" withDot={false}>
@@ -177,17 +229,14 @@ export function FAPane({ code, symbol }: FunctionPaneProps) {
                 onChange={(id) => setTab(id as TabId)}
               />
               <LoadStatePill state={state} />
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                disabled={!symbol}
-                title="Refresh fundamentals"
-              />
             </FunctionControlGroup>
           }
         />
         <SymbolBar code={code} symbol={effectiveSymbol} />
-        <PaneBody>{body}</PaneBody>
+        <PaneBody>
+          {body}
+          {effectiveSymbol ? <SectorKpiDisclosure symbol={effectiveSymbol} /> : null}
+        </PaneBody>
         <PaneFooter>
           <span data-testid="function-status">
             {data?.status ?? payload?.status ?? state}
@@ -205,50 +254,126 @@ export function FAPane({ code, symbol }: FunctionPaneProps) {
   );
 }
 
+function sourceText(source: unknown): string | null {
+  if (typeof source !== "string" || !source) return null;
+  return SOURCE_LABELS[source] ?? source;
+}
+
 function FAView({
   data,
+  analytics,
   tab,
+  statement,
+  onStatement,
   heroRatios,
+  sourceLabel,
+  asOf,
+  symbol,
 }: {
   data?: FAData;
+  analytics: FAAnalytics;
   tab: TabId;
+  statement: StatementId;
+  onStatement: (id: StatementId) => void;
   heroRatios: HeroRatio[];
+  sourceLabel: string | null;
+  asOf: string | null;
+  symbol: string;
 }) {
   if (!data) return <Empty title="Payload unavailable" />;
-  if (tab === "ratios") {
+  const currency = (data.currency as string | undefined) ?? "USD";
+  const basis = typeof data.ratio_basis === "string" ? data.ratio_basis : undefined;
+
+  if (tab === "trends") {
     return (
       <div data-testid="function-payload" className="u-grid-gap-12">
-        {heroRatios.length ? <RatioRibbon ratios={heroRatios} /> : null}
-        <Ratios data={data.ratios} />
+        <FATrends
+          trends={analytics.trends}
+          source={sourceLabel}
+          asOf={asOf}
+          basis={basis}
+          currency={currency}
+        />
         <Methodology data={data} />
       </div>
     );
   }
-  const key: keyof FAData =
-    tab === "income"
-      ? "income_statement"
-      : tab === "balance"
-        ? "balance_sheet"
-        : "cash_flow";
-  const rows = toRows(data[key]);
-  if (!rows.length) {
+  if (tab === "ratios") {
     return (
-      <Empty
-        title="Section empty"
-        body="This statement section has no returned rows for the current input."
-      />
+      <div className="u-grid-gap-12">
+        {heroRatios.length ? <RatioRibbon ratios={heroRatios} /> : null}
+        <Ratios data={data.ratios} />
+        <DuPontPanel dupont={analytics.dupont} source={sourceLabel} asOf={asOf} />
+        <Methodology data={data} />
+      </div>
     );
   }
-  const statementLabel =
-    tab === "income"
-      ? "Income statement"
-      : tab === "balance"
-        ? "Balance sheet"
-        : "Cash flow statement";
+  if (tab === "scores") {
+    return (
+      <div className="u-grid-gap-12">
+        <FAScores scores={analytics.scores} source={sourceLabel} asOf={asOf} />
+        <Methodology data={data} />
+      </div>
+    );
+  }
+  if (tab === "valuation") {
+    return (
+      <div className="u-grid-gap-12">
+        <FAValuationPanel
+          valuation={analytics.valuation}
+          currency={currency}
+          snapshot={analytics.market_snapshot}
+        />
+        <Methodology data={data} />
+      </div>
+    );
+  }
+
+  // Statements (default, including any unrecognised persisted value).
+  const active = STATEMENTS.find((s) => s.id === statement) ?? STATEMENTS[0];
+  const rows = toRows(data[active.key]);
   return (
     <div data-testid="function-payload" className="u-grid-gap-12">
       {heroRatios.length ? <RatioRibbon ratios={heroRatios} /> : null}
-      <FinancialGrid rows={rows} ariaLabel={statementLabel} />
+      <div className="fa-statement-toolbar">
+        <Tabs
+          variant="segmented"
+          items={STATEMENTS.map((s) => ({ id: s.id, label: s.label }))}
+          active={active.id}
+          onChange={(id) => onStatement(id as StatementId)}
+          ariaLabel="Statement"
+        />
+        <button
+          type="button"
+          className="btn"
+          disabled={rows.length === 0}
+          aria-label={`Export ${active.title} as CSV`}
+          onClick={() => {
+            downloadGridCsv(
+              gridCsvFilename(`fa-${symbol}-${active.id}`),
+              buildStatementCsv(rows, currency),
+            );
+          }}
+        >
+          Export CSV
+        </button>
+      </div>
+      {rows.length ? (
+        <FinancialGrid
+          rows={rows}
+          ariaLabel={active.title}
+          sheetSource={{
+            sourceCode: "FA",
+            title: `${active.title} — ${symbol}`,
+            asOf,
+          }}
+        />
+      ) : (
+        <Empty
+          title="Section empty"
+          body="This statement section has no returned rows for the current input."
+        />
+      )}
       <Methodology data={data} />
     </div>
   );
@@ -261,7 +386,7 @@ interface HeroRatio {
   tone: "positive" | "negative" | "neutral";
 }
 
-function deriveHeroRatios(ratios?: Record<string, unknown>): HeroRatio[] {
+function deriveHeroRatios(ratios: Record<string, unknown> | undefined, currency: string): HeroRatio[] {
   if (!ratios) return [];
   const out: HeroRatio[] = [];
   for (const spec of HERO_RATIO_KEYS) {
@@ -270,7 +395,7 @@ function deriveHeroRatios(ratios?: Record<string, unknown>): HeroRatio[] {
       .find((value) => value != null);
     if (found == null) continue;
     const raw = typeof found === "number" ? found : Number(found);
-    const value = formatHeroValue(spec.key, found);
+    const value = formatHeroValue(spec.key, found, currency);
     const tone: "positive" | "negative" | "neutral" =
       Number.isFinite(raw) && spec.key !== "pe" && spec.key !== "pb"
         ? raw > 0
@@ -304,12 +429,12 @@ function RatioRibbon({ ratios }: { ratios: HeroRatio[] }) {
   );
 }
 
-function formatHeroValue(key: string, value: unknown): string {
+function formatHeroValue(key: string, value: unknown, currency: string): string {
   if (value == null) return formatMissing;
   const n = typeof value === "number" ? value : Number(value);
   if (!Number.isFinite(n)) return String(value);
   if (key === "revenue") {
-    return formatCurrency(n, { compact: true, fractionDigits: 2 });
+    return formatCurrency(n, { compact: true, fractionDigits: 2, currency });
   }
   if (key === "gross_margin" || key === "operating_margin") {
     // payload stores as 0-1 ratio or already-percent; detect.
@@ -317,7 +442,7 @@ function formatHeroValue(key: string, value: unknown): string {
     return formatPercent(n, { fromFraction, digits: 1 });
   }
   if (key === "eps") {
-    return formatCurrency(n, { fractionDigits: 2 });
+    return formatCurrency(n, { fractionDigits: 2, currency });
   }
   if (key === "pe" || key === "pb") {
     return `${n.toFixed(2)}x`;
@@ -339,9 +464,11 @@ function toRows(value: unknown): Record<string, unknown>[] {
 function FinancialGrid({
   rows,
   ariaLabel,
+  sheetSource,
 }: {
   rows: Record<string, unknown>[];
   ariaLabel: string;
+  sheetSource?: DataGridSheetSource;
 }) {
   const cols = useMemo(() => buildColumns(rows), [rows]);
   return (
@@ -350,6 +477,7 @@ function FinancialGrid({
       rows={rows}
       density="compact"
       ariaLabel={ariaLabel}
+      sheetSource={sheetSource}
     />
   );
 }
@@ -410,6 +538,19 @@ function StatementCell({ value, numeric }: { value: unknown; numeric: boolean })
   );
 }
 
+// Backend ratios (equity/fa.py via fa_analytics.compute_ratios) are raw
+// fractions: margins and returns are x/y ratios, not percents, and
+// leverage/liquidity are multiples.
+function formatRatioValue(key: string, value: unknown): string {
+  if (value == null) return formatMissing;
+  if (typeof value !== "number" || !Number.isFinite(value)) return String(value);
+  if (FRACTION_KEYS.has(key) || key === "free_cash_flow_margin") {
+    return formatPercent(value, { fromFraction: true, digits: 1 });
+  }
+  if (MULTIPLE_KEYS.has(key)) return `${value.toFixed(2)}x`;
+  return formatCompactNumber(value);
+}
+
 function Ratios({ data }: { data?: Record<string, unknown> }) {
   if (!data || Object.keys(data).length === 0) {
     return (
@@ -439,28 +580,6 @@ function Ratios({ data }: { data?: Record<string, unknown> }) {
       </CardBody>
     </Card>
   );
-}
-
-// Backend ratios (equity/fa.py _compute_ratios) are raw fractions: margins and
-// returns are x/y ratios, not percents, and leverage/liquidity are multiples.
-const FRACTION_RATIO_KEYS = new Set([
-  "gross_margin",
-  "operating_margin",
-  "net_margin",
-  "return_on_assets",
-  "return_on_equity",
-  "free_cash_flow_margin",
-]);
-const MULTIPLE_RATIO_KEYS = new Set(["debt_to_equity", "current_ratio"]);
-
-function formatRatioValue(key: string, value: unknown): string {
-  if (value == null) return formatMissing;
-  if (typeof value !== "number" || !Number.isFinite(value)) return String(value);
-  if (FRACTION_RATIO_KEYS.has(key)) {
-    return formatPercent(value, { fromFraction: true, digits: 1 });
-  }
-  if (MULTIPLE_RATIO_KEYS.has(key)) return `${value.toFixed(2)}x`;
-  return formatCompactNumber(value);
 }
 
 function RatioCell({ label, value }: { label: string; value: unknown }) {

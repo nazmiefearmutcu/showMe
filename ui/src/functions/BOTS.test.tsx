@@ -1,4 +1,4 @@
-import { render, screen, act } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BOTSPane } from "./BOTS";
 import { useBotsSupervisionStore } from "@/lib/bots-supervision-store";
@@ -198,16 +198,40 @@ describe("BOTS pane", () => {
   });
 
   // ─── BUG #11 (refresh button rename + relocate) ───────────────────────
-  it("Refresh all button lives next to the Bots heading and calls loadAll", async () => {
+  it("loads supervision automatically without a manual refresh control", async () => {
     const spy = vi.fn(async () => {});
     useBotsSupervisionStore.setState({ loadAll: spy } as never);
     render(<BOTSPane />);
-    const btn = screen.getByTestId("bots-refresh-all");
-    expect(btn.textContent).toContain("Refresh all");
-    await act(async () => {
-      btn.click();
-    });
-    // Called at least once: useBotEcosystemPolling initial tick + manual click.
-    expect(spy.mock.calls.length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByTestId("bots-refresh-all")).toBeNull();
+    expect(spy).toHaveBeenCalled();
+  });
+});
+
+describe("BOTS workflow drafts", () => {
+  afterEach(() => {
+    window.localStorage.clear();
+  });
+
+  it("lists a saved NODE draft as not running with no start control", async () => {
+    const { DRAFT_STORAGE_KEY } = await import("@/workflow/draft");
+    window.localStorage.setItem(
+      DRAFT_STORAGE_KEY,
+      JSON.stringify({
+        savedAt: "2026-11-29T09:00:00.000Z",
+        json: JSON.stringify({ name: "Morning check", nodes: [{ id: "a" }, { id: "b" }], edges: [] }),
+      }),
+    );
+    render(<BOTSPane />);
+    const row = screen.getByTestId("bots-draft-row");
+    expect(row).toHaveTextContent("Morning check");
+    expect(row).toHaveTextContent("Draft (not running)");
+    expect(row).toHaveTextContent("2");
+    expect(row.querySelector("button")).toBeNull();
+  });
+
+  it("explains when there are no drafts", () => {
+    render(<BOTSPane />);
+    expect(screen.queryByTestId("bots-draft-row")).toBeNull();
+    expect(screen.getByText(/no workflow drafts/i)).toBeInTheDocument();
   });
 });

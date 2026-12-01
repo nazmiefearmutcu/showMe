@@ -155,6 +155,7 @@ class STRSFunction(BaseFunction):
                                   warnings=compare_warnings,
                                   data={"comparisons": data,
                                         "rows": data,
+                                        "as_of": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                                         "summary": {
                                             "scenarios": len(data),
                                             "positions": len(positions_payload),
@@ -168,13 +169,48 @@ class STRSFunction(BaseFunction):
                                         "field_dictionary": _field_dictionary()},
                                   sources=sources)
         if action == "custom":
+            shock_vectors = {
+                "asset_class_shocks": params.get("asset_class_shocks") or {},
+                "sector_shocks": params.get("sector_shocks") or {},
+                "symbol_shocks": params.get("symbol_shocks") or {},
+            }
+            # An empty vector would shock nothing and report a P&L of 0: that is no
+            # result, so it is an input error that says what to enter.
+            if not any(shock_vectors.values()):
+                return FunctionResult(
+                    code=self.code, instrument=None,
+                    warnings=["No shock was entered; nothing was run."],
+                    data={
+                        "status": "input_error",
+                        "reason": "Enter at least one shock (asset class, sector or symbol) to run a custom scenario.",
+                        "rows": [],
+                        "methodology": _methodology(),
+                        "field_dictionary": _field_dictionary(),
+                    },
+                    sources=sources,
+                )
+            try:
+                horizon_days = int(params.get("horizon_days", 30))
+            except (TypeError, ValueError):
+                return FunctionResult(
+                    code=self.code, instrument=None,
+                    warnings=["Horizon must be a whole number of days."],
+                    data={
+                        "status": "input_error",
+                        "reason": "Horizon must be a whole number of days.",
+                        "rows": [],
+                        "methodology": _methodology(),
+                        "field_dictionary": _field_dictionary(),
+                    },
+                    sources=sources,
+                )
             sc = stress.custom_scenario(
                 name=params.get("name", "custom"),
                 description=params.get("description", "User shock"),
-                horizon_days=int(params.get("horizon_days", 30)),
-                asset_class_shocks=params.get("asset_class_shocks") or {},
-                sector_shocks=params.get("sector_shocks") or {},
-                symbol_shocks=params.get("symbol_shocks") or {},
+                horizon_days=horizon_days,
+                asset_class_shocks=shock_vectors["asset_class_shocks"],
+                sector_shocks=shock_vectors["sector_shocks"],
+                symbol_shocks=shock_vectors["symbol_shocks"],
             )
             data = stress.apply_scenario(positions_payload, sc, sector_lookup=sector_lookup, scale=scale)
             _stamp_price_basis(data, price_basis, price_source)

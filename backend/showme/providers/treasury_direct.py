@@ -83,3 +83,55 @@ class TreasuryDirectAdapter(ProviderAdapter):
             raise AdapterError(f"treasury_direct query failed: {str(exc) or type(exc).__name__}") from exc
         self._record_success(int((time.monotonic() - started) * 1000))
         return data
+
+    async def query_dataset(
+        self,
+        dataset: str,
+        filters: dict[str, Any] | None = None,
+        fields: list[str] | None = None,
+        sort: str | None = None,
+        page_size: int = 500,
+    ) -> dict[str, Any]:
+        """Read one Fiscal Data dataset by selector id (see ``FISCAL_DATASET_PATHS``).
+
+        ``dataset`` is the selector id, not a URL: an unknown id raises
+        ``AdapterError`` before any request is made. Returns the raw envelope
+        (``{"data": [...], "meta": {...}}``); the caller decides the projection.
+        """
+        path = FISCAL_DATASET_PATHS.get(str(dataset))
+        if path is None:
+            raise AdapterError(f"unknown Fiscal Data dataset: {dataset!r}")
+        params: dict[str, Any] = {"page[size]": max(1, min(int(page_size), 10_000))}
+        f = _serialise_filters(filters)
+        if f:
+            params["filter"] = f
+        if fields:
+            if not isinstance(fields, list) or any(not isinstance(x, str) for x in fields):
+                raise AdapterError("fields must be a list[str]")
+            params["fields"] = ",".join(fields)
+        if sort:
+            params["sort"] = sort
+
+        client = await get_client()
+        started = time.monotonic()
+        try:
+            r = await client.get(f"{_FISCAL_BASE}/{path}", params=params)
+            r.raise_for_status()
+            data = r.json()
+        except Exception as exc:  # noqa: BLE001 — record-and-reraise
+            self._record_failure(exc)
+            raise AdapterError(f"treasury_direct dataset read failed: {str(exc) or type(exc).__name__}") from exc
+        self._record_success(int((time.monotonic() - started) * 1000))
+        return data
+
+
+_FISCAL_BASE = (
+    "https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v2/accounting/od"
+)
+
+# Fiscal Data datasets this client can read, by the selector id the TAUC pane
+# sends. The value is the dataset path under ``/v2/accounting/od``.
+FISCAL_DATASET_PATHS: dict[str, str] = {
+    "debt_to_the_penny": "debt_to_the_penny",
+    "interest_expense": "interest_expense",
+}

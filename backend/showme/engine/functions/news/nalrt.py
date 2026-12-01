@@ -4,6 +4,11 @@ Scans the Awareness news stream for stories whose awareness importance score is 
 or above ``min_importance`` within the ``hours`` window. ``critical`` is importance
 >= 85, ``high`` is the rest of the qualifying rows. Every row is a real sourced
 story with its publisher and link.
+
+The cross-story signal block (``signals`` / ``signals_meta``, see news_signals.py) is
+computed over the alert rows and the raw wire, so a velocity spike or a triangulated
+story that is also an alert is ranked here too. The wire is fetched before the alert
+request, so the alert request stays the last call made.
 """
 
 from __future__ import annotations
@@ -15,6 +20,7 @@ from showme.engine.core.instrument import AssetClass, Instrument
 from showme.engine.data_sources.awareness import AwarenessClient, AwarenessUnavailable
 from showme.engine.functions.news.awareness_news import (
     bounded_float,
+    apply_velocity,
     bounded_int,
     client_for,
     fetch_news,
@@ -22,6 +28,7 @@ from showme.engine.functions.news.awareness_news import (
     filters_echo,
     ok_result,
     unavailable_result,
+    wire_snapshot,
 )
 
 CRITICAL_IMPORTANCE = 85.0
@@ -49,6 +56,7 @@ class NewsAlertFunction(BaseFunction):
         )
         limit = bounded_int(params.get("limit"), 30, 1, 200)
         try:
+            wire = await wire_snapshot(client)
             response, stories = await fetch_news(
                 client,
                 {
@@ -86,4 +94,10 @@ class NewsAlertFunction(BaseFunction):
         }
         if not rows:
             data["next_actions"] = ["Lower min_importance or widen the hours window."]
-        return ok_result(self.code, instrument, data, [response], freshness=await news_freshness(client))
+        extra_responses, signals_block = apply_velocity(rows, wire)
+        data["signals"] = signals_block.pop("signals")
+        data["signals_meta"] = signals_block
+        return ok_result(
+            self.code, instrument, data, [response, *extra_responses],
+            freshness=await news_freshness(client),
+        )

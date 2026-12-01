@@ -16,6 +16,86 @@ from . import AppDeps
 
 LOG = logging.getLogger("showme.server.health")
 
+_MIB = 1024 * 1024
+
+
+def _windows_working_set_bytes() -> int:
+    """Current working set of this process via psapi (stdlib ctypes only)."""
+    import ctypes
+    from ctypes import wintypes
+
+    class PROCESS_MEMORY_COUNTERS(ctypes.Structure):  # noqa: N801 - Win32 name
+        _fields_ = [
+            ("cb", wintypes.DWORD),
+            ("PageFaultCount", wintypes.DWORD),
+            ("PeakWorkingSetSize", ctypes.c_size_t),
+            ("WorkingSetSize", ctypes.c_size_t),
+            ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+            ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+            ("PagefileUsage", ctypes.c_size_t),
+            ("PeakPagefileUsage", ctypes.c_size_t),
+        ]
+
+    psapi = ctypes.WinDLL("psapi", use_last_error=True)
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    psapi.GetProcessMemoryInfo.argtypes = [
+        wintypes.HANDLE,
+        ctypes.POINTER(PROCESS_MEMORY_COUNTERS),
+        wintypes.DWORD,
+    ]
+    psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
+    counters = PROCESS_MEMORY_COUNTERS()
+    counters.cb = ctypes.sizeof(PROCESS_MEMORY_COUNTERS)
+    if not psapi.GetProcessMemoryInfo(kernel32.GetCurrentProcess(), ctypes.byref(counters), counters.cb):
+        raise OSError(ctypes.get_last_error(), "GetProcessMemoryInfo failed")
+    return int(counters.WorkingSetSize)
+
+
+def _posix_memory_bytes() -> tuple[int, str]:
+    """Resident memory on POSIX: current RSS from /proc when present, else peak RSS from getrusage."""
+    import os
+
+    statm = "/proc/self/statm"
+    if os.path.exists(statm):
+        with open(statm, encoding="ascii") as handle:
+            resident_pages = int(handle.read().split()[1])
+        return resident_pages * os.sysconf("SC_PAGE_SIZE"), "rss"
+    import resource
+
+    peak = int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+    # ru_maxrss is bytes on macOS and kilobytes elsewhere.
+    return (peak if sys.platform == "darwin" else peak * 1024), "peak_rss"
+
+
+def process_memory(platform: str | None = None) -> dict[str, Any]:
+    """Sidecar process memory for the status clock.
+
+    Returns ``memory_mb`` (float) with ``memory_kind`` naming what was measured
+    (``working_set``, ``rss`` or ``peak_rss``), or ``memory_mb`` None with a
+    ``memory_reason`` when no real figure can be read. Never a fabricated zero.
+    """
+    current = platform or sys.platform
+    try:
+        if current == "win32":
+            size, kind = _windows_working_set_bytes(), "working_set"
+        else:
+            size, kind = _posix_memory_bytes()
+    except Exception as exc:  # noqa: BLE001 - any failure means "no figure"
+        LOG.debug("health: process memory unavailable: %s", exc)
+        return {
+            "memory_mb": None,
+            "memory_kind": None,
+            "memory_reason": f"unavailable: {type(exc).__name__}",
+        }
+    return {
+        "memory_mb": round(size / _MIB, 1),
+        "memory_kind": kind,
+        "memory_reason": None,
+    }
+
 
 def register(app: FastAPI, deps: AppDeps) -> None:
     from showme.server import _load_function_index, _safe_import
@@ -48,6 +128,7 @@ def register(app: FastAPI, deps: AppDeps) -> None:
             "function_count": function_count,
             "expected_min": expected_min,
             "degraded": degraded,
+            **process_memory(),
         }
 
     @router.get("/api/sidecar/info")
@@ -100,12 +181,10 @@ def register(app: FastAPI, deps: AppDeps) -> None:
             out["warnings"].append(f"portfolio: {str(exc) or type(exc).__name__}")
         try:
             ae = _safe_import("showme.engine.services.alert_engine")
-            if ae and hasattr(ae, "list_alerts"):
-                items = ae.list_alerts() or []
-                out["alerts"]["active"] = sum(1 for a in items if a.get("active"))
-                out["alerts"]["fired_today"] = sum(
-                    1 for a in items if a.get("fired_today")
-                )
+            if ae and hasattr(ae, "alert_summary"):
+                summary = ae.alert_summary()
+                out["alerts"]["active"] = int(summary.get("active", 0))
+                out["alerts"]["fired_today"] = int(summary.get("fired_today", 0))
         except Exception as exc:  # noqa: BLE001
             out["warnings"].append(f"alert_engine: {str(exc) or type(exc).__name__}")
         return out

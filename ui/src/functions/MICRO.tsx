@@ -1,10 +1,12 @@
 /**
  * MICRO — Market microstructure (L2 order-book depth ladder).
  *
- * Bloomberg-terminal style order-book microstructure pane. Renders a
- * two-sided cumulative depth ladder (bids green / asks red, bar width =
- * cumulative size), a mid / spread / microprice header and a full-book
- * imbalance gauge. Only Binance exposes a real L2 depth feed in the
+ * Bloomberg-terminal style order-book microstructure pane. Views (one book
+ * poll, Segmented switch): Ladder (two-sided cumulative bars + imbalance gauge),
+ * Depth (cumulative area curves on the shared DepthChart), Tape (Time & Sales
+ * from Binance aggTrades, MICRO-tape.tsx) and Imbalance (30-min top-of-book
+ * history + signal log, MICRO-imbalance.tsx). Mid / spread / microprice KPIs
+ * sit above every book view. Only Binance exposes a real L2 depth feed in the
  * showMe adapter list, so crypto symbols render the live ladder while
  * every other asset class surfaces an honest `explicit_unavailable`
  * state instead of a fabricated ladder.
@@ -20,7 +22,7 @@
  * shown as "insufficient flow data" when the signed-flow fit is unavailable).
  * Plus envelope: data.sources, data.warnings, data.elapsed_ms.
  */
-import { useEffect, useMemo, type CSSProperties } from "react";
+import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import {
   Empty,
   Pane,
@@ -33,16 +35,26 @@ import {
   StatusDivider,
   StatusSection,
 } from "@/design-system";
+import { DepthChart, Segmented } from "@/viz";
+import { DepthLadder } from "@/design-system/DepthLadder";
 import { useFunction } from "@/lib/useFunction";
 import { useUtcStamp } from "@/lib/useUtcStamp";
 import { useVisibilityTick } from "@/lib/useVisibilityTick";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
+import { MicroImbalancePanel } from "./MICRO-imbalance";
+import { MicroDepthFooter, MicroL1Card } from "./MICRO-l1";
+import { MicroTapePanel } from "./MICRO-tape";
+import { MicroSlippageWalk, type MicroWalk, type WalkSide } from "./MICRO-walk";
+import {
+  IMB_DEFAULT_THRESHOLD,
+  IMB_THRESHOLDS,
+  IMB_WINDOW_MS,
+  appendImbalanceSample,
+  type ImbThresholdId,
+  type ImbalanceSample,
+} from "./MICRO-model";
 
 interface MicroLevel {
   price?: number;
@@ -90,6 +102,12 @@ interface MicroPayload {
   kyle_lambda_r2?: number | null;
   kyle_lambda_points?: number | null;
   methodology?: string;
+  /** Pre-trade slippage walk; present only when walk_size was requested (crypto). */
+  walk?: MicroWalk | null;
+  /** Quote provider behind an L1 (top-of-book only) payload. */
+  quote_source?: string | null;
+  /** When showMe retrieved the L1 quote (not the provider's quote time). */
+  retrieved_at?: string | null;
 }
 
 interface LadderLevel {
@@ -99,6 +117,9 @@ interface LadderLevel {
 }
 
 // Mirrors backend `_normalize_depth_limit` allowed set (Binance depth limits).
+const NO_SAMPLES: ImbalanceSample[] = [];
+const WALK_SIDES = ["buy", "sell"] as const;
+
 const DEPTHS = [
   { id: "10", label: "10" },
   { id: "20", label: "20" },
@@ -111,13 +132,70 @@ const DEPTH_IDS = DEPTHS.map((d) => d.id);
 // Book moves fast — 5s visibility-aware poll (Bundle D / PERF-04).
 const REFRESH_MS = 5_000;
 
+// Views share one book poll: ladder (default), depth curves, time & sales
+// tape (its own 2 s trades poll), and the imbalance history + signal log.
+const VIEW_IDS = ["ladder", "depth", "walk", "tape", "imbalance"] as const;
+type MicroView = (typeof VIEW_IDS)[number];
+const VIEW_OPTIONS: { id: MicroView; label: string; title: string }[] = [
+  { id: "ladder", label: "Ladder", title: "Cumulative bid and ask ladder with imbalance gauge" },
+  {
+    id: "depth",
+    label: "Depth",
+    title: "Cumulative bid and ask curves on a price axis, with mid and spread",
+  },
+  {
+    id: "walk",
+    label: "Slippage",
+    title: "Pre-trade slippage: walk the crypto book for an order size (Binance L2 snapshot)",
+  },
+  { id: "tape", label: "Tape", title: "Time and sales: recent Binance spot prints" },
+  {
+    id: "imbalance",
+    label: "Imbalance",
+    title: `Top-of-book imbalance history (${IMB_WINDOW_MS / 60_000} min) and signal log`,
+  },
+];
+
 export function MICROPane({ code, symbol }: FunctionPaneProps) {
   const [depthOpt, setDepthOpt] = usePersistentOption<DepthId>(
     "showme.micro-depth",
     DEPTH_IDS,
     "20",
   );
+  const [view, setView] = usePersistentOption<MicroView>(
+    "showme.micro-view",
+    VIEW_IDS,
+    "ladder",
+  );
+  const [imbThreshold, setImbThreshold] = usePersistentOption<ImbThresholdId>(
+    "showme.micro-imbalance-threshold",
+    IMB_THRESHOLDS,
+    IMB_DEFAULT_THRESHOLD,
+  );
+  // Samples are tagged with the symbol they were taken for, so a symbol switch
+  // never mixes one market's imbalance into another market's history.
+  const [imbHistory, setImbHistory] = useState<{ symbol: string; samples: ImbalanceSample[] }>(
+    { symbol: "", samples: [] },
+  );
   const tick = useVisibilityTick(REFRESH_MS);
+  // Slippage walk: the size is debounced so typing does not re-key the book request on every
+  // keystroke. The walk rides on the book request only while the Slippage view is open.
+  const WALK_DEBOUNCE_MS = 400;
+  const [walkSide, setWalkSide] = usePersistentOption<WalkSide>(
+    "showme.micro-walk-side",
+    WALK_SIDES,
+    "buy",
+  );
+  const [walkSizeText, setWalkSizeText] = useState("");
+  const [walkApplied, setWalkApplied] = useState("");
+  useEffect(() => {
+    const t = window.setTimeout(() => setWalkApplied(walkSizeText), WALK_DEBOUNCE_MS);
+    return () => window.clearTimeout(t);
+  }, [walkSizeText]);
+  const walkRequest =
+    view === "walk" && walkApplied.trim() !== ""
+      ? { walk_size: walkApplied.trim(), walk_side: walkSide }
+      : {};
 
   // UA-HIGH-16 pattern: `tick` must NOT sit inside `params` — useFunction keys
   // its cache on the serialized params, so a tick in params clears the payload
@@ -126,7 +204,7 @@ export function MICROPane({ code, symbol }: FunctionPaneProps) {
   const { state, data, error, refetch } = useFunction<unknown>({
     code,
     symbol,
-    params: { depth_levels: Number(depthOpt) },
+    params: { depth_levels: Number(depthOpt), ...walkRequest },
   });
   useEffect(() => {
     if (tick === 0) return; // initial mount handled by useFunction's own load
@@ -183,21 +261,14 @@ export function MICROPane({ code, symbol }: FunctionPaneProps) {
   const utcStamp = useUtcStamp(tick, "second");
   const sym = payload.symbol ?? symbol ?? "—";
 
-  // Bar scaling: longest cumulative across both sides anchors the bar width.
-  const maxCum = useMemo(() => {
-    let m = 0;
-    for (const b of bids) m = Math.max(m, b.cum);
-    for (const a of asks) m = Math.max(m, a.cum);
-    return m || 1;
-  }, [bids, asks]);
-
   // Full-book size totals + imbalance (the ladder's deepest cumulative).
   const totalBid = bids.length ? bids[bids.length - 1].cum : 0;
   const totalAsk = asks.length ? asks[asks.length - 1].cum : 0;
   const bookImbalance =
     totalBid + totalAsk > 0 ? (totalBid - totalAsk) / (totalBid + totalAsk) : 0;
 
-  const topImbalance = num(payload.imbalance) ?? 0;
+  // Null when the poll carried no top-of-book size: shown as a gap, never as 0.
+  const topImbalance = num(payload.imbalance);
   const kyleBps = num(payload.kyle_lambda_bps_per_1m_usd);
   const kyleR2 = num(payload.kyle_lambda_r2);
   const kylePoints = num(payload.kyle_lambda_points);
@@ -209,9 +280,40 @@ export function MICROPane({ code, symbol }: FunctionPaneProps) {
   const bestBid = num(payload.best_bid);
   const bestAsk = num(payload.best_ask);
 
+  // One imbalance sample per book poll (dedupe by as_of), kept for 30 min.
+  const sampleImbalance = num(payload.imbalance);
+  const sampleAsOf = typeof payload.as_of === "string" ? payload.as_of : null;
+  const histSymbol = payload.symbol ?? symbol ?? "";
+  useEffect(() => {
+    if (!isLive || sampleImbalance == null || sampleAsOf == null) return;
+    const t = Date.parse(sampleAsOf);
+    if (!Number.isFinite(t)) return;
+    setImbHistory((prev) => ({
+      symbol: histSymbol,
+      samples: appendImbalanceSample(
+        prev.symbol === histSymbol ? prev.samples : [],
+        { t, v: sampleImbalance },
+      ),
+    }));
+  }, [isLive, sampleImbalance, sampleAsOf, histSymbol]);
+  const imbSamples = imbHistory.symbol === histSymbol ? imbHistory.samples : NO_SAMPLES;
+
+  const depthBids = useMemo(
+    () => bids.map((l) => [l.price, l.size] as [number, number]),
+    [bids],
+  );
+  const depthAsks = useMemo(
+    () => asks.map((l) => [l.price, l.size] as [number, number]),
+    [asks],
+  );
+
+  // L1: equity top-of-book from the live quote (no sizes, no ladder).
+  const isL1 = sourceMode === "l1_quote_only";
   const pillLabel = isLive
     ? "live"
-    : isProviderDown
+    : isL1
+      ? "L1 quote"
+      : isProviderDown
       ? "provider down"
       : isUnavailable
         ? "unavailable"
@@ -236,12 +338,20 @@ export function MICROPane({ code, symbol }: FunctionPaneProps) {
                 {pillLabel}
               </Pill>
               <LoadStatePill state={state} />
-              <RefreshButton loading={state === "loading"} onClick={refetch} />
+
             </FunctionControlGroup>
           }
         />
         <div style={tabBarStyle}>
-          <span style={tabLabelStyle}>Depth</span>
+          <Segmented<MicroView>
+            ariaLabel="MICRO view"
+            value={view}
+            onChange={setView}
+            options={VIEW_OPTIONS}
+          />
+          {view === "ladder" || view === "depth" ? (
+          <>
+          <span style={tabLabelStyle}>Levels</span>
           <div style={segWrapStyle} role="tablist" aria-label="Order-book depth">
             {DEPTHS.map((d) => {
               const on = d.id === depthOpt;
@@ -259,9 +369,13 @@ export function MICROPane({ code, symbol }: FunctionPaneProps) {
               );
             })}
           </div>
+          </>
+          ) : null}
         </div>
         <PaneBody>
-          {state === "loading" || state === "idle" ? (
+          {view === "tape" ? (
+            <MicroTapePanel key={symbol ?? ""} code={code} symbol={symbol} />
+          ) : state === "loading" || state === "idle" ? (
             <Skeleton height={360} />
           ) : state === "error" ? (
             <Empty title="Function error" body={error?.message ?? "—"} icon="!" />
@@ -284,7 +398,26 @@ export function MICROPane({ code, symbol }: FunctionPaneProps) {
                 <MethodologyBox text={payload.methodology} />
               ) : null}
             </div>
-          ) : bids.length === 0 && asks.length === 0 ? (
+          ) : view === "walk" && !isLive ? (
+            <Empty
+              title="Slippage walk is crypto only"
+              body="The walk fills a Binance L2 snapshot. Equities have no free L2 feed in showMe, so no fill is estimated."
+              icon="∅"
+            />
+          ) : isL1 ? (
+            <MicroL1Card
+              symbol={sym}
+              bestBid={bestBid}
+              bestAsk={bestAsk}
+              mid={mid}
+              spread={spread}
+              spreadBps={spreadBps}
+              asOf={sampleAsOf}
+              retrievedAt={typeof payload.retrieved_at === "string" ? payload.retrieved_at : null}
+              source={data?.sources?.join(", ") ?? payload.quote_source ?? null}
+              methodology={payload.methodology}
+            />
+          ) : bids.length === 0 && asks.length === 0 && view !== "imbalance" ? (
             <Empty title="Empty book" body={`No depth levels returned for ${sym}.`} />
           ) : (
             <div className="u-grid-gap-14">
@@ -331,20 +464,28 @@ export function MICROPane({ code, symbol }: FunctionPaneProps) {
                 />
                 <StatCard
                   label="Imbalance (TOB)"
-                  value={`${topImbalance >= 0 ? "+" : ""}${(topImbalance * 100).toFixed(1)}%`}
+                  value={
+                    topImbalance == null
+                      ? "—"
+                      : `${topImbalance >= 0 ? "+" : ""}${(topImbalance * 100).toFixed(1)}%`
+                  }
                   caption={
-                    topImbalance >= 0.005
-                      ? "bid-heavy"
-                      : topImbalance <= -0.005
-                        ? "ask-heavy"
-                        : "balanced"
+                    topImbalance == null
+                      ? "no top-of-book size"
+                      : topImbalance >= 0.005
+                        ? "bid-heavy"
+                        : topImbalance <= -0.005
+                          ? "ask-heavy"
+                          : "balanced"
                   }
                   tone={
-                    topImbalance > 0.04
-                      ? "positive"
-                      : topImbalance < -0.04
-                        ? "negative"
-                        : "neutral"
+                    topImbalance == null
+                      ? "neutral"
+                      : topImbalance > 0.04
+                        ? "positive"
+                        : topImbalance < -0.04
+                          ? "negative"
+                          : "neutral"
                   }
                 />
                 <StatCard
@@ -365,22 +506,78 @@ export function MICROPane({ code, symbol }: FunctionPaneProps) {
                 />
               </section>
 
-              <ImbalanceGauge
-                bookImbalance={bookImbalance}
-                totalBid={totalBid}
-                totalAsk={totalAsk}
-              />
+              {view === "ladder" ? (
+                <>
+                  <ImbalanceGauge
+                    bookImbalance={bookImbalance}
+                    totalBid={totalBid}
+                    totalAsk={totalAsk}
+                  />
 
-              <DepthLadder
-                asks={asks}
-                bids={bids}
-                maxCum={maxCum}
-                mid={mid}
-                spread={spread}
-                spreadBps={spreadBps}
-              />
+                  <DepthLadder
+                    asks={asks}
+                    bids={bids}
+                    levels={Math.max(bids.length, asks.length, 1)}
+                    mid={mid}
+                    spread={spread}
+                    spreadNote={spreadBps != null ? `${spreadBps.toFixed(2)} bps` : null}
+                    formatPrice={fmtPx}
+                    formatSize={fmtSize}
+                    source="Binance spot L2 (public REST)"
+                    asOf={sampleAsOf}
+                    testId="micro-ladder"
+                  />
 
-              {depthBuckets.length ? <DepthBuckets buckets={depthBuckets} /> : null}
+                  {depthBuckets.length ? <DepthBuckets buckets={depthBuckets} /> : null}
+                </>
+              ) : null}
+
+              {view === "depth" ? (
+                <DepthChart
+                  bids={depthBids}
+                  asks={depthAsks}
+                  title="Cumulative depth"
+                  subtitle={`${sym} · top ${depthOpt} levels per side`}
+                  rangePct="auto"
+                  sizeMode="base"
+                  source="Binance spot L2 (public REST)"
+                  asOf={sampleAsOf}
+                  exportName={`micro-depth-${sym}`}
+                  emptyText="No depth levels on one side of the book."
+                />
+              ) : null}
+              {view === "depth" ? (
+                <MicroDepthFooter
+                  spreadBps={spreadBps}
+                  bestBid={bestBid}
+                  bestAsk={bestAsk}
+                  bidQty={totalBid > 0 ? totalBid : null}
+                  askQty={totalAsk > 0 ? totalAsk : null}
+                />
+              ) : null}
+
+              {view === "walk" ? (
+                <MicroSlippageWalk
+                  walk={payload.walk ?? null}
+                  sizeText={walkSizeText}
+                  onSizeChange={setWalkSizeText}
+                  side={walkSide}
+                  onSideChange={setWalkSide}
+                  symbol={sym}
+                  asOf={sampleAsOf}
+                />
+              ) : null}
+
+              {view === "imbalance" ? (
+                <MicroImbalancePanel
+                  history={imbSamples}
+                  threshold={imbThreshold}
+                  onThresholdChange={setImbThreshold}
+                  symbol={sym}
+                  asOf={sampleAsOf}
+                  source="Binance spot L2 top of book (sampled per book poll)"
+                />
+              ) : null}
 
               {warnings.length ? <WarningBox warnings={warnings} /> : null}
               {payload.methodology ? (
@@ -523,96 +720,6 @@ function ImbalanceGauge({
   );
 }
 
-/* ── Two-sided depth ladder ──────────────────────────────────────── */
-
-function DepthLadder({
-  asks,
-  bids,
-  maxCum,
-  mid,
-  spread,
-  spreadBps,
-}: {
-  asks: LadderLevel[];
-  bids: LadderLevel[];
-  maxCum: number;
-  mid: number | null;
-  spread: number | null;
-  spreadBps: number | null;
-}) {
-  // Asks rendered high→low so the spread row sits at the seam (best ask just
-  // above mid, best bid just below). Backend gives bids/asks best-first.
-  const askRows = [...asks].reverse();
-  return (
-    <section style={ladderWrap} aria-label="Order-book depth ladder">
-      <div style={ladderHeadRow}>
-        <span style={ladderHeadCell}>Price</span>
-        <span style={{ ...ladderHeadCell, textAlign: "right" }}>Size</span>
-        <span style={ladderHeadCellBar}>Cumulative</span>
-      </div>
-
-      <div style={ladderSide}>
-        {askRows.map((lvl, i) => (
-          <LadderRow key={`a-${i}`} lvl={lvl} maxCum={maxCum} side="ask" />
-        ))}
-      </div>
-
-      <div style={spreadRow}>
-        <span style={spreadMidStyle}>
-          {mid != null ? fmtPx(mid) : "—"}
-          <span style={spreadMidTag}>MID</span>
-        </span>
-        <span style={spreadValStyle}>
-          {spread != null ? `${fmtPx(spread)} spread` : "—"}
-          {spreadBps != null ? (
-            <span style={spreadBpsTag}>{spreadBps.toFixed(2)} bps</span>
-          ) : null}
-        </span>
-      </div>
-
-      <div style={ladderSide}>
-        {bids.map((lvl, i) => (
-          <LadderRow key={`b-${i}`} lvl={lvl} maxCum={maxCum} side="bid" />
-        ))}
-      </div>
-    </section>
-  );
-}
-
-function LadderRow({
-  lvl,
-  maxCum,
-  side,
-}: {
-  lvl: LadderLevel;
-  maxCum: number;
-  side: "bid" | "ask";
-}) {
-  const width = Math.max(1.5, Math.min(100, (lvl.cum / maxCum) * 100));
-  const tone = side === "bid" ? "var(--positive)" : "var(--negative)";
-  return (
-    <div style={ladderRow}>
-      <span style={{ ...ladderPrice, color: tone }}>{fmtPx(lvl.price)}</span>
-      <span style={ladderSize}>{fmtSize(lvl.size)}</span>
-      <div style={ladderBarCell}>
-        <div
-          aria-hidden
-          style={{
-            ...ladderBarFill,
-            width: `${width}%`,
-            // Bids fill from the right edge, asks from the left — mirrored book.
-            marginLeft: side === "bid" ? "auto" : 0,
-            background: `linear-gradient(${side === "bid" ? "270deg" : "90deg"}, color-mix(in srgb, ${tone} 55%, transparent), color-mix(in srgb, ${tone} 16%, transparent))`,
-            borderInlineStart: side === "ask" ? `2px solid ${tone}` : undefined,
-            borderInlineEnd: side === "bid" ? `2px solid ${tone}` : undefined,
-          }}
-        />
-        <span style={ladderCumLabel}>{fmtCompact(lvl.cum)}</span>
-      </div>
-    </div>
-  );
-}
-
 function WarningBox({ warnings }: { warnings: string[] }) {
   return (
     <section style={warningBox}>
@@ -683,13 +790,6 @@ function fmtSize(v: number): string {
   return v.toLocaleString("en-US", { maximumFractionDigits: 4 });
 }
 
-function fmtCompact(v: number): string {
-  const a = Math.abs(v);
-  if (a >= 1e9) return `${(v / 1e9).toFixed(2)}B`;
-  if (a >= 1e6) return `${(v / 1e6).toFixed(2)}M`;
-  if (a >= 1e3) return `${(v / 1e3).toFixed(2)}K`;
-  return v.toLocaleString("en-US", { maximumFractionDigits: 2 });
-}
 
 /* ── styles ──────────────────────────────────────────────────────── */
 
@@ -843,130 +943,6 @@ const ladderWrap: CSSProperties = {
   borderRadius: "var(--radius-md)",
   background: "var(--surface-1)",
   overflow: "hidden",
-};
-
-const ladderHeadRow: CSSProperties = {
-  display: "grid",
-  gridTemplateColumns: "minmax(96px, 1.1fr) minmax(80px, 0.9fr) minmax(0, 2.4fr)",
-  alignItems: "center",
-  gap: 8,
-  padding: "6px 12px",
-  background: "var(--surface-2)",
-  borderBottom: "1px solid var(--border-subtle)",
-};
-
-const ladderHeadCell: CSSProperties = {
-  color: "var(--text-mute)",
-  fontFamily: "JetBrains Mono, monospace",
-  fontSize: "var(--font-size-2xs)",
-  textTransform: "uppercase",
-  letterSpacing: "0.07em",
-};
-
-const ladderHeadCellBar: CSSProperties = {
-  ...ladderHeadCell,
-  textAlign: "right",
-};
-
-const ladderSide: CSSProperties = {
-  display: "grid",
-};
-
-const ladderRow: CSSProperties = {
-  display: "grid",
-  gridTemplateColumns: "minmax(96px, 1.1fr) minmax(80px, 0.9fr) minmax(0, 2.4fr)",
-  alignItems: "center",
-  gap: 8,
-  padding: "2px 12px",
-  borderBottom:
-    "1px solid color-mix(in srgb, var(--border-subtle) 50%, transparent)",
-};
-
-const ladderPrice: CSSProperties = {
-  fontFamily: "JetBrains Mono, monospace",
-  fontVariantNumeric: "tabular-nums",
-  fontWeight: 700,
-  fontSize: "var(--font-size-md)",
-};
-
-const ladderSize: CSSProperties = {
-  fontFamily: "JetBrains Mono, monospace",
-  fontVariantNumeric: "tabular-nums",
-  color: "var(--text-secondary)",
-  fontSize: "var(--font-size-md)",
-  textAlign: "right",
-};
-
-const ladderBarCell: CSSProperties = {
-  position: "relative",
-  height: 18,
-  display: "flex",
-  alignItems: "center",
-};
-
-const ladderBarFill: CSSProperties = {
-  height: 14,
-  borderRadius: 2,
-  transition: "width var(--motion-base)",
-};
-
-const ladderCumLabel: CSSProperties = {
-  position: "absolute",
-  right: 4,
-  fontFamily: "JetBrains Mono, monospace",
-  fontVariantNumeric: "tabular-nums",
-  fontSize: "var(--font-size-2xs)",
-  color: "var(--text-secondary)",
-  pointerEvents: "none",
-};
-
-const spreadRow: CSSProperties = {
-  display: "flex",
-  alignItems: "center",
-  justifyContent: "space-between",
-  gap: 8,
-  padding: "6px 12px",
-  background: "var(--surface-3)",
-  borderTop: "1px solid var(--border-subtle)",
-  borderBottom: "1px solid var(--border-subtle)",
-};
-
-const spreadMidStyle: CSSProperties = {
-  display: "inline-flex",
-  alignItems: "baseline",
-  gap: 6,
-  fontFamily: "JetBrains Mono, monospace",
-  fontVariantNumeric: "tabular-nums",
-  fontWeight: 700,
-  fontSize: 14,
-  color: "var(--text-display)",
-};
-
-const spreadMidTag: CSSProperties = {
-  fontSize: "var(--font-size-xs)",
-  fontWeight: 700,
-  letterSpacing: "0.1em",
-  color: "var(--text-mute)",
-};
-
-const spreadValStyle: CSSProperties = {
-  display: "inline-flex",
-  alignItems: "center",
-  gap: 8,
-  fontFamily: "JetBrains Mono, monospace",
-  fontVariantNumeric: "tabular-nums",
-  fontSize: "var(--font-size-sm)",
-  color: "var(--text-secondary)",
-};
-
-const spreadBpsTag: CSSProperties = {
-  padding: "1px 7px",
-  borderRadius: 999,
-  background: "var(--surface-1)",
-  border: "1px solid var(--border-subtle)",
-  color: "var(--accent)",
-  fontSize: "var(--font-size-2xs)",
-  fontWeight: 600,
 };
 
 /* shared */

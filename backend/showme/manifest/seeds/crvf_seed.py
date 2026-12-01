@@ -4,8 +4,8 @@ Renders the maturity curve for a chosen sovereign with tenor on the
 x-axis and yield on the y-axis. The chart_grammar pins
 ``ChartKind.TENOR_CURVE`` so the renderer cannot regress to a row-index
 line (a real bug in the 2026-05 redesign). FRED is the primary live
-source for US; non-US sovereigns currently route through the curve_model
-fallback with an explicit label.
+source for US; EA (ECB AAA), JP (MoF JGB) and CA (Bank of Canada) are keyless
+official curves served live; other non-US sovereigns are reported unavailable.
 """
 from __future__ import annotations
 
@@ -57,7 +57,18 @@ def crvf() -> FunctionManifest:
                 control=ControlKind.SELECT,
                 required=True,
                 description="Sovereign issuer whose curve is rendered.",
-                options=["US", "DE", "JP", "GB", "FR", "IT", "ES", "AU", "CA", "TR"],
+                options=["US", "EA", "DE", "JP", "GB", "FR", "IT", "ES", "AU", "CA", "TR"],
+            ),
+            InputSpec(
+                name="compare",
+                label="Compare",
+                control=ControlKind.MULTISELECT,
+                required=False,
+                description=(
+                    "Other curves to overlay on the same tenor axis: US (FRED), EA (ECB AAA),"
+                    " JP (MoF JGB) and CA (Bank of Canada). The primary country is ignored here."
+                ),
+                options=["US", "EA", "JP", "CA"],
             ),
             InputSpec(
                 name="tenors",
@@ -79,23 +90,43 @@ def crvf() -> FunctionManifest:
                 ),
             ),
             InputSpec(
-                name="provider_mode",
-                label="Data mode",
-                control=ControlKind.PROVIDER_MODE,
+                name="lookback",
+                label="Lookback",
+                control=ControlKind.SELECT,
                 required=False,
-                description="Preferred provider mode; chain may downgrade and report it.",
-                options=[
-                    DataMode.LIVE_OFFICIAL.value,
-                    DataMode.MODELED.value,
-                    DataMode.CACHED_SNAPSHOT.value,
-                ],
+                description=(
+                    "Compare the curve with the level one lookback ago: 1D, 5D (7 calendar days),"
+                    " 1M, 3M or 1Y. Unset keeps the 1W, 1M, 3M and 1Y snapshot overlay. Works for US (FRED),"
+                    " EA (ECB), JP (MoF) and CA (Bank of Canada) history; needs Live."
+                ),
+                options=["1D", "5D", "1M", "3M", "1Y"],
+            ),
+            InputSpec(
+                name="start_date",
+                label="Start date",
+                control=ControlKind.TEXT,
+                required=False,
+                description=(
+                    "Compare with the curve on this date (YYYY-MM-DD). Overrides the lookback."
+                    " Works for US, EA, JP and CA history; needs Live."
+                ),
+            ),
+            InputSpec(
+                name="end_date",
+                label="End date",
+                control=ControlKind.TEXT,
+                required=False,
+                description=(
+                    "Show the curve as published on this date (YYYY-MM-DD): the latest observation from"
+                    " the same publisher on or before it. Unset means the latest curve. Works for US,"
+                    " EA, JP and CA history; needs Live."
+                ),
             ),
         ],
         defaults={
             "country": "US",
             "tenors": ["3M", "6M", "1Y", "2Y", "5Y", "10Y", "30Y"],
             "live_curve": True,
-            "provider_mode": DataMode.LIVE_OFFICIAL.value,
         },
         provider_chain=ProviderChain(
             primary="fred",
@@ -148,8 +179,13 @@ def crvf() -> FunctionManifest:
         methodology=(
             "CRVF fans out FRED DGS* series for the requested tenors when ``live_curve=true`` and"
             " ``country=US``; with live off the engine returns a labelled ``computed_model`` template."
-            " Non-US countries return ``status=provider_unavailable`` with no rows, because no curve is"
-            " wired for them and the US levels are never shown under another country's label. A failed or empty"
+            " Keyless official curves serve EA (ECB AAA), JP (MoF JGB) and CA (Bank of Canada) live, each"
+            " tenor with its own observation date. Other non-US countries return ``status=provider_unavailable``"
+            " with no rows, because no curve is wired for them and the US levels are never shown under another"
+            " country's label. ``lookback`` (1D, 5D, 1M, 3M, 1Y) compares the curve with the level one lookback"
+            " ago, and ``start_date``/``end_date`` (YYYY-MM-DD) draw the curve as published on a date from that"
+            " country's own history (FRED for US, ECB for EA, MoF for JP, Bank of Canada for CA). A dated request"
+            " also draws each ``compare`` overlay on the same dates. A failed or empty"
             " live US request also returns status=provider_unavailable; computed_model is served only with"
             " live_curve=false or reference=true. Each row's"
             " ``as_of`` is its FRED observation date (null when the provider does not report one)."

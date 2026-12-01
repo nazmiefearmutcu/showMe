@@ -27,7 +27,12 @@ export interface Bar {
   v: number;
 }
 
-export type ChartType = "candles" | "line" | "area" | "bars" | "heikin";
+/**
+ * Series style. "hollow" strokes every body (no fill); "hollow-up" strokes
+ * rising bodies and fills falling ones (the classic hollow-candle read).
+ */
+export type ChartType =
+  "candles" | "hollow" | "hollow-up" | "line" | "area" | "bars" | "heikin";
 
 /**
  * Price-scale mode (milestone 2):
@@ -91,12 +96,36 @@ export interface IndicatorPlot {
   /** Band-only: second line key drawn from the same result. */
   pairKey?: string;
   width?: number;
+  /** Histogram-only: color for negative values (sign-colored bars). */
+  colorDown?: string;
+  /** Per-bar color override (e.g. rising/falling oscillator bars). */
+  colors?: (string | null)[];
+}
+
+/** Bar indices (inclusive) a horizontal level is relevant on.
+ *  - `span`: the level applies to bars from `from` through `to` (e.g. pivots
+ *    of the current period, which hold from the period's first bar onward).
+ *  - `touches`: the level was built from these confirmed bars (auto S/R). */
+export type LevelScope =
+  | { kind: "span"; from: number; to: number }
+  | { kind: "touches"; bars: readonly number[] };
+
+/** Inclusive bar-index window on screen (after the replay cut). */
+export interface BarIndexWindow {
+  from: number;
+  to: number;
 }
 
 export interface IndicatorResult {
   plots: IndicatorPlot[];
   /** Horizontal reference levels (e.g. 70/30 for RSI). */
   levels?: number[];
+  /** Optional label per level (same order as `levels`), e.g. "R1". */
+  levelLabels?: string[];
+  /** Optional bar scope per level (same order as `levels`). A level without
+   *  a scope is treated as relevant everywhere. The price auto-fit uses it to
+   *  keep only the levels that are on screen (see overlay-levels.ts). */
+  levelScopes?: (LevelScope | undefined)[];
   /** Draw a zero line (oscillators). */
   zeroLine?: boolean;
 }
@@ -238,4 +267,33 @@ export interface RenderInput {
   replayIndex?: number;
   /** Multi-symbol compare overlay lines drawn in percent space (milestone 3). */
   compare?: CompareSeriesInput[];
+  /**
+   * Resolves a CSS color expression ("var(--accent)") to a literal the 2D
+   * context accepts. Canvas ignores `var(...)`, so indicator plot colors are
+   * passed through this before painting; omitted = colors used verbatim.
+   */
+  resolveColor?: (color: string) => string;
+  /** Dashed last-price line + axis tag (milestone 4). */
+  showLastPrice?: boolean;
+  /** High / low price marks of the visible window (milestone 4). */
+  showHighLow?: boolean;
+  /** Drawing being placed: committed anchors + the live cursor point. */
+  pendingDrawing?: Drawing | null;
+  /** Id of the selected drawing (painted with handles + emphasis). */
+  selectedDrawingId?: string | null;
+  /** Locked reference lines (open position entry, order levels). */
+  positionLines?: PositionLine[];
+  /**
+   * IANA zone the time axis, crosshair tag and legend read in; undefined =
+   * the viewer's local clock.
+   */
+  timeZone?: string;
+}
+
+/** A locked dashed price line with a label (e.g. an open position's entry). */
+export interface PositionLine {
+  price: number;
+  label: string;
+  /** Resolved color; defaults to the theme accent. */
+  color?: string;
 }

@@ -35,6 +35,7 @@ import {
   Pill,
   Skeleton,
   StatCard,
+  Tabs,
 } from "@/design-system";
 import { listTrades, type StateTrade } from "@/lib/state";
 import {
@@ -46,12 +47,8 @@ import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { useWorkspace } from "@/lib/workspace";
 import { navigate } from "@/lib/router";
 import { buildTradeCsv } from "./TXNS.csv";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-  RowLimitControl,
-} from "./function-controls";
+import { TXNSLedger } from "./TXNSLedger";
+import { FunctionControlGroup, LoadStatePill, RowLimitControl } from "./function-controls";
 import {
   ROW_LIMITS,
   type RowLimit,
@@ -74,6 +71,7 @@ type SortKey =
   | "entry_price"
   | "exit_price";
 type SortDir = "ascending" | "descending";
+type TxnsView = "imported" | "ledger";
 
 export function TXNSPane({ code, symbol }: FunctionPaneProps) {
   const [filter, setFilter] = useState(symbol ?? "");
@@ -82,15 +80,7 @@ export function TXNSPane({ code, symbol }: FunctionPaneProps) {
     ROW_LIMITS,
     200,
   );
-  // Bundle D / PERF-04. Manual tick (used by the Refresh button) blended
-  // with `useVisibilityTick` so background tabs no longer poll the trades
-  // endpoint every minute.
-  const [manualTick, setManualTick] = useState(0);
-  const visTick = useVisibilityTick(REFRESH_MS);
-  const tick = manualTick + visTick;
-  const setTick = (next: ((prev: number) => number) | number) => {
-    setManualTick((prev) => (typeof next === "function" ? next(prev) : next));
-  };
+  const tick = useVisibilityTick(REFRESH_MS);
   const [rows, setRows] = useState<StateTrade[] | null>(null);
   const [total, setTotal] = useState<number>(0);
   const [source, setSource] = useState<string | null>(null);
@@ -100,6 +90,9 @@ export function TXNSPane({ code, symbol }: FunctionPaneProps) {
   const [sortBy, setSortBy] = useState<SortKey>("closed_at");
   const [sortDir, setSortDir] = useState<SortDir>("descending");
   const setFocusedTarget = useWorkspace((s) => s.setFocusedTarget);
+  // Two views share this pane: the imported trade blotter (read-only history) and the
+  // manual ledger (tickets that write to the local tax-lot journal).
+  const [view, setView] = useState<TxnsView>("imported");
 
   useEffect(() => {
     if (symbol) setFilter(symbol);
@@ -394,11 +387,7 @@ export function TXNSPane({ code, symbol }: FunctionPaneProps) {
               <LoadStatePill
                 state={error ? "error" : rows == null ? "loading" : "ok"}
               />
-              <RefreshButton
-                loading={rows == null && !error}
-                onClick={() => setTick((t) => t + 1)}
-                title="Refresh trades"
-              />
+
               <button
                 type="button"
                 className="btn btn--accent"
@@ -416,6 +405,20 @@ export function TXNSPane({ code, symbol }: FunctionPaneProps) {
             </FunctionControlGroup>
           }
         />
+        <div className="u-row-gap" style={{ padding: "6px 12px" }}>
+          <Tabs
+            ariaLabel="Trade views"
+            variant="segmented"
+            active={view}
+            onChange={(id) => setView(id as TxnsView)}
+            items={[
+              { id: "imported", label: "Imported trades" },
+              { id: "ledger", label: "Manual ledger" },
+            ]}
+          />
+        </div>
+        {view === "imported" ? (
+        <>
         {/* H1 — provenance disclosure. Concise + honest: these are IMPORTED
             historical trades, not live broker fills nor ShowMe bot trades. */}
         <div
@@ -553,6 +556,12 @@ export function TXNSPane({ code, symbol }: FunctionPaneProps) {
             </>
           )}
         </PaneBody>
+        </>
+        ) : (
+          <PaneBody>
+            <TXNSLedger />
+          </PaneBody>
+        )}
         <PaneFooter>
           <span>refresh · {REFRESH_MS / 1000}s</span>
           <span>filter · {filter || "(all)"}</span>

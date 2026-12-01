@@ -32,14 +32,29 @@ const PRE_OPEN_START_MIN = 4 * 60; // 04:00 ET
 const REGULAR_OPEN_MIN = 9 * 60 + 30; // 09:30 ET
 const REGULAR_CLOSE_MIN = 16 * 60; // 16:00 ET
 const AFTER_HOURS_END_MIN = 20 * 60; // 20:00 ET
+const EARLY_CLOSE_MIN = 13 * 60; // 13:00 ET on NYSE early-close days
+
+/**
+ * NYSE early-close days (regular session ends 13:00 ET). Entries are the
+ * exchange's published early closes; without them the board would show OPEN
+ * until 16:00 on Black Friday and Christmas Eve. Extend by appending.
+ */
+export const NYSE_EARLY_CLOSE_DAYS: readonly string[] = [
+  "2025-07-03", // Independence Day eve
+  "2025-11-28", // Day after Thanksgiving
+  "2025-12-24", // Christmas Eve
+  "2026-11-27", // Day after Thanksgiving
+  "2026-12-24", // Christmas Eve
+  "2027-11-26", // Day after Thanksgiving
+];
+const EARLY_CLOSE_DAY_SET = new Set<string>(NYSE_EARLY_CLOSE_DAYS);
 
 /**
  * US market holidays (NYSE / NASDAQ closures). Format: ISO date string in ET
  * (YYYY-MM-DD). Extend by appending — order is irrelevant, Set membership
  * check is O(1). Sources: NYSE & NASDAQ published calendars for the relevant
- * years. Early-close days (Black Friday, Christmas Eve) are deliberately NOT
- * marked closed here — the helper would mis-classify the morning session as
- * "open" then. A future enhancement can layer those on as `early-close`.
+ * years. Early-close days (Black Friday, Christmas Eve) are NOT holidays: they
+ * are listed in NYSE_EARLY_CLOSE_DAYS and end the regular session at 13:00 ET.
  */
 export const NYSE_HOLIDAYS_2026 = [
   "2026-01-01", // New Year's Day
@@ -197,10 +212,13 @@ export function getNyseMarketState(
   }
   if (holidays.has(parts.isoDate)) return "closed-holiday";
   const minutesOfDay = parts.hour * 60 + parts.minute;
+  // On an early-close day the regular session ends at 13:00 ET; the rest of the
+  // afternoon is not regular trading, so it is reported as closed, not open.
+  const closeMin = EARLY_CLOSE_DAY_SET.has(parts.isoDate) ? EARLY_CLOSE_MIN : REGULAR_CLOSE_MIN;
   if (minutesOfDay < PRE_OPEN_START_MIN) return "closed";
   if (minutesOfDay < REGULAR_OPEN_MIN) return "pre-open";
-  if (minutesOfDay < REGULAR_CLOSE_MIN) return "open";
-  if (minutesOfDay < AFTER_HOURS_END_MIN) return "after-hours";
+  if (minutesOfDay < closeMin) return "open";
+  if (closeMin === REGULAR_CLOSE_MIN && minutesOfDay < AFTER_HOURS_END_MIN) return "after-hours";
   return "closed";
 }
 

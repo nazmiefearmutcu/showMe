@@ -9,7 +9,7 @@ import {
   toggleTheme as toggleThemeLib,
   type ThemeState,
 } from "@/lib/theme";
-import { findLeaf, useWorkspace } from "@/lib/workspace";
+import { findLeaf, leafCount, useWorkspace } from "@/lib/workspace";
 import { inferAssetClassName, normalizeSymbolInput } from "@/lib/symbols";
 import {
   setActiveSecurity,
@@ -23,6 +23,8 @@ import { OrbitMark, Pill, TopbarSegment } from "@/design-system";
 import { CommandLine } from "./CommandLine";
 import { t, useLocale } from "@/i18n";
 import { PresetMenu } from "./PresetMenu";
+import { NotificationBell } from "./NotificationBell";
+import { ScheduleNoticeWatcher } from "./ScheduleNoticeWatcher";
 import { toast } from "@/lib/toast";
 // Mini-tape styles ride a JS import (same pattern as Workspace.tsx →
 // workspace-ux.css); styles/index.css is left untouched.
@@ -230,18 +232,18 @@ export function Titlebar() {
   // re-renders when the user switches language in Preferences.
   useLocale();
   const status = useAppStore((s) => s.sidecarStatus);
-  const port = useAppStore((s) => s.sidecarPort);
   // UI-INT-02 (extras): pull live count from store; backend may pass through
   // a `health.function_count` field but we already mirror that into
   // `functionIndex.length` via App.refreshFunctionIndex.
-  const total = useAppStore((s) => s.functionIndex.length);
   const togglePalette = useAppStore((s) => s.togglePalette);
   const sidebarVisible = useAppStore((s) => s.sidebarVisible);
   const toggleSidebar = useAppStore((s) => s.toggleSidebar);
   const splitFocused = useWorkspace((s) => s.splitFocused);
   const closeFocused = useWorkspace((s) => s.closeFocused);
   const tree = useWorkspace((s) => s.tree);
-  const isOnlyLeaf = tree.kind === "leaf";
+  // Grid-aware: a single-tile free-form grid is also the only pane, so it must
+  // be treated like a lone leaf (removeLeaf returns null for the last tile).
+  const isOnlyLeaf = leafCount(tree) <= 1;
   const route = useRoute();
   const activeCode =
     route.kind === "function" ? route.code : route.kind === "welcome" ? "HOME" : "PREF";
@@ -505,24 +507,20 @@ export function Titlebar() {
         >
           <span className="kbd" aria-hidden="true">◐</span>
         </button>
+        <NotificationBell />
+        <ScheduleNoticeWatcher />
         <PresetMenu />
       </TopbarSegment>
 
       <TopbarSegment className="titlebar__seg-status" withDivider>
-        <Pill tone={tone} variant="soft">
-          {status}
-        </Pill>
-        {port && (
-          <span className="titlebar__pill-row-extra" aria-label={`sidecar port ${port}`}>
-            :{port}
-          </span>
-        )}
-        {total > 0 && (
-          <span
-            className="titlebar__pill-row-extra--tracking"
-            aria-label={`${total} functions registered`}
-          >
-            {total} FN
+        {/* Quiet when fine: runtime health and its port live in the status
+            bar. Up here the pill appears only when the runtime needs
+            attention, so a healthy desk shows no second copy of it. */}
+        {status !== "healthy" && (
+          <span data-testid="titlebar-runtime-alert">
+            <Pill tone={tone} variant="soft">
+              {status}
+            </Pill>
           </span>
         )}
         {/* M1 fix: the session pill is bound to the ACTIVE security's venue

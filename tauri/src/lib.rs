@@ -5,6 +5,7 @@
 //! lives in its own module so we can grow without one giant `main.rs`.
 
 mod biometric;
+mod close_behavior;
 mod commands;
 mod deeplink;
 mod dock;
@@ -216,6 +217,12 @@ pub fn run() {
             commands::sidecar_port,
             commands::sidecar_auth_token,
             commands::open_data_folder,
+            commands::write_file_to_path,
+            commands::copy_managed_file_to_path,
+            commands::pick_notebook_file,
+            commands::pick_csv_file,
+            commands::open_path,
+            commands::reveal_path,
             commands::install_to_applications,
             commands::reload_function_index,
             commands::request_biometric,
@@ -239,6 +246,8 @@ pub fn run() {
             commands::check_for_updates,
             commands::apply_update,
             commands::open_devtools,
+            close_behavior::set_close_behavior,
+            close_behavior::get_close_behavior,
         ])
         .setup(|app| {
             // 1. Build app data layout under ~/Library/Application Support/showMe.
@@ -270,8 +279,18 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { .. } = event {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 window::persist_state(window.app_handle());
+                // Last-window-close preference: in hide mode the main window
+                // is hidden (showMe keeps running; the tray brings it back).
+                let action = close_behavior::close_action(
+                    close_behavior::current(),
+                    window.label(),
+                );
+                if action == close_behavior::CloseAction::Hide {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
             }
         })
         .build(tauri::generate_context!())

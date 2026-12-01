@@ -18,6 +18,16 @@
         "ui/src/functions/AIM.tsx"
       ]
     },
+    "AKSH": {
+      "keys": [
+        "endpoint"
+      ],
+      "conditional": [],
+      "dynamic": true,
+      "files": [
+        "ui/src/functions/AKSH.tsx"
+      ]
+    },
     "ALLQ": {
       "keys": [
         "spread"
@@ -28,6 +38,21 @@
         "ui/src/functions/ALLQ.tsx"
       ]
     },
+    "ALRT": {
+      "keys": [
+        "action",
+        "condition",
+        "cooldown",
+        "enabled",
+        "id",
+        "note"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/lib/alerts-server.ts"
+      ]
+    },
     "APPL": {
       "keys": [
         "live"
@@ -36,6 +61,34 @@
       "dynamic": false,
       "files": [
         "ui/src/functions/APPL.tsx"
+      ]
+    },
+    "ARENA": {
+      "keys": [
+        "action",
+        "config"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/ARENA.tsx"
+      ]
+    },
+    "ASIA": {
+      "keys": [
+        "basket",
+        "board",
+        "board_kind",
+        "limit",
+        "view",
+        "with_totals"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/ASIA.tsx",
+        "ui/src/functions/MarketHeatmap.tsx",
+        "ui/src/lib/basket-presets.ts"
       ]
     },
     "AV": {
@@ -76,6 +129,18 @@
       "dynamic": false,
       "files": [
         "ui/src/functions/BETA.tsx"
+      ]
+    },
+    "BISD": {
+      "keys": [
+        "country",
+        "dataset",
+        "from_year"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/BISD.tsx"
       ]
     },
     "BLAK": {
@@ -125,7 +190,11 @@
       ]
     },
     "BQUANT": {
-      "keys": [],
+      "keys": [
+        "action",
+        "interpreter",
+        "session_id"
+      ],
       "conditional": [],
       "dynamic": false,
       "files": [
@@ -203,6 +272,20 @@
         "ui/src/functions/CACT.tsx"
       ]
     },
+    "CDSW": {
+      "keys": [
+        "coupon_bps",
+        "maturity_years",
+        "notional",
+        "recovery_pct",
+        "spread_bps"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/CDSW.tsx"
+      ]
+    },
     "CHGS": {
       "keys": [
         "days",
@@ -214,6 +297,48 @@
         "ui/src/functions/CHGS.tsx"
       ]
     },
+    "CHMA": {
+      "keys": [
+        "series"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/CHMA.tsx"
+      ]
+    },
+    "CIDX": {
+      "keys": [
+        "benchmark",
+        "cap",
+        "fundamentals",
+        "method",
+        "rebalance",
+        "symbols",
+        "years"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/CIDX.tsx"
+      ]
+    },
+    "CONX": {
+      "keys": [
+        "action",
+        "connector_id",
+        "mapping",
+        "payload_text",
+        "rows_path",
+        "seq",
+        "source"
+      ],
+      "conditional": [],
+      "dynamic": true,
+      "files": [
+        "ui/src/functions/CONX.tsx"
+      ]
+    },
     "CORR": {
       "keys": [
         "impactor"
@@ -222,6 +347,19 @@
       "dynamic": true,
       "files": [
         "ui/src/functions/CORR.tsx"
+      ]
+    },
+    "COT": {
+      "keys": [
+        "lookback",
+        "market",
+        "query",
+        "report_type"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/COT.tsx"
       ]
     },
     "COUN": {
@@ -289,8 +427,10 @@
     "DCF": {
       "keys": [
         "fcfe",
+        "growth_fade",
         "growth_high",
         "growth_terminal",
+        "market_price",
         "shares_outstanding",
         "wacc",
         "years"
@@ -304,13 +444,20 @@
     "DCFS": {
       "keys": [
         "fcfe",
+        "margin_base",
+        "mc_growth_sd",
+        "mc_margin_mean",
+        "mc_margin_sd",
+        "mc_samples",
+        "mc_seed",
         "wacc",
         "years"
       ],
       "conditional": [],
       "dynamic": false,
       "files": [
-        "ui/src/functions/DCFS.tsx"
+        "ui/src/functions/DCFS.tsx",
+        "ui/src/functions/MNA-football.tsx"
       ]
     },
     "DDIS": {
@@ -340,6 +487,27 @@
         "ui/src/functions/DES.tsx"
       ]
     },
+    "DEXP": {
+      "keys": [
+        "country",
+        "date_range",
+        "dbn_dataset",
+        "dbn_provider",
+        "filters",
+        "mode",
+        "preset",
+        "provider",
+        "query",
+        "recessions",
+        "series_id"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/DEXP.tsx",
+        "ui/src/functions/commodity-spot.tsx"
+      ]
+    },
     "DINE": {
       "keys": [
         "limit"
@@ -348,6 +516,18 @@
       "dynamic": true,
       "files": [
         "ui/src/functions/DINE.tsx"
+      ]
+    },
+    "DOCS": {
+      "keys": [
+        "action",
+        "code",
+        "q"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/DOCS.tsx"
       ]
     },
     "DPF": {
@@ -370,9 +550,22 @@
         "ui/src/functions/DVD.tsx"
       ]
     },
+    "ECBS": {
+      "keys": [
+        "date_range",
+        "preset",
+        "series_id"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/ECBS.tsx"
+      ]
+    },
     "ECFC": {
       "keys": [
-        "country"
+        "country",
+        "view"
       ],
       "conditional": [],
       "dynamic": false,
@@ -395,16 +588,20 @@
     },
     "ECST": {
       "keys": [
+        "compare_series",
         "compare_with",
         "date_range",
         "frequency",
+        "recessions",
         "series_id",
+        "source",
         "transform"
       ],
       "conditional": [],
       "dynamic": false,
       "files": [
-        "ui/src/functions/ECST.tsx"
+        "ui/src/functions/ECST.tsx",
+        "ui/src/panes/welcome-grid/widgets/MacroSeriesTile.tsx"
       ]
     },
     "EE": {
@@ -440,6 +637,7 @@
         "limit",
         "live_screen",
         "query",
+        "sort_by",
         "universe"
       ],
       "conditional": [],
@@ -505,6 +703,94 @@
       "dynamic": false,
       "files": [
         "ui/src/functions/FA.tsx"
+      ]
+    },
+    "FACM": {
+      "keys": [
+        "candidates",
+        "confirm_cost",
+        "days",
+        "horizon",
+        "rounds",
+        "top_k",
+        "universe"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/FACT.tsx"
+      ]
+    },
+    "FACT": {
+      "keys": [
+        "buckets",
+        "days",
+        "expression",
+        "factor",
+        "horizon",
+        "symbols"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/FACT.tsx"
+      ]
+    },
+    "FCST": {
+      "keys": [
+        "anomaly_method",
+        "anomaly_threshold",
+        "confidence",
+        "decompose_method",
+        "granger_lag",
+        "granger_with",
+        "horizon",
+        "horizon_days",
+        "model",
+        "n_sims",
+        "period",
+        "scope",
+        "season",
+        "seed",
+        "target",
+        "view"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/FCST.tsx"
+      ]
+    },
+    "FIIF": {
+      "keys": [
+        "lookback"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/FIIF.tsx"
+      ]
+    },
+    "FILES": {
+      "keys": [
+        "action",
+        "budget_mb",
+        "content",
+        "encoding",
+        "full",
+        "name",
+        "names",
+        "q",
+        "source",
+        "type"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/FILES.tsx",
+        "ui/src/functions/bquant-files.ts",
+        "ui/src/panes/welcome-grid/widgets/RecentTiles.tsx",
+        "ui/src/sheet/io-files.ts"
       ]
     },
     "FLDS": {
@@ -635,7 +921,10 @@
     },
     "GC3D": {
       "keys": [
-        "days"
+        "dataset",
+        "days",
+        "end",
+        "start"
       ],
       "conditional": [],
       "dynamic": false,
@@ -643,15 +932,25 @@
         "ui/src/functions/GC3D.tsx"
       ]
     },
+    "GEO": {
+      "keys": [],
+      "conditional": [],
+      "dynamic": true,
+      "files": [
+        "ui/src/functions/GEO.tsx"
+      ]
+    },
     "GEX": {
       "keys": [
         "expiry_filter",
-        "live_options"
+        "live_options",
+        "user_csv_text"
       ],
       "conditional": [],
       "dynamic": false,
       "files": [
-        "ui/src/functions/GEX.tsx"
+        "ui/src/functions/GEX.tsx",
+        "ui/src/functions/surface/GexUserCsvImport.tsx"
       ]
     },
     "GLCO": {
@@ -674,6 +973,44 @@
       "dynamic": false,
       "files": [
         "ui/src/functions/GMM.tsx"
+      ]
+    },
+    "GOAL": {
+      "keys": [
+        "proxy"
+      ],
+      "conditional": [],
+      "dynamic": true,
+      "files": [
+        "ui/src/functions/GOAL.tsx"
+      ]
+    },
+    "GOV": {
+      "keys": [
+        "base_url",
+        "country",
+        "dataset",
+        "group",
+        "limit",
+        "metric",
+        "months",
+        "naics",
+        "portal",
+        "preset",
+        "query",
+        "resource_url",
+        "rows",
+        "source",
+        "start",
+        "theme",
+        "variable",
+        "view",
+        "year"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/GOV.tsx"
       ]
     },
     "GP": {
@@ -709,6 +1046,20 @@
       "dynamic": false,
       "files": [
         "ui/src/functions/GREEKS.tsx"
+      ]
+    },
+    "GTAI": {
+      "keys": [
+        "country",
+        "days",
+        "keyword",
+        "sector",
+        "source"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/GTAI.tsx"
       ]
     },
     "HDS": {
@@ -766,6 +1117,21 @@
         "ui/src/functions/ICX.tsx"
       ]
     },
+    "IMFX": {
+      "keys": [
+        "countries",
+        "end_year",
+        "indicator",
+        "mode",
+        "query",
+        "start_year"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/IMFX.tsx"
+      ]
+    },
     "IPO": {
       "keys": [
         "days_ahead",
@@ -790,10 +1156,11 @@
     },
     "IVOL": {
       "keys": [
+        "strike_window_pct",
         "underlying"
       ],
       "conditional": [],
-      "dynamic": false,
+      "dynamic": true,
       "files": [
         "ui/src/functions/IVOL.tsx"
       ]
@@ -828,18 +1195,25 @@
     },
     "MAP": {
       "keys": [
+        "coin_id",
+        "days",
+        "index",
         "live",
         "live_screen",
+        "market",
         "period",
         "quote_timeout",
-        "screen_timeout"
+        "screen_timeout",
+        "view"
       ],
       "conditional": [
-        "period"
+        "index"
       ],
       "dynamic": false,
       "files": [
-        "ui/src/functions/MarketHeatmap.tsx"
+        "ui/src/functions/MarketHeatmap.tsx",
+        "ui/src/functions/MarketMapHistory.tsx",
+        "ui/src/panes/welcome-grid/widgets/CryptoTopTile.tsx"
       ]
     },
     "MARS": {
@@ -887,12 +1261,24 @@
     },
     "MICRO": {
       "keys": [
-        "depth_levels"
+        "depth_levels",
+        "walk_side",
+        "walk_size"
       ],
       "conditional": [],
       "dynamic": false,
       "files": [
         "ui/src/functions/MICRO.tsx"
+      ]
+    },
+    "MKT": {
+      "keys": [
+        "view"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/MKT.tsx"
       ]
     },
     "MLSIG": {
@@ -901,7 +1287,7 @@
         "live_ml"
       ],
       "conditional": [],
-      "dynamic": false,
+      "dynamic": true,
       "files": [
         "ui/src/functions/PortfolioAnalytics.tsx"
       ]
@@ -953,19 +1339,39 @@
       "conditional": [],
       "dynamic": false,
       "files": [
-        "ui/src/functions/NALRT.tsx"
+        "ui/src/functions/NALRT.tsx",
+        "ui/src/functions/awareness/TickerStrip.tsx"
       ]
     },
     "NI": {
       "keys": [
         "hours",
         "limit",
-        "topic"
+        "topic",
+        "view"
       ],
       "conditional": [],
       "dynamic": false,
       "files": [
         "ui/src/functions/NI.tsx"
+      ]
+    },
+    "NOTE": {
+      "keys": [
+        "action",
+        "category",
+        "id",
+        "ids",
+        "q",
+        "sort",
+        "source",
+        "view"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/NOTE.tsx",
+        "ui/src/panes/welcome-grid/widgets/RecentTiles.tsx"
       ]
     },
     "NSE": {
@@ -981,14 +1387,45 @@
         "ui/src/functions/NSE.tsx"
       ]
     },
-    "OMON": {
+    "NSIG": {
       "keys": [
-        "expiry"
+        "hours",
+        "limit"
       ],
       "conditional": [],
       "dynamic": false,
       "files": [
-        "ui/src/functions/OMON.tsx"
+        "ui/src/functions/NSIG.tsx"
+      ]
+    },
+    "OECD": {
+      "keys": [
+        "countries",
+        "dataflow",
+        "end_year",
+        "frequency",
+        "key",
+        "mode",
+        "query",
+        "rest",
+        "start_year"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/OECD.tsx"
+      ]
+    },
+    "OMON": {
+      "keys": [
+        "expiry",
+        "oi_strike"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/OMON.tsx",
+        "ui/src/panes/welcome-grid/widgets/OptionTiles.tsx"
       ]
     },
     "ONCH": {
@@ -999,6 +1436,14 @@
         "ui/src/functions/ONCH.tsx"
       ]
     },
+    "ORDQ": {
+      "keys": [],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/ORDQ.tsx"
+      ]
+    },
     "OSA": {
       "keys": [
         "asset_class",
@@ -1007,6 +1452,7 @@
         "rate",
         "spot",
         "strategy",
+        "target_days",
         "underlying"
       ],
       "conditional": [],
@@ -1017,7 +1463,16 @@
     },
     "OVDV": {
       "keys": [
-        "pair"
+        "butterfly_25d",
+        "dte_max",
+        "dte_min",
+        "end_date",
+        "iv_method",
+        "lookback",
+        "pair",
+        "risk_reversal_25d",
+        "start_date",
+        "strike_window_pct"
       ],
       "conditional": [],
       "dynamic": false,
@@ -1027,10 +1482,21 @@
     },
     "OVME": {
       "keys": [
+        "ask",
         "asset_class",
+        "bid",
         "div_yield",
+        "forward",
+        "kind",
+        "market_price",
+        "mode",
+        "model",
+        "notional",
+        "r_domestic",
+        "r_foreign",
         "rate",
         "spot",
+        "steps",
         "strike",
         "type",
         "vol",
@@ -1040,6 +1506,30 @@
       "dynamic": false,
       "files": [
         "ui/src/functions/OVME.tsx"
+      ]
+    },
+    "PAPR": {
+      "keys": [
+        "action",
+        "legs",
+        "lot_size",
+        "option_type",
+        "order_status",
+        "portfolio",
+        "premium",
+        "quantity",
+        "side",
+        "spot",
+        "strike",
+        "symbol",
+        "underlier"
+      ],
+      "conditional": [],
+      "dynamic": true,
+      "files": [
+        "ui/src/functions/OMON-ticket.tsx",
+        "ui/src/functions/OSA.tsx",
+        "ui/src/functions/PAPR.tsx"
       ]
     },
     "PCAS": {
@@ -1067,6 +1557,28 @@
         "ui/src/functions/PEOP.tsx"
       ]
     },
+    "PERF": {
+      "keys": [
+        "high_water_mark",
+        "management_fee_pct",
+        "performance_fee_pct",
+        "returns",
+        "risk_free_rate_pct"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/PERF-fees.tsx"
+      ]
+    },
+    "PHUB": {
+      "keys": [],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/PortfolioAnalytics.tsx"
+      ]
+    },
     "PIB": {
       "keys": [],
       "conditional": [],
@@ -1075,11 +1587,66 @@
         "ui/src/functions/PIB.tsx"
       ]
     },
+    "PLDR": {
+      "keys": [],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/panes/welcome-grid/widgets/PulseLeaders.tsx"
+      ]
+    },
+    "PMAC": {
+      "keys": [],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/PMAC.tsx"
+      ]
+    },
+    "PMEX": {
+      "keys": [
+        "benchmark"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/portfolio/PmeReport.tsx"
+      ]
+    },
+    "PMHL": {
+      "keys": [
+        "headlines"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/awareness/PredictionMarkets.tsx"
+      ]
+    },
+    "PNAV": {
+      "keys": [
+        "benchmark"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/PNAV.tsx",
+        "ui/src/functions/PortfolioAnalytics.tsx"
+      ]
+    },
     "POLY": {
       "keys": [
+        "end_before",
+        "exchange",
+        "include_tags",
+        "limit",
         "min_liquidity_usd",
+        "mode",
+        "offset",
         "query",
-        "status"
+        "sort",
+        "status",
+        "tag_id"
       ],
       "conditional": [],
       "dynamic": false,
@@ -1092,21 +1659,27 @@
       "conditional": [],
       "dynamic": false,
       "files": [
-        "ui/src/functions/PORT.tsx",
         "ui/src/panes/Welcome.tsx"
       ]
     },
     "PORT_OPT": {
       "keys": [
+        "allocation",
+        "backtest",
+        "benchmark",
+        "cvar_alpha",
         "days",
+        "decay_half_life",
         "live",
         "mode",
         "risk_free",
+        "risk_model",
         "symbols"
       ],
       "conditional": [],
       "dynamic": false,
       "files": [
+        "ui/src/functions/PortfolioAnalytics.tsx",
         "ui/src/functions/portfolio/PortfolioOptimizer.tsx"
       ]
     },
@@ -1180,6 +1753,14 @@
         "ui/src/functions/REGM.tsx"
       ]
     },
+    "RMAP": {
+      "keys": [],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/RMAP.tsx"
+      ]
+    },
     "RPAR": {
       "keys": [
         "live_risk",
@@ -1200,6 +1781,7 @@
       "conditional": [],
       "dynamic": false,
       "files": [
+        "ui/src/functions/MNA-football.tsx",
         "ui/src/functions/RV.tsx"
       ]
     },
@@ -1214,6 +1796,18 @@
         "ui/src/functions/SAT.tsx"
       ]
     },
+    "SCRAPE": {
+      "keys": [
+        "format",
+        "table_index",
+        "url"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/panes/welcome-grid/widgets/ScraperTile.tsx"
+      ]
+    },
     "SECF": {
       "keys": [
         "query"
@@ -1224,20 +1818,15 @@
         "ui/src/functions/SECF.tsx"
       ]
     },
-    "SECT": {
+    "SECTOR": {
       "keys": [
-        "live",
-        "live_screen",
-        "period",
-        "quote_timeout",
-        "screen_timeout"
+        "assets",
+        "kpi"
       ],
-      "conditional": [
-        "period"
-      ],
-      "dynamic": false,
+      "conditional": [],
+      "dynamic": true,
       "files": [
-        "ui/src/functions/MarketHeatmap.tsx"
+        "ui/src/functions/SectorKpis.tsx"
       ]
     },
     "SOSC": {
@@ -1249,6 +1838,14 @@
       "files": [
         "ui/src/functions/MSENT.tsx",
         "ui/src/functions/SOSC.tsx"
+      ]
+    },
+    "SOVR": {
+      "keys": [],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/SOVR.tsx"
       ]
     },
     "SPLC": {
@@ -1286,14 +1883,67 @@
         "refresh_prices"
       ],
       "conditional": [],
-      "dynamic": false,
+      "dynamic": true,
       "files": [
         "ui/src/functions/PortfolioAnalytics.tsx"
+      ]
+    },
+    "SUPH": {
+      "keys": [
+        "days"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/SUPH.tsx"
+      ]
+    },
+    "SURF": {
+      "keys": [
+        "csv_text",
+        "schema",
+        "surface"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/SURF.tsx",
+        "ui/src/functions/surface/CsvImportedSurface.tsx"
+      ]
+    },
+    "SWPM": {
+      "keys": [
+        "direction",
+        "fixed_frequency",
+        "fixed_rate_pct",
+        "float_frequency",
+        "notional",
+        "tenor_years",
+        "use_sofr"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/SWPM.tsx"
+      ]
+    },
+    "SWQ": {
+      "keys": [
+        "amount",
+        "from_mint",
+        "slippage_bps",
+        "to_mint"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/SWQ.tsx"
       ]
     },
     "TAUC": {
       "keys": [
         "action",
+        "dataset",
         "horizon_days"
       ],
       "conditional": [],
@@ -1318,6 +1968,18 @@
       "dynamic": false,
       "files": [
         "ui/src/functions/TECH.tsx"
+      ]
+    },
+    "TEYC": {
+      "keys": [
+        "country",
+        "dataset",
+        "indicator"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/TEYC.tsx"
       ]
     },
     "TLDR": {
@@ -1353,13 +2015,24 @@
         "limit",
         "min_quality",
         "q",
-        "topics"
+        "topics",
+        "view"
       ],
       "conditional": [],
       "dynamic": false,
       "files": [
         "ui/src/functions/TOP.tsx",
         "ui/src/panes/Welcome.tsx"
+      ]
+    },
+    "TPCL": {
+      "keys": [
+        "mode"
+      ],
+      "conditional": [],
+      "dynamic": true,
+      "files": [
+        "ui/src/functions/TPCL.tsx"
       ]
     },
     "TRA": {
@@ -1380,6 +2053,20 @@
         "ui/src/functions/TRAN.tsx"
       ]
     },
+    "TRDF": {
+      "keys": [
+        "commodity",
+        "flow",
+        "reporter",
+        "top_n",
+        "year"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/TRDF.tsx"
+      ]
+    },
     "TRDH": {
       "keys": [
         "exchanges"
@@ -1387,7 +2074,8 @@
       "conditional": [],
       "dynamic": false,
       "files": [
-        "ui/src/functions/TRDH.tsx"
+        "ui/src/functions/TRDH.tsx",
+        "ui/src/panes/welcome-grid/widgets/QuoteTiles.tsx"
       ]
     },
     "TRQA": {
@@ -1437,7 +2125,6 @@
         "end_year",
         "financing_scope",
         "geographies",
-        "refresh",
         "source_ids",
         "start_year",
         "unit"
@@ -1446,6 +2133,25 @@
       "dynamic": true,
       "files": [
         "ui/src/functions/VCAP.tsx"
+      ]
+    },
+    "VSL": {
+      "keys": [
+        "mmsi",
+        "view"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/VSL.tsx"
+      ]
+    },
+    "VSLS": {
+      "keys": [],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/panes/welcome-grid/widgets/VesselSummaryTile.tsx"
       ]
     },
     "WACC": {
@@ -1471,6 +2177,16 @@
       "dynamic": false,
       "files": [
         "ui/src/functions/WB.tsx"
+      ]
+    },
+    "WBDA": {
+      "keys": [
+        "recessions"
+      ],
+      "conditional": [],
+      "dynamic": true,
+      "files": [
+        "ui/src/functions/WBDA.tsx"
       ]
     },
     "WCRS": {
@@ -1534,6 +2250,18 @@
         "ui/src/functions/WIRP.tsx"
       ]
     },
+    "WLT": {
+      "keys": [
+        "address",
+        "chain",
+        "section"
+      ],
+      "conditional": [],
+      "dynamic": false,
+      "files": [
+        "ui/src/functions/WLT.tsx"
+      ]
+    },
     "YAS": {
       "keys": [
         "asset_class",
@@ -1541,9 +2269,13 @@
         "benchmark",
         "benchmark_rate",
         "coupon",
+        "day_count",
         "freq",
+        "maturity_date",
         "maturity_years",
-        "price"
+        "price",
+        "settlement",
+        "ytm"
       ],
       "conditional": [],
       "dynamic": false,
@@ -1554,47 +2286,179 @@
   },
   "unresolved": [
     {
-      "where": "ui/src/functions/anr_pane/index.tsx:125",
+      "where": "ui/src/functions/ALTV.tsx:905",
+      "why": "params expression not resolvable (Identifier)"
+    },
+    {
+      "where": "ui/src/functions/anr_pane/index.tsx:120",
       "why": "code not resolvable to a registry entry"
     },
     {
-      "where": "ui/src/functions/awareness/StoryDrawer.tsx:60",
+      "where": "ui/src/functions/awareness/FeedGeoMap.tsx:97",
+      "why": "params expression not resolvable (BinaryExpression)"
+    },
+    {
+      "where": "ui/src/functions/awareness/NearbyInfra.tsx:131",
       "why": "code not resolvable to a registry entry"
     },
     {
-      "where": "ui/src/functions/awareness/StoryRow.tsx:148",
+      "where": "ui/src/functions/awareness/StoryDrawer.tsx:107",
       "why": "code not resolvable to a registry entry"
     },
     {
-      "where": "ui/src/functions/CDE.tsx:81",
+      "where": "ui/src/functions/awareness/StoryRow.tsx:181",
+      "why": "code not resolvable to a registry entry"
+    },
+    {
+      "where": "ui/src/functions/BTFW.batch-panel.tsx:85",
+      "why": "params expression not resolvable (Identifier)"
+    },
+    {
+      "where": "ui/src/functions/CDE.tsx:77",
       "why": "params expression not resolvable (AsExpression)"
     },
     {
-      "where": "ui/src/functions/commodity-spot.tsx:133",
+      "where": "ui/src/functions/CIDX.saved.tsx:89",
+      "why": "params expression not resolvable (CallExpression)"
+    },
+    {
+      "where": "ui/src/functions/commodity-spot.tsx:164",
       "why": "code not resolvable to a registry entry"
     },
     {
-      "where": "ui/src/functions/CRVF.tsx:97",
+      "where": "ui/src/functions/commodity-spot.tsx:177",
+      "why": "code not resolvable to a registry entry"
+    },
+    {
+      "where": "ui/src/functions/CRVF.tsx:189",
       "why": "params expression not resolvable (Identifier)"
     },
     {
-      "where": "ui/src/functions/DEBT.tsx:130",
+      "where": "ui/src/functions/DEBT.tsx:126",
       "why": "params expression not resolvable (ConditionalExpression)"
     },
     {
-      "where": "ui/src/functions/portfolio/PerformanceAttribution.tsx:228",
+      "where": "ui/src/functions/EUST.tsx:114",
       "why": "params expression not resolvable (Identifier)"
     },
     {
-      "where": "ui/src/lib/market-data.ts:1172",
+      "where": "ui/src/functions/EVALRPT.tsx:363",
+      "why": "params expression not resolvable (Identifier)"
+    },
+    {
+      "where": "ui/src/functions/FILES.tsx:188",
+      "why": "params expression not resolvable (Identifier)"
+    },
+    {
+      "where": "ui/src/functions/MICRO-tape.tsx:42",
       "why": "code not resolvable to a registry entry"
     },
     {
-      "where": "ui/src/lib/market-data.ts:1179",
+      "where": "ui/src/functions/MNA.tsx:538",
+      "why": "params expression not resolvable (Identifier)"
+    },
+    {
+      "where": "ui/src/functions/NODE.tsx:398",
+      "why": "params expression not resolvable (AsExpression)"
+    },
+    {
+      "where": "ui/src/functions/NOTE.tsx:418",
+      "why": "params expression not resolvable (CallExpression)"
+    },
+    {
+      "where": "ui/src/functions/NOTE.tsx:519",
+      "why": "params expression not resolvable (Identifier)"
+    },
+    {
+      "where": "ui/src/functions/POLY-detail.tsx:413",
       "why": "code not resolvable to a registry entry"
     },
     {
-      "where": "ui/src/lib/useFunction.ts:122",
+      "where": "ui/src/functions/POLY-detail.tsx:419",
+      "why": "code not resolvable to a registry entry"
+    },
+    {
+      "where": "ui/src/functions/POLY-detail.tsx:424",
+      "why": "code not resolvable to a registry entry"
+    },
+    {
+      "where": "ui/src/functions/POLY-detail.tsx:429",
+      "why": "code not resolvable to a registry entry"
+    },
+    {
+      "where": "ui/src/functions/POLY-detail.tsx:434",
+      "why": "code not resolvable to a registry entry"
+    },
+    {
+      "where": "ui/src/functions/POLY-detail.tsx:439",
+      "why": "code not resolvable to a registry entry"
+    },
+    {
+      "where": "ui/src/functions/POLY-detail.tsx:444",
+      "why": "code not resolvable to a registry entry"
+    },
+    {
+      "where": "ui/src/functions/POLY-detail.tsx:1565",
+      "why": "code not resolvable to a registry entry"
+    },
+    {
+      "where": "ui/src/functions/POLY-kalshi-detail.tsx:115",
+      "why": "code not resolvable to a registry entry"
+    },
+    {
+      "where": "ui/src/functions/PORT.tsx:802",
+      "why": "params expression not resolvable (Identifier)"
+    },
+    {
+      "where": "ui/src/functions/portfolio/PerformanceAttribution.tsx:224",
+      "why": "params expression not resolvable (Identifier)"
+    },
+    {
+      "where": "ui/src/functions/QLAB.tsx:1427",
+      "why": "params expression not resolvable (Identifier)"
+    },
+    {
+      "where": "ui/src/functions/STCA.tsx:201",
+      "why": "params expression not resolvable (Identifier)"
+    },
+    {
+      "where": "ui/src/functions/STCA.tsx:208",
+      "why": "params expression not resolvable (BinaryExpression)"
+    },
+    {
+      "where": "ui/src/functions/STCA.tsx:215",
+      "why": "params expression not resolvable (BinaryExpression)"
+    },
+    {
+      "where": "ui/src/functions/STCA.tsx:229",
+      "why": "params expression not resolvable (BinaryExpression)"
+    },
+    {
+      "where": "ui/src/functions/SURF.tsx:206",
+      "why": "params expression not resolvable (CallExpression)"
+    },
+    {
+      "where": "ui/src/functions/TAXR.tsx:94",
+      "why": "params expression not resolvable (ConditionalExpression)"
+    },
+    {
+      "where": "ui/src/functions/WBDA.tsx:235",
+      "why": "params expression not resolvable (Identifier)"
+    },
+    {
+      "where": "ui/src/functions/WBDA.tsx:245",
+      "why": "params expression not resolvable (Identifier)"
+    },
+    {
+      "where": "ui/src/lib/market-data.ts:1202",
+      "why": "code not resolvable to a registry entry"
+    },
+    {
+      "where": "ui/src/lib/market-data.ts:1209",
+      "why": "code not resolvable to a registry entry"
+    },
+    {
+      "where": "ui/src/lib/useFunction.ts:153",
       "why": "code not resolvable to a registry entry"
     },
     {
@@ -1602,8 +2466,16 @@
       "why": "code not resolvable to a registry entry"
     },
     {
-      "where": "ui/src/panes/function_stub/index.tsx:308",
+      "where": "ui/src/panes/function_stub/index.tsx:315",
       "why": "code not resolvable to a registry entry"
+    },
+    {
+      "where": "ui/src/panes/welcome-grid/widgets/PredictionTiles.tsx:123",
+      "why": "params expression not resolvable (ElementAccessExpression)"
+    },
+    {
+      "where": "ui/src/report/store.ts:36",
+      "why": "params expression not resolvable (Identifier)"
     },
     {
       "where": "ui/src/templates/TemplateRenderer.tsx:52",

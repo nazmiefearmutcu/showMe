@@ -144,8 +144,12 @@ async function _runFunctionUnshared<TData = unknown>(
   opts.signal?.addEventListener("abort", onAbort, { once: true });
   if (opts.signal?.aborted) ac.abort();
 
+  // A long string (for example a pasted CSV) cannot ride in a query string,
+  // so it is sent as a JSON body like a nested value.
   const hasComplex = Object.values(params).some(
-    (v) => typeof v === "object" && v !== null,
+    (v) =>
+      (typeof v === "object" && v !== null) ||
+      (typeof v === "string" && v.length > 1500),
   );
   const requestStartedAt = Date.now();
 

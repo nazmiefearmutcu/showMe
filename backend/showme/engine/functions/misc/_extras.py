@@ -16,6 +16,8 @@ from showme.engine.core.instrument import Instrument
 @FunctionRegistry.register
 class GRABFunction(BaseFunction):
     """GRAB — Screenshot current page → email."""
+    DATA_MODE = "user_input"
+
     code = "GRAB"
     name = "Screenshot Email"
     category = "misc"
@@ -82,6 +84,8 @@ class GRABFunction(BaseFunction):
 @FunctionRegistry.register
 class LANGFunction(BaseFunction):
     """LANG — i18n switcher (12 languages)."""
+    DATA_MODE = "user_input"
+
     code = "LANG"
     name = "Language Switch"
     category = "misc"
@@ -156,6 +160,8 @@ class LANGFunction(BaseFunction):
 @FunctionRegistry.register
 class BIOFunction(BaseFunction):
     """BIO — Biometric registration / login (WebAuthn) — endpoint stub."""
+    DATA_MODE = "user_input"
+
     code = "BIO"
     name = "Biometric Auth"
     category = "misc"
@@ -240,6 +246,8 @@ class BIOFunction(BaseFunction):
 @FunctionRegistry.register
 class BMCFunction(BaseFunction):
     """BMC — Bloomberg Market Concepts equivalent."""
+    DATA_MODE = "reference"
+
     code = "BMC"
     name = "Market Concepts Education"
     category = "misc"

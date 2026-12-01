@@ -43,6 +43,21 @@ import {
   type Tick,
 } from "./stream";
 import { runFunction } from "./functions";
+import {
+  cryptoTickerQuery,
+  cryptoTicksFromFrame,
+  cryptoVenueStatesFromFrame,
+  emptyCryptoBook,
+  mergeCryptoTick,
+  mergeVenueStates,
+  pairKey,
+  subscribeCryptoTicker,
+  type CryptoPair,
+  type CryptoTick,
+  type CryptoTickerBook,
+  type CryptoVenue,
+  type CryptoVenueState,
+} from "./crypto-ticker";
 // Tape-health instrumentation (campaign 2026-09-08, additive only): every
 // multiplexed subscription reports its transport state / ticks into the
 // module-level registry consumed by the Statusbar tape pill. Zero changes to
@@ -52,6 +67,15 @@ import {
   __tapeRecordTransport,
   __tapeRelease,
 } from "./tape-health";
+// Data-hub inspector (Preferences > Streams): the same observer pattern, one
+// registry row per quote topic with subscriber, publish and error counters.
+import {
+  quoteTopic,
+  recordTopicPublish,
+  recordTopicTransport,
+  resetDataHubInspector,
+  setTopicSubscribers,
+} from "./datahub-inspector";
 
 // ---------- public types ----------
 
@@ -440,6 +464,7 @@ export function __resetMultiplexForTests(): void {
     bucket.clear();
   }
   __knownSubscribers.clear();
+  resetDataHubInspector();
 }
 
 const __knownSubscribers = new Set<typeof subscribeQuote>();
@@ -498,6 +523,7 @@ export function subscribeQuoteMultiplexed(
     // before the first status callback arrives (test doubles and slow
     // sockets included). "connecting" is the honest initial transport.
     __tapeRecordTransport(target, "connecting");
+    const topic = quoteTopic(target);
     // Open the shared upstream subscription. This is the only place where
     // `subscribeQuoteStream` (and thereby the underlying WebSocket) is
     // exercised — all other callers attach to the existing entry.
@@ -507,6 +533,7 @@ export function subscribeQuoteMultiplexed(
       onTick: (tick) => {
         newEntry.lastTick = tick;
         __tapeRecordTick(target, tick.ts);
+        recordTopicPublish(topic);
         for (const listener of newEntry.listeners) {
           try {
             listener.onTick(tick);
@@ -519,6 +546,7 @@ export function subscribeQuoteMultiplexed(
       onTransportState: (state, info) => {
         newEntry.lastTransportState = state;
         __tapeRecordTransport(target, state);
+        recordTopicTransport(topic, state, info);
         for (const listener of newEntry.listeners) {
           try {
             listener.onTransportState(state, info);
@@ -549,6 +577,7 @@ export function subscribeQuoteMultiplexed(
     onTransportState: opts.onTransportState,
   };
   entry.listeners.add(listener);
+  setTopicSubscribers(quoteTopic(target), entry.listeners.size);
 
   // Replay the most recent state so the joiner can paint immediately. The
   // upstream pushes future events as they arrive.
@@ -575,6 +604,7 @@ export function subscribeQuoteMultiplexed(
       const live = bucket.get(target);
       if (!live) return;
       live.listeners.delete(listener);
+      setTopicSubscribers(quoteTopic(target), live.listeners.size);
       if (live.listeners.size === 0) {
         live.upstream.close();
         bucket.delete(target);
@@ -1328,3 +1358,206 @@ export const __internal = {
     droppedTickCount = 0;
   },
 };
+
+// ---------- crypto ticker topic (exchange WebSockets, one shared upstream) ----------
+//
+// The exchange ticker topic joins the quote channel as `crypto:<venue>:<SYMBOL>`
+// topics. Every subscriber to any pair shares ONE upstream socket that carries
+// the union of subscribed pairs (the same fan-out rule as `subscribeQuoteMultiplexed`
+// uses for equity symbols). Subscribing or unsubscribing in the same task
+// coalesces into one reconnect, so a strip that mounts six rows opens one socket.
+// Frames are dispatched per pair; the upstream never invents a value and a
+// missing last price stays null for the tick-flash consumer.
+
+/** Quote-channel topic name for one exchange pair (`crypto:binance:BTCUSDT`). */
+export function cryptoTopicKey(venue: string, symbol: string): string {
+  return `crypto:${pairKey(venue, symbol)}`;
+}
+
+export type CryptoSocketStatus = "connecting" | "open" | "reconnecting" | "offline";
+
+export type CryptoSocketFactory = typeof subscribeCryptoTicker;
+
+export interface CryptoTopicListener {
+  onTick: (tick: CryptoTick) => void;
+  onVenueStates: (states: Partial<Record<CryptoVenue, CryptoVenueState>>) => void;
+  onSocket: (status: CryptoSocketStatus) => void;
+}
+
+interface CryptoTopicEntry {
+  pair: CryptoPair;
+  listeners: Set<CryptoTopicListener>;
+}
+
+interface CryptoTopicHub {
+  entries: Map<string, CryptoTopicEntry>;
+  upstream: { close: () => void } | null;
+  query: string;
+  scheduled: boolean;
+}
+
+/** One hub per socket factory: production shares one; tests inject their own. */
+const cryptoHubs = new WeakMap<CryptoSocketFactory, CryptoTopicHub>();
+
+function hubFor(factory: CryptoSocketFactory): CryptoTopicHub {
+  let hub = cryptoHubs.get(factory);
+  if (!hub) {
+    hub = { entries: new Map(), upstream: null, query: "", scheduled: false };
+    cryptoHubs.set(factory, hub);
+  }
+  return hub;
+}
+
+function safeListenerCall(fn: () => void): void {
+  try {
+    fn();
+  } catch (err) {
+    // A listener throwing must not break the fan-out for the other panes.
+    console.warn("[market-data] crypto topic listener threw", err);
+  }
+}
+
+function dispatchCryptoFrame(hub: CryptoTopicHub, frame: unknown): void {
+  for (const tick of cryptoTicksFromFrame(frame)) {
+    const entry = hub.entries.get(pairKey(tick.venue, tick.symbol));
+    if (!entry) continue;
+    for (const listener of entry.listeners) {
+      safeListenerCall(() => listener.onTick(tick));
+    }
+  }
+  const states = cryptoVenueStatesFromFrame(frame);
+  if (Object.keys(states).length > 0) {
+    for (const entry of hub.entries.values()) {
+      if (states[entry.pair.venue] === undefined) continue;
+      for (const listener of entry.listeners) {
+        safeListenerCall(() => listener.onVenueStates(states));
+      }
+    }
+  }
+}
+
+function dispatchCryptoSocket(hub: CryptoTopicHub, status: CryptoSocketStatus): void {
+  for (const entry of hub.entries.values()) {
+    for (const listener of entry.listeners) {
+      safeListenerCall(() => listener.onSocket(status));
+    }
+  }
+}
+
+function reconcileCryptoUpstream(hub: CryptoTopicHub, factory: CryptoSocketFactory): void {
+  const pairs = [...hub.entries.values()]
+    .filter((entry) => entry.listeners.size > 0)
+    .map((entry) => entry.pair)
+    .sort((a, b) => pairKey(a.venue, a.symbol).localeCompare(pairKey(b.venue, b.symbol)));
+  const query = cryptoTickerQuery(pairs);
+  if (hub.upstream && query === hub.query) return;
+  hub.upstream?.close();
+  hub.upstream = null;
+  hub.query = query;
+  if (pairs.length === 0) return;
+  hub.upstream = factory(pairs, {
+    onFrame: (frame) => dispatchCryptoFrame(hub, frame),
+    onSocket: (status) => dispatchCryptoSocket(hub, status),
+  });
+}
+
+function scheduleCryptoReconcile(hub: CryptoTopicHub, factory: CryptoSocketFactory): void {
+  if (hub.scheduled) return;
+  hub.scheduled = true;
+  queueMicrotask(() => {
+    hub.scheduled = false;
+    reconcileCryptoUpstream(hub, factory);
+  });
+}
+
+/**
+ * Subscribe one listener to one exchange pair topic. The shared upstream is
+ * (re)opened with the union of subscribed pairs once the current task ends.
+ * `close()` removes the listener and, when it was the last one for the pair,
+ * drops the pair from the upstream.
+ */
+export function subscribeCryptoTopic(
+  pair: CryptoPair,
+  listener: CryptoTopicListener,
+  factory: CryptoSocketFactory = subscribeCryptoTicker,
+): { close: () => void } {
+  const hub = hubFor(factory);
+  const key = pairKey(pair.venue, pair.symbol);
+  let entry = hub.entries.get(key);
+  if (!entry) {
+    entry = { pair: { venue: pair.venue, symbol: pair.symbol }, listeners: new Set() };
+    hub.entries.set(key, entry);
+  }
+  entry.listeners.add(listener);
+  scheduleCryptoReconcile(hub, factory);
+  let closed = false;
+  return {
+    close: () => {
+      if (closed) return;
+      closed = true;
+      const current = hub.entries.get(key);
+      if (current) {
+        current.listeners.delete(listener);
+        if (current.listeners.size === 0) hub.entries.delete(key);
+      }
+      scheduleCryptoReconcile(hub, factory);
+    },
+  };
+}
+
+/** Parse the `venue:SYMBOL,...` key produced by the hook back into pairs. */
+function parsePairsKey(pairsKey: string): CryptoPair[] {
+  if (!pairsKey) return [];
+  return pairsKey.split(",").map((item) => {
+    const at = item.indexOf(":");
+    return { venue: item.slice(0, at) as CryptoVenue, symbol: item.slice(at + 1) };
+  });
+}
+
+export interface UseCryptoTickerBookOptions {
+  enabled?: boolean;
+  /** Socket factory seam; defaults to the real exchange WebSocket. */
+  socket?: CryptoSocketFactory;
+}
+
+export interface CryptoTickerBookView extends CryptoTickerBook {
+  /** Socket-level status of the shared upstream (not per venue). */
+  socket: CryptoSocketStatus;
+}
+
+/**
+ * Live crypto ticker book for a set of pairs, fed by the exchange ticker
+ * topics. Ticks merge per pair; a pair that never ticked stays absent, so a
+ * caller renders a gap instead of a zero.
+ */
+export function useCryptoTickerBook(
+  pairs: readonly CryptoPair[],
+  options: UseCryptoTickerBookOptions = {},
+): CryptoTickerBookView {
+  const enabled = options.enabled !== false;
+  const factory = options.socket ?? subscribeCryptoTicker;
+  const pairsKey = pairs.map((p) => pairKey(p.venue, p.symbol)).join(",");
+  const [book, setBook] = useState<CryptoTickerBook>(emptyCryptoBook);
+  const [socket, setSocket] = useState<CryptoSocketStatus>("connecting");
+
+  useEffect(() => {
+    const list = parsePairsKey(pairsKey);
+    if (!enabled || list.length === 0) return undefined;
+    const handles = list.map((pair) =>
+      subscribeCryptoTopic(
+        pair,
+        {
+          onTick: (tick) => setBook((prev) => mergeCryptoTick(prev, tick)),
+          onVenueStates: (states) => setBook((prev) => mergeVenueStates(prev, states)),
+          onSocket: (status) => setSocket(status),
+        },
+        factory,
+      ),
+    );
+    return () => {
+      for (const handle of handles) handle.close();
+    };
+  }, [pairsKey, enabled, factory]);
+
+  return { ...book, socket };
+}

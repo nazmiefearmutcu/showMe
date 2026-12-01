@@ -16,7 +16,7 @@
  */
 import sp500Json from "@/data/sp500.json";
 import { listRecentSymbols, normalizeSymbolInput } from "./symbols";
-import { useWorkspace, type WorkspaceNode } from "./workspace";
+import { useWorkspace, type WorkspaceNode, childrenOf } from "./workspace";
 
 /** Same seed the SymbolBar datalist offers, normalized to canonical tickers. */
 const QUICK_SYMBOLS: string[] = [
@@ -71,7 +71,7 @@ function collectLeafSymbols(node: WorkspaceNode, out: string[]): void {
     if (normalized) out.push(normalized);
     return;
   }
-  for (const child of node.children) collectLeafSymbols(child, out);
+  for (const child of childrenOf(node)) collectLeafSymbols(child, out);
 }
 
 /** Symbols currently bound to any workspace leaf (the desk's open tickers). */

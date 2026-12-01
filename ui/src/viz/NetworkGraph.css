@@ -1,0 +1,14 @@
+/* Relationship map: pointer affordances and focus ring. */
+.viz-graph {
+  cursor: grab;
+  outline: none;
+  touch-action: none;
+}
+
+.viz-graph:active {
+  cursor: grabbing;
+}
+
+.viz-graph:focus-visible {
+  box-shadow: inset 0 0 0 1px var(--accent, #7c7aff);
+}

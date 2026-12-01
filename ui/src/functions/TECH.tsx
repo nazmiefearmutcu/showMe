@@ -28,6 +28,8 @@
  */
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import {
+  DataGrid,
+  type DataGridColumn,
   Empty,
   FlashValue,
   Pane,
@@ -35,6 +37,7 @@ import {
   PaneFooter,
   PaneHeader,
   Pill,
+  ResizableChartFrame,
   Skeleton,
   StatCard,
   StatusDivider,
@@ -45,8 +48,9 @@ import { useFunction } from "@/lib/useFunction";
 import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { defaultSymbolForFunction } from "@/lib/symbols";
 import { Chart } from "@/chart/Chart";
-import { FunctionControlGroup, LoadStatePill, RefreshButton } from "./function-controls";
+import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
+import { useChartTrading } from "./useChartTrading";
 
 /* ── payload types (probed live from /api/fn/TECH) ─────────────────── */
 
@@ -89,10 +93,22 @@ interface TechSummary {
   samples?: number;
 }
 
+/** One reading from the backend indicator_rows: latest value, window, formula, source. */
+interface TechIndicatorRow {
+  indicator?: string;
+  value?: number | null;
+  period?: number | string;
+  formula?: string;
+  provenance?: string;
+  signal?: string | null;
+  reason?: string | null;
+}
+
 interface TechData {
   status?: string;
   reason?: string;
   model?: string;
+  indicator_rows?: TechIndicatorRow[];
   ohlcv?: TechBar[];
   bars?: TechBar[];
   rows?: TechBar[];
@@ -102,6 +118,28 @@ interface TechData {
   resolution?: string;
   indicator_params?: Record<string, number>;
   methodology?: string;
+  technical_rating?: TechRating | null;
+}
+
+interface TechRatingIndicator {
+  key?: string;
+  indicator?: string;
+  rule?: string;
+  signal?: "buy" | "neutral" | "sell" | null;
+}
+
+interface TechRating {
+  rating?: string | null;
+  score?: number | null;
+  buy?: number;
+  neutral?: number;
+  sell?: number;
+  counted?: number;
+  total?: number;
+  min_votes?: number;
+  missing_inputs?: string[];
+  indicators?: TechRatingIndicator[];
+  scale?: string;
 }
 
 interface TechEnvelope {
@@ -130,6 +168,9 @@ const FAMILIES_KEY = "showme.tech.families";
 
 /** Live adoption: visibility-paused 30s poll (campaign 2026-09-11). */
 const REFRESH_MS = 30_000;
+/** Default chart frame height (toolbar included): a share of the window. The
+ *  frame is resizable and the user's size is remembered per function. */
+const TECH_CHART_FIT = { vh: 0.45, max: 1000, min: 300 };
 
 /**
  * Persisted hidden-family set. Stores the DISABLED ids as a CSV under
@@ -165,6 +206,7 @@ function usePersistentFamilies(key: string): {
 
 export function TECHPane({ code, symbol }: FunctionPaneProps) {
   const effectiveSymbol = symbol || defaultSymbolForFunction(code, ["EQUITY", "ETF"]);
+  const chartTrading = useChartTrading(code.toUpperCase(), effectiveSymbol, null);
   const { hidden, toggle } = usePersistentFamilies(FAMILIES_KEY);
   const { state, data, error, refetch } = useFunction<TechData>({
     code,
@@ -296,12 +338,23 @@ export function TECHPane({ code, symbol }: FunctionPaneProps) {
             </span>
           </FlashValue>
         </div>
-        <Chart
-        symbol={effectiveSymbol}
-        height={280}
-        layoutScope={code.toUpperCase()}
-        initialInterval="1D"
-      />
+        <ResizableChartFrame
+          storageId={`${code.toUpperCase()}.price`}
+          defaultHeight={TECH_CHART_FIT}
+          minWidth={420}
+          minHeight={260}
+          style={techChartFrameStyle}
+          ariaLabel="Resize chart"
+        >
+          <Chart
+            symbol={effectiveSymbol}
+            fill
+            layoutScope={code.toUpperCase()}
+            initialInterval="1D"
+            {...chartTrading.chartProps}
+          />
+          {chartTrading.overlay}
+        </ResizableChartFrame>
       </section>
       {showRsiStudy ? (
         <RsiStudyPane values={rsiStudy} period={params.rsi_period ?? 14} />
@@ -320,6 +373,13 @@ export function TECHPane({ code, symbol }: FunctionPaneProps) {
         <Pill tone="warn" variant="soft">
           {`Degraded: ${warnings[0]}`}
         </Pill>
+      ) : null}
+      {payload?.technical_rating ? <TechRatingPanel rating={payload.technical_rating} /> : null}
+      {payload?.indicator_rows && payload.indicator_rows.length > 0 ? (
+        <TechReadingsPanel
+          rows={payload.indicator_rows}
+          asOf={payload.bars?.[payload.bars.length - 1]?.date ?? null}
+        />
       ) : null}
       {visibleCards.length === 0 ? (
         <Empty
@@ -357,12 +417,7 @@ export function TECHPane({ code, symbol }: FunctionPaneProps) {
                 {envelope?.data_state ?? status}
               </Pill>
               <LoadStatePill state={state} status={status} />
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                disabled={!effectiveSymbol}
-                title="Refresh indicators"
-              />
+
             </FunctionControlGroup>
           }
         />
@@ -383,6 +438,174 @@ export function TECHPane({ code, symbol }: FunctionPaneProps) {
         </PaneFooter>
       </Pane>
     </div>
+  );
+}
+
+/**
+ * Aggregate rating from the indicator votes (buy / neutral / sell). The meter and the
+ * table show the same tallies; every row states the rule that produced its vote.
+ */
+function TechRatingPanel({ rating }: { rating: TechRating }) {
+  const buy = rating.buy ?? 0;
+  const neutral = rating.neutral ?? 0;
+  const sell = rating.sell ?? 0;
+  const counted = rating.counted ?? buy + neutral + sell;
+  const indicators = useMemo(() => rating.indicators ?? [], [rating]);
+  const cols: DataGridColumn<TechRatingIndicator>[] = useMemo(
+    () => [
+      {
+        key: "indicator",
+        header: "Indicator",
+        width: 180,
+        render: (r) => <span style={ratingStrongStyle}>{r.indicator ?? "—"}</span>,
+      },
+      {
+        key: "signal",
+        header: "Vote",
+        width: 110,
+        render: (r) =>
+          r.signal ? (
+            <Pill
+              tone={r.signal === "buy" ? "positive" : r.signal === "sell" ? "negative" : "muted"}
+              variant="soft"
+              withDot={false}
+            >
+              {r.signal}
+            </Pill>
+          ) : (
+            <span className="u-text-mute">no data</span>
+          ),
+      },
+      {
+        key: "rule",
+        header: "Rule",
+        render: (r) => <span className="u-text-mute">{r.rule ?? "—"}</span>,
+      },
+    ],
+    [],
+  );
+  const tone = rating.rating?.includes("BUY")
+    ? "positive"
+    : rating.rating?.includes("SELL")
+      ? "negative"
+      : "neutral";
+  const share = (n: number) => (counted > 0 ? `${((n / counted) * 100).toFixed(1)}%` : "0%");
+  const insufficient = rating.rating == null;
+  return (
+    <section style={ratingWrapStyle} aria-label="Technical rating">
+      <div style={cardGridStyle}>
+        <StatCard
+          label="Technical rating"
+          value={insufficient ? "—" : (rating.rating ?? "—")}
+          caption={
+            insufficient
+              ? `NEEDS ${rating.min_votes ?? 5} VOTES, HAVE ${counted}`
+              : `SCORE ${rating.score != null ? rating.score.toFixed(2) : "—"} · ${counted} VOTES`
+          }
+          tone={tone}
+        />
+      </div>
+      <div
+        role="meter"
+        aria-label={`Votes: ${buy} buy, ${neutral} neutral, ${sell} sell`}
+        aria-valuemin={0}
+        aria-valuemax={counted}
+        aria-valuenow={buy}
+        style={ratingMeterStyle}
+      >
+        <span style={{ ...ratingSegmentStyle, width: share(buy), background: "var(--positive)" }} />
+        <span style={{ ...ratingSegmentStyle, width: share(neutral), background: "var(--border-strong)" }} />
+        <span style={{ ...ratingSegmentStyle, width: share(sell), background: "var(--negative)" }} />
+      </div>
+      <div style={ratingTallyStyle}>
+        <Pill tone="positive" variant="soft" withDot={false}>{`${buy} buy`}</Pill>
+        <Pill tone="muted" variant="soft" withDot={false}>{`${neutral} neutral`}</Pill>
+        <Pill tone="negative" variant="soft" withDot={false}>{`${sell} sell`}</Pill>
+        {rating.missing_inputs && rating.missing_inputs.length > 0 ? (
+          <span className="u-text-mute" style={ratingNoteStyle}>
+            Not counted (missing inputs): {rating.missing_inputs.join(", ")}
+          </span>
+        ) : null}
+      </div>
+      {rating.scale ? (
+        <span className="u-text-mute" style={ratingNoteStyle}>
+          {rating.scale}
+        </span>
+      ) : null}
+      <DataGrid
+        columns={cols}
+        rows={indicators}
+        rowKey={(r, i) => `${r.key ?? "i"}-${i}`}
+        density="compact"
+        ariaLabel="Technical rating per indicator"
+        keyboardNavigable
+      />
+    </section>
+  );
+}
+
+/**
+ * Full readings table: the latest value of every family with its window, formula
+ * and source. Collapsed by default so the pane stays calm; a gap shows the reason
+ * the engine gave rather than a zero.
+ */
+function TechReadingsPanel({ rows, asOf }: { rows: TechIndicatorRow[]; asOf: string | null }) {
+  const cols: DataGridColumn<TechIndicatorRow>[] = useMemo(
+    () => [
+      {
+        key: "indicator",
+        header: "Indicator",
+        width: 150,
+        render: (r) => <span style={ratingStrongStyle}>{r.indicator ?? "—"}</span>,
+      },
+      {
+        key: "value",
+        header: "Latest",
+        width: 110,
+        align: "right",
+        render: (r) =>
+          r.value == null ? (
+            <span className="u-text-mute" title={r.reason ?? "no value"}>
+              gap
+            </span>
+          ) : (
+            <span style={readingsNumStyle}>{fmtNum(r.value)}</span>
+          ),
+      },
+      {
+        key: "period",
+        header: "Window",
+        width: 90,
+        align: "right",
+        render: (r) => <span style={readingsNumStyle}>{r.period ?? "—"}</span>,
+      },
+      {
+        key: "formula",
+        header: "Formula",
+        render: (r) => <span className="u-text-mute">{r.formula ?? "—"}</span>,
+      },
+      {
+        key: "provenance",
+        header: "Source",
+        render: (r) => <span className="u-text-mute">{r.provenance ?? "TECH built-in"}</span>,
+      },
+    ],
+    [],
+  );
+  return (
+    <details style={readingsWrapStyle} aria-label="Indicator readings">
+      <summary style={readingsSummaryStyle}>
+        Indicator readings · {rows.length} · as of {asOf ?? "—"}
+      </summary>
+      <DataGrid
+        columns={cols}
+        rows={rows}
+        rowKey={(r, i) => `${r.indicator ?? "i"}-${i}`}
+        density="compact"
+        ariaLabel="Indicator readings with window and formula"
+        keyboardNavigable
+      />
+    </details>
   );
 }
 
@@ -822,6 +1045,13 @@ function fmtCompact(v: unknown): string {
 
 /* ── styles (tokens only) ──────────────────────────────────────────── */
 
+/* Pure resize chrome — the chart engine paints its own surface. */
+const techChartFrameStyle: CSSProperties = {
+  position: "relative",
+  boxSizing: "border-box",
+  overflow: "hidden",
+};
+
 const chipRowStyle: CSSProperties = {
   display: "flex",
   flexWrap: "wrap",
@@ -830,7 +1060,7 @@ const chipRowStyle: CSSProperties = {
 };
 
 const paramsStyle: CSSProperties = {
-  fontFamily: "JetBrains Mono, monospace",
+  fontFamily: "var(--font-mono)",
   fontSize: "var(--font-size-2xs)",
   letterSpacing: "0.05em",
 };
@@ -867,10 +1097,62 @@ const studyHeadStyle: CSSProperties = {
 };
 
 const studyTitleStyle: CSSProperties = {
-  fontFamily: "JetBrains Mono, monospace",
+  fontFamily: "var(--font-mono)",
   fontSize: "var(--font-size-2xs)",
   letterSpacing: "0.08em",
   color: "var(--accent)",
+  fontWeight: 600,
+};
+
+const ratingWrapStyle: CSSProperties = {
+  display: "grid",
+  gap: 8,
+};
+
+const readingsWrapStyle: CSSProperties = {
+  display: "grid",
+  gap: 8,
+};
+
+const readingsSummaryStyle: CSSProperties = {
+  cursor: "pointer",
+  color: "var(--text-mute)",
+  fontSize: 12,
+};
+
+const readingsNumStyle: CSSProperties = {
+  fontVariantNumeric: "tabular-nums",
+};
+
+const ratingMeterStyle: CSSProperties = {
+  display: "flex",
+  height: 8,
+  width: "100%",
+  borderRadius: 4,
+  overflow: "hidden",
+  background: "var(--surface-2)",
+};
+
+const ratingSegmentStyle: CSSProperties = {
+  display: "block",
+  height: "100%",
+  transition: "width 200ms ease",
+};
+
+const ratingTallyStyle: CSSProperties = {
+  display: "flex",
+  flexWrap: "wrap",
+  alignItems: "center",
+  gap: 8,
+};
+
+const ratingNoteStyle: CSSProperties = {
+  fontSize: "var(--font-size-sm)",
+};
+
+const ratingStrongStyle: CSSProperties = {
+  fontFamily: "var(--font-mono)",
+  fontVariantNumeric: "tabular-nums",
   fontWeight: 600,
 };
 
@@ -881,7 +1163,7 @@ const cardGridStyle: CSSProperties = {
 };
 
 const monoStrongStyle: CSSProperties = {
-  fontFamily: "JetBrains Mono, monospace",
+  fontFamily: "var(--font-mono)",
   fontVariantNumeric: "tabular-nums",
   color: "var(--text-primary)",
   fontWeight: 600,

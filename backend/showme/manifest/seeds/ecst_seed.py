@@ -53,8 +53,23 @@ def ecst() -> FunctionManifest:
                 label="Series",
                 control=ControlKind.TEXT,
                 required=True,
-                description="FRED series id (e.g. CPIAUCSL, GDPC1, UNRATE, DGS10, DGS2).",
-                options=["CPIAUCSL", "GDPC1", "UNRATE", "DGS10", "DGS2"],
+                description=(
+                    "FRED series id (e.g. CPIAUCSL, GDPC1, UNRATE, DFF, DGS2, DGS5, DGS10, "
+                    "DGS30). DFF, DGS2, DGS5, DGS10 and DGS30 are Fed H.15 rates. With "
+                    "source=dbnomics the id is PROVIDER/DATASET/SERIES (db.nomics.world)."
+                ),
+                options=["CPIAUCSL", "GDPC1", "UNRATE", "DFF", "DGS2", "DGS5", "DGS10", "DGS30"],
+            ),
+            InputSpec(
+                name="source",
+                label="Source",
+                control=ControlKind.SELECT,
+                required=False,
+                description=(
+                    "fred (default) reads the FRED series; dbnomics reads one keyless DBnomics "
+                    "series (no fallback between the two). Overlays and recession shading are FRED-only."
+                ),
+                options=["fred", "dbnomics"],
             ),
             InputSpec(
                 name="date_range",
@@ -82,6 +97,16 @@ def ecst() -> FunctionManifest:
                 control=ControlKind.TEXT,
                 required=False,
                 description="Second FRED series id to overlay on the same axes.",
+            ),
+            InputSpec(
+                name="compare_series",
+                label="Compare series",
+                control=ControlKind.TEXT,
+                required=False,
+                description=(
+                    "Up to 4 extra FRED series ids, comma separated, overlaid on the same chart. "
+                    "Each is read from FRED only; an unreadable one is listed as unavailable."
+                ),
             ),
             InputSpec(
                 name="frequency",
@@ -117,6 +142,7 @@ def ecst() -> FunctionManifest:
         ],
         defaults={
             "series_id": "CPIAUCSL",
+            "source": "fred",
             "date_range": "10Y",
             "frequency": "native",
             "transform": "level",
@@ -185,7 +211,7 @@ def ecst() -> FunctionManifest:
             "and rendered on the same chart for visual comparison. Frequency normalization uses "
             "FRED's native resampling; 'native' leaves the series at its publication frequency. "
             "When `vintage` is non-default, ALFRED is consulted for the series as it appeared on "
-            "that release date — surfacing revisions. `date_range` sets the window. With "
+            "that release date — surfacing revisions. `date_range` sets the window. `compare_series` adds up to four more FRED series as overlays (FRED only). The response always carries `recessions`: FRED USREC recession periods for shading, or an explicit unavailable state. With "
             "`transform=yoy` each observation is shown as the percent change from the "
             "observation one calendar year earlier (unit '% y/y'); an observation with no "
             "prior-year observation is dropped, never estimated. A labelled baseline is only used when no "

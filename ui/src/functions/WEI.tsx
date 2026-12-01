@@ -16,6 +16,7 @@ import {
   PaneFooter,
   PaneHeader,
   Pill,
+  ResizableChartFrame,
   Skeleton,
   Sparkline,
   StatCard,
@@ -30,11 +31,7 @@ import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { useWorkspace } from "@/lib/workspace";
 import { maxAbsOf } from "@/lib/maxOf";
 import { navigate } from "@/lib/router";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import { Chart } from "@/chart/Chart";
 import type { FunctionPaneProps } from "./registry-types";
@@ -69,6 +66,34 @@ type RegionId = (typeof REGIONS)[number]["id"];
 const REGION_IDS = REGIONS.map((r) => r.id);
 
 const REFRESH_MS = 30_000;
+
+/* Chart dialog: default size is a share of the window; the frame is
+   resizable and the user's size is remembered. */
+const WEI_CHART_FIT = { vh: 0.62, max: 900, min: 320 };
+
+function weiViewport(): { width: number; height: number } {
+  if (typeof window === "undefined") return { width: 1280, height: 800 };
+  return { width: window.innerWidth || 1280, height: window.innerHeight || 800 };
+}
+
+function weiChartDefaultWidth(): number {
+  return Math.max(480, Math.min(1080, Math.round(weiViewport().width * 0.9)));
+}
+
+/** Largest frame that still leaves the dialog header and margins on screen. */
+function weiChartMax(): { width: number; height: number } {
+  const vp = weiViewport();
+  return {
+    width: Math.max(480, Math.round(vp.width * 0.96) - 24),
+    height: Math.max(300, Math.round(vp.height * 0.94) - 96),
+  };
+}
+
+const weiChartFrameStyle: CSSProperties = {
+  position: "relative",
+  boxSizing: "border-box",
+  overflow: "hidden",
+};
 
 export function WEIPane({ code }: FunctionPaneProps) {
   const [region, setRegion] = usePersistentOption<RegionId>(
@@ -335,7 +360,7 @@ export function WEIPane({ code }: FunctionPaneProps) {
                         : state}
               </Pill>
               <LoadStatePill state={state} />
-              <RefreshButton loading={state === "loading"} onClick={refetch} />
+
             </FunctionControlGroup>
           }
         />
@@ -425,12 +450,28 @@ export function WEIPane({ code }: FunctionPaneProps) {
                 </button>
               </div>
               <div className="wei-chart-modal__body">
-                <Chart
-                  symbol={chartSymbol}
-                  fill
-                  layoutScope={code.toUpperCase()}
-                  initialInterval="15m"
-                />
+                {/* The dialog shrink-wraps this frame, so the frame carries
+                    the size (remembered per function) and is not clamped to
+                    a parent that takes its width from it. */}
+                <ResizableChartFrame
+                  storageId={`${code.toUpperCase()}.price`}
+                  defaultWidth={weiChartDefaultWidth()}
+                  defaultHeight={WEI_CHART_FIT}
+                  clampToParent={false}
+                  minWidth={480}
+                  minHeight={300}
+                  maxWidth={weiChartMax().width}
+                  maxHeight={weiChartMax().height}
+                  style={weiChartFrameStyle}
+                  ariaLabel="Resize chart"
+                >
+                  <Chart
+                    symbol={chartSymbol}
+                    fill
+                    layoutScope={code.toUpperCase()}
+                    initialInterval="15m"
+                  />
+                </ResizableChartFrame>
               </div>
             </div>
           </div>

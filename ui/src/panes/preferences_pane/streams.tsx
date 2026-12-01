@@ -1,77 +1,61 @@
-import { useEffect, useMemo, useState } from "react";
-import {
-  Card,
-  CardBody,
-  CardHeader,
-  DataGrid,
-  type DataGridColumn,
-  Pill,
-} from "@/design-system";
+import { useEffect, useState } from "react";
+import { Card, CardBody, CardHeader, Pill } from "@/design-system";
 import { t } from "@/i18n";
 import { useAppStore } from "@/lib/store";
-import {
-  fetchStreamStats,
-  type StreamChannelStats,
-} from "@/lib/sidecar";
+import { usePaneIsVisible } from "@/lib/pane-visibility";
+import { fetchStreamStats } from "@/lib/sidecar";
 import { SummaryStat } from "./migration";
+import { DataHubInspector } from "./datahub-inspector";
 
+/**
+ * Streams section of Preferences: the backend stream hub and websocket endpoints
+ * (GET /api/stream/stats, polled every 2.5 s while visible) and, in one developer
+ * table below, every data topic the app runs (client quotes, stream channels and
+ * websocket endpoints) with subscribers, publishes, last publish and refresh,
+ * errors and state.
+ */
 export function StreamsSection() {
   const port = useAppStore((s) => s.sidecarPort);
   const [stats, setStats] = useState<Awaited<ReturnType<typeof fetchStreamStats>> | null>(null);
+  // Wall-clock time of the poll that produced `stats`; the table advances each age from it.
+  const [statsAt, setStatsAt] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [tick, setTick] = useState(0);
+  const visible = usePaneIsVisible();
 
   useEffect(() => {
+    if (!visible) return;
     let cancelled = false;
-    setError(null);
-    setLoading(true);
-    fetchStreamStats()
-      .then((res) => !cancelled && setStats(res))
-      .catch((err) => !cancelled && setError(String(err)))
-      .finally(() => !cancelled && setLoading(false));
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      setLoading(true);
+      try {
+        const result = await fetchStreamStats();
+        if (!cancelled) { setStats(result); setStatsAt(Date.now()); setError(null); }
+      } catch (err) {
+        if (!cancelled) setError(String(err));
+      } finally {
+        if (!cancelled) { setLoading(false); timer = setTimeout(() => void poll(), 2_500); }
+      }
+    };
+    void poll();
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
-  }, [port, tick]);
-
-  useEffect(() => {
-    const id = setInterval(() => setTick((t) => t + 1), 2500);
-    return () => clearInterval(id);
-  }, []);
+  }, [port, visible]);
 
   const rows = stats?.channels ?? [];
   const subscribers = rows.reduce((sum, row) => sum + row.subscribers, 0);
-  const cols = useMemo<DataGridColumn<StreamChannelStats>[]>(
-    () => [
-      { key: "symbol", header: "Symbol", width: 120 },
-      {
-        key: "subscribers",
-        header: "Subs",
-        numeric: true,
-        width: 80,
-      },
-      {
-        key: "last_price",
-        header: "Last",
-        numeric: true,
-        width: 120,
-        render: (row) =>
-          row.last_price == null
-            ? "-"
-            : row.last_price.toLocaleString("en-US", {
-                maximumFractionDigits: 6,
-              }),
-      },
-      {
-        key: "source",
-        header: "Source",
-        width: 100,
-        render: (row) => row.source ?? "-",
-      },
-    ],
-    [],
-  );
+  const backend =
+    stats == null
+      ? null
+      : {
+          channels: rows,
+          websocket: stats.websocket_topics,
+          fetchedAtMs: statsAt,
+          error,
+        };
 
   return (
     <Card>
@@ -81,15 +65,6 @@ export function StreamsSection() {
             <Pill tone={subscribers > 0 ? "positive" : "muted"} withDot={subscribers > 0}>
               {subscribers} subs
             </Pill>
-            <button
-              type="button"
-              onClick={() => setTick((t) => t + 1)}
-              className="btn btn--ghost u-btn-24"
-              aria-label="Refresh stream stats"
-              aria-busy={loading}
-            >
-              Refresh
-            </button>
           </span>
         }
       >
@@ -107,22 +82,15 @@ export function StreamsSection() {
 
         {error ? (
           <pre role="alert" className="streams-error">{error}</pre>
-        ) : loading && rows.length === 0 ? (
+        ) : loading && stats === null ? (
           <div role="status" aria-live="polite" className="u-text-mute u-text-12">
             loading stream channels…
           </div>
-        ) : rows.length === 0 ? (
-          <div className="u-text-mute u-text-12">
-            no active stream channels
-          </div>
-        ) : (
-          <DataGrid
-            columns={cols}
-            rows={rows}
-            rowKey={(row) => row.symbol}
-            density="compact"
-          />
-        )}
+        ) : null}
+      </CardBody>
+      <CardHeader>Data-hub topics (this app and the backend)</CardHeader>
+      <CardBody>
+        <DataHubInspector backend={backend} />
       </CardBody>
     </Card>
   );

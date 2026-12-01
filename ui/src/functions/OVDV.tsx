@@ -1,33 +1,25 @@
 /**
  * OVDV — FX Option Volatility Surface.
  *
- * One screen, one job: the surf. The tenor×delta implied-vol matrix is the
- * primary visual and is drawn with the design-system `HeatCell` (no local
- * heat implementation). The ATM term structure reads the backend's REAL
+ * One screen, one job: the surf. The tenor×delta vol matrix is the primary
+ * visual and is drawn by the shared SurfaceView (3D, Heat, Lines, Table), which
+ * remembers the last view. The ATM term structure reads the backend's REAL
  * `series[].atm_vol_pct`; the 25Δ RR / BF cards read the real card fields.
  *
- *  Header : pair segmented control + CSV + load-state pill + refresh.
+ *  Header : pair segmented control + basket + CSV + load-state pill.
+ *  Strip  : DTE window, strike window and IV method, generated from the OVDV
+ *           seed manifest (label, help, options, bounds and seed default).
  *  KPI    : ATM (1M anchor), 25Δ RR, 25Δ BF, term slope — 4 cards, no
  *           duplicate trend sparks (the term panel is the one term view).
- *  Primary: roving-focus tenor×delta IV grid (arrow keys + Home/End move the
- *           active cell, compact readout line below, accent outline marks
- *           the selection; colour comes from the heat scale only).
+ *  Primary: SurfaceView over tenor × delta. A quote that is not in the
+ *           payload is a gap, never zero. The source is stated on the card.
  *  Term   : one compact Sparkline panel fed by `series[].atm_vol_pct`.
  *  Notice : ONE panel max — the reference-model context and provider
  *           warnings share it (no stacked amber boxes).
  *  Footer : provenance once (provider · mode · vol src · cells · elapsed).
  */
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type CSSProperties,
-  type KeyboardEvent as ReactKeyboardEvent,
-} from "react";
-import {
-  HeatCell,
   Pane,
   PaneBody,
   PaneFooter,
@@ -46,14 +38,36 @@ import {
 } from "@/design-system/grid-csv";
 import { useFunction } from "@/lib/useFunction";
 import { useVisibilityTick } from "@/lib/useVisibilityTick";
+import { useManifest } from "@/manifest/registry";
+import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
+import { usePersistentNumber, usePersistentOption, usePersistentString } from "./function-control-state";
+import { basketNotice, parseBasket } from "./surface/basket";
 import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-  SegmentedControl,
-} from "./function-controls";
-import { usePersistentOption } from "./function-control-state";
+  dteCaption,
+  isIsoDay,
+  ivCaption,
+  ovdvAppliedPeriodCaption,
+  type OvdvAppliedHistory,
+  ovdvLookbackFromSeed,
+  ovdvLookbackLabel,
+  ovdvOptionLabel,
+  ovdvPeriodCaption,
+  ovdvPeriodRequestParams,
+  ovdvStripFromManifest,
+  parseDteField,
+  parseOptionalNumber,
+  quoteCaption,
+  strikeCaption,
+  type OvdvControlValues,
+  type OvdvPeriodValues,
+  type OvdvStripControl,
+} from "./surface/ovdv-controls";
 import type { FunctionPaneProps } from "./registry-types";
+import { PersistentSurfaceView } from "./surface/PersistentSurfaceView";
+import { SurfaceMetricsStrip } from "./surface/SurfaceMetricsStrip";
+import { inspectorGridFromSurfaceData, lineageFromEnvelope } from "./surface/SurfaceInspector";
+import { CsvImportedSurface } from "./surface/CsvImportedSurface";
+import { ovdvSurfaceData } from "./surface/ovdv-surface";
 
 interface SurfaceRow {
   tenor?: string;
@@ -97,9 +111,13 @@ interface OVDVPayload {
   delta_buckets?: string[];
   methodology?: string;
   warnings?: string[];
-  atm_vol_pct?: number;
+  atm_vol_pct?: number | null;
+  /** The 1M anchor; null when no 1M tenor is in the window (never a neighbour's value). */
+  atm_1m_vol_pct?: number | null;
   risk_reversal_25d_pct?: number;
   butterfly_25d_pct?: number;
+  /** The realized-vol history window the backend applied (see ovdv_history_request). */
+  history?: OvdvAppliedHistory;
 }
 
 const PAIRS = [
@@ -114,6 +132,11 @@ const PAIR_IDS = PAIRS.map((p) => p.id);
 
 // Canonical delta order across the smile (puts -> ATM -> calls).
 const DELTA_ORDER = ["10P", "25P", "ATM", "25C", "10C"];
+/** A one-tenor or one-delta grid is a curve: 3D and heat stay listed but disabled, with the reason. */
+const CURVE_GRID_REASONS: Partial<Record<"3d" | "heat", string>> = {
+  "3d": "Needs at least 2 tenors and 2 deltas; this grid is a single curve.",
+  heat: "Heat needs at least 2 tenors and 2 deltas; this grid is a single curve.",
+};
 const REFRESH_MS = 60_000;
 
 export function OVDVPane({ code }: FunctionPaneProps) {
@@ -126,10 +149,88 @@ export function OVDVPane({ code }: FunctionPaneProps) {
   // the effect below and is deliberately NOT part of the fetch params: a
   // changing param key would re-key useFunction and flash the skeleton.
   const tick = useVisibilityTick(REFRESH_MS);
+  // A basket is typed for this visit only. OVDV draws one pair at a time, so a
+  // multi-pair basket is named as not supported rather than averaged.
+  const [basketDraft, setBasketDraft] = useState("");
+
+  // Control strip: generated from the OVDV seed manifest. Until the manifest
+  // loads there is no strip, so no control value is invented or sent.
+  const manifest = useManifest(code);
+  const strip = useMemo(() => ovdvStripFromManifest(manifest), [manifest]);
+  const stripBy = useMemo(() => {
+    const map: Partial<Record<string, OvdvStripControl>> = {};
+    for (const c of strip) map[c.name] = c;
+    return map;
+  }, [strip]);
+  const seedStrike =
+    typeof stripBy.strike_window_pct?.seedDefault === "number"
+      ? stripBy.strike_window_pct.seedDefault
+      : null;
+  const seedIv =
+    typeof stripBy.iv_method?.seedDefault === "string" ? stripBy.iv_method.seedDefault : null;
+  const [dteMin, setDteMin] = useState("");
+  const [dteMax, setDteMax] = useState("");
+  // Optional 25Δ quotes: typed by the user, never seeded. Blank means not quoted.
+  const [rrText, setRrText] = useState("");
+  const [bfText, setBfText] = useState("");
+  const [storedStrike, setStrike] = usePersistentNumber("showme.ovdv.strike-window", 0);
+  const [storedIv, setIvMethod] = usePersistentString("showme.ovdv.iv-method", "realized_stdev");
+  // Period: the realized-vol history window. The lookback presets and seed default come
+  // from the seed; the start and end dates are typed per visit and never seeded.
+  const lookbackSpec = useMemo(() => ovdvLookbackFromSeed(manifest), [manifest]);
+  const [storedLookback, setStoredLookback] = usePersistentString(
+    "showme.ovdv.lookback",
+    lookbackSpec.seedDefault ?? "",
+  );
+  const [periodStart, setPeriodStart] = useState("");
+  const [periodEnd, setPeriodEnd] = useState("");
+  // A stored preset the seed no longer offers falls back to the seed default.
+  const lookbackValue =
+    lookbackSpec.options.length === 0 || lookbackSpec.options.includes(storedLookback)
+      ? storedLookback
+      : (lookbackSpec.seedDefault ?? storedLookback);
+  const periodValues: OvdvPeriodValues = {
+    lookback: lookbackValue,
+    start: periodStart,
+    end: periodEnd,
+  };
+  const ivOptions = stripBy.iv_method?.options ?? [];
+  // A stored method the seed no longer offers falls back to the seed default.
+  const ivValue =
+    ivOptions.length === 0 || ivOptions.includes(storedIv) ? storedIv : (seedIv ?? storedIv);
+  const controlValues: OvdvControlValues = {
+    dteMin,
+    dteMax,
+    strikeWindowPct: storedStrike,
+    ivMethod: ivValue,
+  };
+  // Only a value that differs from the seed (or a bound the user typed) is sent.
+  // Written as a literal plus per-control writes so the pane-params extractor
+  // can read every key. useFunction keys its fetch on a stable stringify.
+  const requestParams: Record<string, string | number> = { pair };
+  const dteMinValue = parseDteField(controlValues.dteMin);
+  const dteMaxValue = parseDteField(controlValues.dteMax);
+  if (dteMinValue != null) requestParams.dte_min = dteMinValue;
+  if (dteMaxValue != null) requestParams.dte_max = dteMaxValue;
+  if (seedStrike != null && controlValues.strikeWindowPct !== seedStrike) {
+    requestParams.strike_window_pct = controlValues.strikeWindowPct;
+  }
+  if (seedIv != null && controlValues.ivMethod !== seedIv) {
+    requestParams.iv_method = controlValues.ivMethod;
+  }
+  // The Period row: a lookback the seed default does not cover, or a typed start/end date.
+  const periodParams = ovdvPeriodRequestParams(periodValues, lookbackSpec.seedDefault);
+  if (periodParams.lookback !== undefined) requestParams.lookback = periodParams.lookback;
+  if (periodParams.start_date !== undefined) requestParams.start_date = periodParams.start_date;
+  if (periodParams.end_date !== undefined) requestParams.end_date = periodParams.end_date;
+  const rrValue = parseOptionalNumber(rrText);
+  const bfValue = parseOptionalNumber(bfText);
+  if (rrValue != null) requestParams.risk_reversal_25d = rrValue;
+  if (bfValue != null) requestParams.butterfly_25d = bfValue;
 
   const { state, data, error, refetch } = useFunction<unknown>({
     code,
-    params: { pair },
+    params: requestParams,
   });
   useEffect(() => {
     if (tick === 0) return;
@@ -214,7 +315,7 @@ export function OVDVPane({ code }: FunctionPaneProps) {
     return out;
   }, [payload.cards]);
 
-  const cardVal = (key: string, topLevel?: number): number | undefined =>
+  const cardVal = (key: string, topLevel?: number | null): number | undefined =>
     cardLookup[key] ?? toNum(topLevel);
 
   const dataMode = payload.data_mode ?? payload.source_mode ?? "modeled";
@@ -282,110 +383,31 @@ export function OVDVPane({ code }: FunctionPaneProps) {
   const bf = smileQuoted
     ? cardVal("butterfly_25d_pct", payload.butterfly_25d_pct)
     : undefined;
-  const atmQuote = cardVal("atm_vol_pct", payload.atm_vol_pct) ?? frontAtm;
+  // The 1M anchor. The backend reports it as null when no 1M tenor is in the window, so a
+  // neighbouring tenor is never shown under the "1M" label. Older payloads without the key
+  // keep the previous card lookup.
+  const atmQuote =
+    "atm_1m_vol_pct" in payload
+      ? toNum(payload.atm_1m_vol_pct)
+      : (cardVal("atm_vol_pct", payload.atm_vol_pct) ?? frontAtm);
 
-  /* ── roving-focus surface grid ─────────────────────────────────────── */
+  /* ── surface model (shared SurfaceView) ───────────────────────────── */
 
-  const atmCol = Math.max(0, deltas.indexOf("ATM"));
-  const fallbackCell = useMemo(
-    () => ({ r: 0, c: atmCol }),
-    [atmCol],
+  const surfaceData = useMemo(
+    () =>
+      ovdvSurfaceData({
+        rows: surface,
+        tenors,
+        deltas,
+        basis: payload.vol_source === "live_realized_vol" ? "realized, % vol" : "user-quoted, % vol",
+      }),
+    [surface, tenors, deltas, payload.vol_source],
   );
-  const [activePref, setActivePref] = useState<{ r: number; c: number } | null>(null);
-  const activeCell = activePref ?? fallbackCell;
-  // Keep the active cell inside the current bounds after a payload swap.
-  useEffect(() => {
-    setActivePref((a) => {
-      if (!a) return a;
-      const r = Math.min(a.r, Math.max(0, tenors.length - 1));
-      const c = Math.min(a.c, Math.max(0, deltas.length - 1));
-      return r === a.r && c === a.c ? a : { r, c };
-    });
-  }, [tenors.length, deltas.length]);
 
-  const tableRef = useRef<HTMLTableElement>(null);
-  // R3-N2: a ragged surface could leave the roving tab stop on an empty cell
-  // (empty cells render no HeatCell → zero tab stops). Snap the effective
-  // active cell to the first present cell when the preferred one has no value.
-  const effectiveActiveCell = useMemo(() => {
-    const has = (r: number, c: number) => {
-      const t = tenors[r];
-      const d = deltas[c];
-      return t != null && d != null && Number.isFinite(cellMap.get(t)?.get(d) as number);
-    };
-    if (has(activeCell.r, activeCell.c)) return activeCell;
-    for (let r = 0; r < tenors.length; r += 1) {
-      for (let c = 0; c < deltas.length; c += 1) {
-        if (has(r, c)) return { r, c };
-      }
-    }
-    return activeCell;
-  }, [activeCell, tenors, deltas, cellMap]);
   // FIX R2-#2: the term sparkline must fill its panel. The kit Sparkline
   // takes a pixel width, so we measure the panel (ResizeObserver) instead of
   // hard-coding 280px (~18% of the card on a desktop viewport).
   const [termRef, termWidth] = useMeasuredWidth<HTMLDivElement>(280);
-  const moveActiveCell = useCallback(
-    (r: number, c: number) => {
-      const next = {
-        r: Math.max(0, Math.min(tenors.length - 1, r)),
-        c: Math.max(0, Math.min(deltas.length - 1, c)),
-      };
-      setActivePref(next);
-      // The kit `HeatCell` button owns the roving tab stop (FIX R1-F2); the
-      // wrapper <td> is not focusable anymore.
-      const el = tableRef.current?.querySelector<HTMLElement>(
-        `[data-cell="${next.r}-${next.c}"] .showme-heat-cell`,
-      );
-      el?.focus();
-    },
-    [tenors.length, deltas.length],
-  );
-
-  const onCellKeyDown = useCallback(
-    (e: ReactKeyboardEvent<HTMLTableCellElement>, r: number, c: number) => {
-      switch (e.key) {
-        case "ArrowDown":
-          e.preventDefault();
-          moveActiveCell(r + 1, c);
-          break;
-        case "ArrowUp":
-          e.preventDefault();
-          moveActiveCell(r - 1, c);
-          break;
-        case "ArrowRight":
-          e.preventDefault();
-          moveActiveCell(r, c + 1);
-          break;
-        case "ArrowLeft":
-          e.preventDefault();
-          moveActiveCell(r, c - 1);
-          break;
-        case "Home":
-          e.preventDefault();
-          moveActiveCell(r, 0);
-          break;
-        case "End":
-          e.preventDefault();
-          moveActiveCell(r, deltas.length - 1);
-          break;
-        default:
-          break;
-      }
-    },
-    [deltas.length, moveActiveCell],
-  );
-
-  const activeVol = cellMap.get(tenors[activeCell.r] ?? "")?.get(
-    deltas[activeCell.c] ?? "",
-  );
-  const readout =
-    tenors.length && deltas.length
-      ? `${tenors[activeCell.r]} × ${deltas[activeCell.c]} · ${fmtPct(activeVol)}`
-      : "—";
-
-  const heatSpan = volStats.max - volStats.min;
-
   const csvColumns = useMemo<GridCsvColumn<SurfaceRow>[]>(
     () => [
       { key: "tenor", header: "Tenor", value: (r) => r.tenor ?? "" },
@@ -427,6 +449,27 @@ export function OVDVPane({ code }: FunctionPaneProps) {
                 onChange={(next) => setPair(next as PairId)}
                 title="Currency pair"
               />
+              <label style={{ display: "inline-flex", gap: 6, alignItems: "center" }}>
+                <span className="u-text-mute">Basket</span>
+                <input
+                  aria-label="Basket symbols"
+                  type="text"
+                  placeholder="e.g. EURUSD, GBPUSD"
+                  value={basketDraft}
+                  onChange={(e) => setBasketDraft(e.target.value)}
+                  style={{
+                    width: 150,
+                    fontFamily: "var(--font-mono)",
+                    fontSize: "var(--font-size-2xs)",
+                    fontVariantNumeric: "tabular-nums",
+                    color: "var(--text-display)",
+                    background: "var(--surface-2)",
+                    border: "1px solid var(--border-card)",
+                    borderRadius: "var(--radius-sm)",
+                    padding: "4px 6px",
+                  }}
+                />
+              </label>
               <button
                 type="button"
                 className="btn btn--ghost"
@@ -441,11 +484,45 @@ export function OVDVPane({ code }: FunctionPaneProps) {
                 state={state}
                 status={statusOverride ?? payload.data_mode}
               />
-              <RefreshButton loading={state === "loading"} onClick={refetch} />
+
             </FunctionControlGroup>
           }
         />
         <PaneBody>
+          {strip.length > 0 ? (
+            <>
+            <OvdvPeriodRow
+              options={lookbackSpec.options}
+              values={periodValues}
+              seedLookback={lookbackSpec.seedDefault}
+              appliedCaption={payload.history ? ovdvAppliedPeriodCaption(payload.history) : null}
+              onLookback={setStoredLookback}
+              onStart={setPeriodStart}
+              onEnd={setPeriodEnd}
+            />
+            <OvdvControlStrip
+              controls={strip}
+              dteMin={dteMin}
+              dteMax={dteMax}
+              onDteMin={setDteMin}
+              onDteMax={setDteMax}
+              strike={storedStrike}
+              seedStrike={seedStrike}
+              onStrike={setStrike}
+              iv={ivValue}
+              seedIv={seedIv}
+              onIv={setIvMethod}
+              rr={rrText}
+              bf={bfText}
+              onRr={setRrText}
+              onBf={setBfText}
+            />
+            </>
+          ) : (
+            <p className="u-text-mute" style={tinyNote} data-testid="ovdv-strip-pending">
+              Controls appear once the OVDV seed manifest loads.
+            </p>
+          )}
           <PaneState
             state={state}
             error={error}
@@ -453,7 +530,11 @@ export function OVDVPane({ code }: FunctionPaneProps) {
             emptyTitle={
               statusOverride === "provider_unavailable"
                 ? "Vol surface provider unavailable"
-                : "No vol surface"
+                : statusOverride === "input_error"
+                  ? "Check the OVDV controls"
+                  : statusOverride === "no_tenors_in_range"
+                    ? "No tenor inside the DTE window"
+                    : "No vol surface"
             }
             emptyBody={
               providerReason ? (
@@ -516,7 +597,7 @@ export function OVDVPane({ code }: FunctionPaneProps) {
               <StatCard
                 label="ATM vol (1M)"
                 value={fmtPct(atmQuote)}
-                caption="realized-vol anchor"
+                caption={atmQuote == null ? "no 1M tenor in window" : "realized-vol anchor"}
                 tone="neutral"
               />
               <StatCard
@@ -549,6 +630,24 @@ export function OVDVPane({ code }: FunctionPaneProps) {
               />
             </section>
 
+            {basketNotice(parseBasket(basketDraft), payload.pair ?? pair, "OVDV") ? (
+              <div
+                data-testid="ovdv-basket-unsupported"
+                role="status"
+                style={{
+                  border: "1px solid color-mix(in srgb, var(--warn) 40%, transparent)",
+                  background: "var(--warn-soft)",
+                  borderRadius: "var(--radius-sm)",
+                  padding: "9px 10px",
+                  fontSize: "var(--font-size-md)",
+                }}
+              >
+                <strong className="u-text-warn">Basket not supported for this surface</strong>{" "}
+                <span className="u-text-secondary">
+                  {basketNotice(parseBasket(basketDraft), payload.pair ?? pair, "OVDV")}
+                </span>
+              </div>
+            ) : null}
             <section aria-label="FX vol surface grid" style={surfaceSection}>
               <div style={sectionHead}>
                 <span style={sectionLabel}>{surfaceHeadLabel}</span>
@@ -556,84 +655,54 @@ export function OVDVPane({ code }: FunctionPaneProps) {
                   {fmtPct(volStats.min)} – {fmtPct(volStats.max)}
                 </span>
               </div>
-              <table
-                ref={tableRef}
-                role="grid"
-                aria-label="OVDV vol surface grid"
-                aria-rowcount={tenors.length + 1}
-                aria-colcount={deltas.length + 1}
-                style={tableStyle}
-              >
-                <thead>
-                  <tr>
-                    <th scope="col" style={cornerHeadStyle} aria-label="Tenor" />
-                    {deltas.map((delta, c) => (
-                      <th
-                        key={delta}
-                        scope="col"
-                        aria-colindex={c + 2}
-                        style={colHeadStyle}
-                      >
-                        {delta}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {tenors.map((tenor, r) => (
-                    <tr key={tenor}>
-                      <th scope="row" style={rowHeadStyle}>
-                        {tenor}
-                      </th>
-                      {deltas.map((delta, c) => {
-                        const vol = cellMap.get(tenor)?.get(delta);
-                        const isActive =
-                          effectiveActiveCell.r === r && effectiveActiveCell.c === c;
-                        return (
-                          <td
-                            key={delta}
-                            data-cell={`${r}-${c}`}
-                            aria-colindex={c + 2}
-                            onFocus={() => setActivePref({ r, c })}
-                            onKeyDown={(e) => onCellKeyDown(e, r, c)}
-                            style={{
-                              ...cellStyle,
-                              outline: isActive
-                                ? "1px solid var(--accent)"
-                                : "none",
-                              outlineOffset: -1,
-                            }}
-                          >
-                            {vol == null || !Number.isFinite(vol) ? (
-                              <span style={emptyCellStyle}>—</span>
-                            ) : (
-                              <HeatCell
-                                value={heatValue(vol, volStats.min, heatSpan)}
-                                range={1}
-                                size={32}
-                                label={vol.toFixed(2)}
-                                tabIndex={isActive ? 0 : -1}
-                                ariaLabel={`${tenor} × ${delta} vol ${vol.toFixed(2)} percent`}
-                                onClick={() => setActivePref({ r, c })}
-                              />
-                            )}
-                          </td>
-                        );
-                      })}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              <div style={readoutRow}>
-                <span
-                  data-testid="ovdv-readout"
-                  aria-live="polite"
-                  style={readoutStyle}
-                >
-                  {readout}
-                </span>
-              </div>
+              {surfaceData ? (
+                <PersistentSurfaceView
+                  storageKey="showme.ovdv.surface-view"
+                  data={surfaceData}
+                  unsupported={tenors.length > 1 && deltas.length > 1 ? undefined : CURVE_GRID_REASONS}
+                  title="Tenor × delta vol"
+                  subtitle={`${tenors.length} tenors · ${deltas.length} deltas · ${payload.pair ?? pair}`}
+                  height={260}
+                  source={sources}
+                  asOf={payload.as_of ?? null}
+                  note="A quote missing from the payload is a gap (—), never zero."
+                  exportName={`ovdv-${payload.pair ?? pair}`}
+                  testId="ovdv-surface"
+                  inspector={{
+                    payload,
+                    grid: inspectorGridFromSurfaceData(surfaceData),
+                    exportName: `ovdv-${payload.pair ?? pair}`,
+                    testId: "ovdv",
+                    lineage: lineageFromEnvelope({
+                      sources: data?.sources,
+                      sourceLabel: sources,
+                      asOf: payload.as_of ?? null,
+                      ok: !statusOverride,
+                      reason: providerReason,
+                      elapsedMs: data?.elapsed_ms ?? null,
+                      grid: inspectorGridFromSurfaceData(surfaceData),
+                    }),
+                    summary: [
+                      { label: "Pair", value: payload.pair ?? pair },
+                      { label: "Source", value: sources },
+                      { label: "As of", value: payload.as_of ?? "—" },
+                      { label: "Tenors", value: tenors.length },
+                      { label: "Deltas", value: deltas.length },
+                    ],
+                  }}
+                />
+              ) : (
+                <span style={emptyCellStyle}>—</span>
+              )}
+              {surfaceData ? <SurfaceMetricsStrip z={surfaceData.z} unit="%" /> : null}
             </section>
+
+            <CsvImportedSurface
+              schema="ovdv"
+              axes={{ xLabel: "Delta", yLabel: "Tenor (days)", zLabel: "Skew", unit: "vol pts" }}
+              title="Imported option vol delta surface"
+              testId="ovdv-csv"
+            />
 
             <section aria-label="ATM term structure" style={termSection}>
               <div style={sectionHead}>
@@ -692,6 +761,254 @@ export function OVDVPane({ code }: FunctionPaneProps) {
   );
 }
 
+interface OvdvControlStripProps {
+  controls: OvdvStripControl[];
+  rr: string;
+  bf: string;
+  onRr: (value: string) => void;
+  onBf: (value: string) => void;
+  dteMin: string;
+  dteMax: string;
+  onDteMin: (value: string) => void;
+  onDteMax: (value: string) => void;
+  strike: number;
+  seedStrike: number | null;
+  onStrike: (value: number) => void;
+  iv: string;
+  seedIv: string | null;
+  onIv: (value: string) => void;
+}
+
+interface OvdvPeriodRowProps {
+  options: string[];
+  values: OvdvPeriodValues;
+  seedLookback: string | null;
+  /** The window the last response applied (backend payload); null until a response arrives. */
+  appliedCaption: string | null;
+  onLookback: (value: string) => void;
+  onStart: (value: string) => void;
+  onEnd: (value: string) => void;
+}
+
+/**
+ * The Period row: lookback presets from the seed plus an optional start and end date.
+ * A date range overrides the lookback (the caption says so). Clearing returns to the lookback.
+ * The caption states the applied window from the response; before one arrives it describes the request.
+ */
+function OvdvPeriodRow({
+  options,
+  values,
+  seedLookback,
+  appliedCaption,
+  onLookback,
+  onStart,
+  onEnd,
+}: OvdvPeriodRowProps) {
+  const datesSet = values.start !== "" || values.end !== "";
+  return (
+    <div role="group" aria-label="Period" data-testid="ovdv-period-row" style={stripWrap}>
+      <div style={stripRow}>
+        <div style={fieldStyle}>
+          <span style={sectionLabel}>Period</span>
+          <span className="u-text-mute" style={captionStyle} data-testid="ovdv-period-caption">
+            {appliedCaption ?? ovdvPeriodCaption(values, seedLookback)}
+          </span>
+          {options.length > 0 ? (
+            <SegmentedControl<string>
+              label=""
+              title="Lookback"
+              value={values.lookback}
+              options={options.map((o) => ({ value: o, label: ovdvLookbackLabel(o) }))}
+              onChange={onLookback}
+            />
+          ) : null}
+        </div>
+        <label style={fieldStyle}>
+          <span style={sectionLabel}>Start date</span>
+          <input
+            type="date"
+            aria-label="Start date"
+            value={values.start}
+            max={isIsoDay(values.end) ? values.end : undefined}
+            onChange={(e) => onStart(e.target.value)}
+            style={inputStyle}
+          />
+        </label>
+        <label style={fieldStyle}>
+          <span style={sectionLabel}>End date</span>
+          <input
+            type="date"
+            aria-label="End date"
+            value={values.end}
+            min={isIsoDay(values.start) ? values.start : undefined}
+            onChange={(e) => onEnd(e.target.value)}
+            style={inputStyle}
+          />
+        </label>
+        {datesSet ? (
+          <button
+            type="button"
+            onClick={() => {
+              onStart("");
+              onEnd("");
+            }}
+            style={clearDatesStyle}
+          >
+            Clear dates
+          </button>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+const clearDatesStyle: CSSProperties = {
+  alignSelf: "flex-end",
+  background: "none",
+  border: "none",
+  color: "var(--accent)",
+  cursor: "pointer",
+  font: "inherit",
+  padding: "4px 0",
+};
+
+/**
+ * The OVDV control strip. Every label, help text, option list, bound and seed
+ * default comes from the seed manifest; the caption on each control states
+ * whether its value is the seed default or the user's choice.
+ */
+function OvdvControlStrip({
+  controls,
+  rr,
+  bf,
+  onRr,
+  onBf,
+  dteMin,
+  dteMax,
+  onDteMin,
+  onDteMax,
+  strike,
+  seedStrike,
+  onStrike,
+  iv,
+  seedIv,
+  onIv,
+}: OvdvControlStripProps) {
+  const ivControl = controls.find((c) => c.name === "iv_method");
+  return (
+    <div style={stripWrap}>
+      <div role="group" aria-label="Surface controls" data-testid="ovdv-control-strip" style={stripRow}>
+        {controls.map((c) => {
+          if (c.name === "dte_min" || c.name === "dte_max") {
+            const isMin = c.name === "dte_min";
+            const value = isMin ? dteMin : dteMax;
+            return (
+              <label key={c.name} style={fieldStyle}>
+                <span style={sectionLabel}>{c.label}</span>
+                <span className="u-text-mute" style={captionStyle}>
+                  {dteCaption(value, isMin ? "min" : "max")}
+                </span>
+                <input
+                  type="number"
+                  aria-label={c.label}
+                  title={c.description}
+                  min={c.min ?? undefined}
+                  max={c.max ?? undefined}
+                  step={c.step ?? undefined}
+                  placeholder="none"
+                  value={value}
+                  onChange={(e) => (isMin ? onDteMin : onDteMax)(e.target.value)}
+                  style={inputStyle}
+                />
+              </label>
+            );
+          }
+          if (c.name === "strike_window_pct") {
+            const min = c.min ?? 0;
+            const max = c.max ?? 100;
+            return (
+              <label key={c.name} style={fieldStyle}>
+                <span style={sectionLabel}>{c.label}</span>
+                <span className="u-text-mute" style={captionStyle}>
+                  {seedStrike == null
+                    ? `${strike}% (you)`
+                    : strikeCaption(strike, seedStrike)}
+                </span>
+                <input
+                  type="number"
+                  aria-label={c.label}
+                  title={c.description}
+                  min={min}
+                  max={max}
+                  step={c.step ?? undefined}
+                  value={strike}
+                  onChange={(e) => {
+                    // A cleared field is not 0: keep the last value until a number is typed.
+                    if (e.target.value.trim() === "") return;
+                    const n = Number(e.target.value);
+                    if (Number.isFinite(n)) onStrike(Math.min(max, Math.max(min, n)));
+                  }}
+                  style={inputStyle}
+                />
+              </label>
+            );
+          }
+          if (c.name === "risk_reversal_25d" || c.name === "butterfly_25d") {
+            const isRr = c.name === "risk_reversal_25d";
+            const value = isRr ? rr : bf;
+            return (
+              <label key={c.name} style={fieldStyle}>
+                <span style={sectionLabel}>{c.label}</span>
+                <span className="u-text-mute" style={captionStyle}>
+                  {quoteCaption(value)}
+                </span>
+                <input
+                  type="number"
+                  aria-label={c.label}
+                  title={c.description}
+                  min={c.min ?? undefined}
+                  max={c.max ?? undefined}
+                  step={c.step ?? undefined}
+                  placeholder="not quoted"
+                  value={value}
+                  onChange={(e) => (isRr ? onRr : onBf)(e.target.value)}
+                  style={inputStyle}
+                />
+              </label>
+            );
+          }
+          return (
+            <label key={c.name} style={fieldStyle}>
+              <span style={sectionLabel}>{c.label}</span>
+              <span className="u-text-mute" style={captionStyle}>
+                {seedIv == null ? `${ovdvOptionLabel("iv_method", iv)} (you)` : ivCaption(iv, seedIv)}
+              </span>
+              <select
+                aria-label={c.label}
+                title={c.description}
+                value={iv}
+                onChange={(e) => onIv(e.target.value)}
+                style={inputStyle}
+              >
+                {c.options.map((o) => (
+                  <option key={o} value={o}>
+                    {ovdvOptionLabel("iv_method", o)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          );
+        })}
+      </div>
+      {ivControl ? (
+        <p className="u-text-mute" style={tinyNote} data-testid="ovdv-iv-method-note">
+          {ivControl.description}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 function toNum(v: unknown): number | undefined {
   if (typeof v === "number" && Number.isFinite(v)) return v;
   if (typeof v === "string") {
@@ -699,17 +1016,6 @@ function toNum(v: unknown): number | undefined {
     if (Number.isFinite(n)) return n;
   }
   return undefined;
-}
-
-/**
- * FIX R2-#4: map the real IV into the kit's [0,1] intensity scale with a
- * visible floor. The old `vol - min` mapped the cheapest cell to exactly 0,
- * which `intensityToken` paints `transparent` — one present cell lost its
- * heat encoding. Floor at 0.2 keeps every present cell in `--heat-pos-1..5`.
- */
-function heatValue(vol: number, min: number, span: number): number {
-  if (!(span > 1e-9)) return 0.8;
-  return 0.2 + 0.8 * ((vol - min) / span);
 }
 
 /**
@@ -790,41 +1096,10 @@ const sectionLabel: CSSProperties = {
   textTransform: "uppercase",
 };
 
-const tableStyle: CSSProperties = {
-  borderCollapse: "collapse",
-  width: "max-content",
-  fontFamily: "var(--font-mono)",
-};
 
-const colHeadStyle: CSSProperties = {
-  padding: "4px 8px",
-  fontSize: "var(--font-size-xs)",
-  letterSpacing: "var(--tracking-label)",
-  color: "var(--text-mute)",
-  fontWeight: 400,
-  textAlign: "center",
-  borderBottom: "1px solid var(--border-strong)",
-};
 
-const cornerHeadStyle: CSSProperties = {
-  ...colHeadStyle,
-  textAlign: "left",
-  paddingLeft: 0,
-};
 
-const rowHeadStyle: CSSProperties = {
-  padding: "2px 10px 2px 0",
-  fontSize: "var(--font-size-sm)",
-  color: "var(--text-display)",
-  fontWeight: 600,
-  textAlign: "left",
-  whiteSpace: "nowrap",
-};
 
-const cellStyle: CSSProperties = {
-  padding: 1,
-  lineHeight: 0,
-};
 
 const emptyCellStyle: CSSProperties = {
   color: "var(--text-mute)",
@@ -832,19 +1107,7 @@ const emptyCellStyle: CSSProperties = {
   fontSize: "var(--font-size-xs)",
 };
 
-const readoutRow: CSSProperties = {
-  display: "flex",
-  alignItems: "center",
-  minHeight: 16,
-};
 
-const readoutStyle: CSSProperties = {
-  color: "var(--text-secondary)",
-  fontFamily: "var(--font-mono)",
-  fontVariantNumeric: "tabular-nums",
-  fontSize: "var(--font-size-2xs)",
-  letterSpacing: "0.04em",
-};
 
 const noticeStyle: CSSProperties = {
   border: "1px solid color-mix(in srgb, var(--warn) 40%, transparent)",
@@ -863,6 +1126,48 @@ const reasonClampStyle: CSSProperties = {
   WebkitBoxOrient: "vertical",
   overflow: "hidden",
   wordBreak: "break-word",
+};
+
+const stripWrap: CSSProperties = {
+  display: "grid",
+  gap: 4,
+  minWidth: 0,
+};
+
+const stripRow: CSSProperties = {
+  display: "flex",
+  flexWrap: "wrap",
+  gap: 14,
+  alignItems: "flex-end",
+};
+
+const fieldStyle: CSSProperties = {
+  display: "grid",
+  gap: 4,
+  minWidth: 0,
+};
+
+const captionStyle: CSSProperties = {
+  fontFamily: "var(--font-mono)",
+  fontSize: "var(--font-size-2xs)",
+  fontVariantNumeric: "tabular-nums",
+};
+
+const inputStyle: CSSProperties = {
+  width: 130,
+  fontFamily: "var(--font-mono)",
+  fontSize: "var(--font-size-2xs)",
+  fontVariantNumeric: "tabular-nums",
+  color: "var(--text-display)",
+  background: "var(--surface-2)",
+  border: "1px solid var(--border-card)",
+  borderRadius: "var(--radius-sm)",
+  padding: "4px 6px",
+};
+
+const tinyNote: CSSProperties = {
+  margin: 0,
+  fontSize: "var(--font-size-2xs)",
 };
 
 const measureWrap: CSSProperties = {

@@ -27,11 +27,7 @@ import {
   type GridCsvColumn,
 } from "@/design-system/grid-csv";
 import { useFunction } from "@/lib/useFunction";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
 
 interface ISINMatch {
@@ -425,12 +421,7 @@ export function ISINPane({ code, symbol }: FunctionPaneProps) {
               ) : (
                 <LoadStatePill state={state} status={status} />
               )}
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                disabled={lookup.length === 0}
-                title="Re-run OpenFIGI lookup"
-              />
+
             </FunctionControlGroup>
           }
         />

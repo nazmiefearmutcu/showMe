@@ -32,13 +32,20 @@ import {
 import { useFunction } from "@/lib/useFunction";
 import { useUtcStamp } from "@/lib/useUtcStamp";
 import { useVisibilityTick } from "@/lib/useVisibilityTick";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
+import type { ObsPoint } from "./ECST-model";
+import {
+  ExportButtons,
+  LatestChangeCards,
+  OfflineBanner,
+  ProvenanceLine,
+  isCachedPayload,
+  useLastGood,
+  withCellSource,
+} from "./macro-panel-kit";
+import type { GridCsvColumn } from "@/design-system/grid-csv";
 
 interface WIRPRow {
   central_bank?: string;
@@ -194,12 +201,14 @@ export function WIRPPane({ code }: FunctionPaneProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- tick is the trigger
   }, [tick]);
 
+  // Offline: the last good payload stays on screen, labelled, until a live answer arrives.
+  const good = useLastGood<unknown>(state, data?.data, data?.fetched_at, JSON.stringify({ bank }));
   const payload = useMemo<WIRPPayload>(
     () =>
-      data?.data && typeof data.data === "object" && !Array.isArray(data.data)
-        ? (data.data as WIRPPayload)
+      good.shown && typeof good.shown === "object" && !Array.isArray(good.shown)
+        ? (good.shown as WIRPPayload)
         : {},
-    [data?.data],
+    [good.shown],
   );
 
   const rows = useMemo<WIRPRow[]>(
@@ -220,12 +229,15 @@ export function WIRPPane({ code }: FunctionPaneProps) {
 
   const utcStamp = useUtcStamp(tick);
 
+  const anchorAsOf = payload.anchor?.as_of ?? null;
   const cols = useMemo<DataGridColumn<WIRPRow>[]>(
-    () => [
+    () => withCellSource<WIRPRow>([
       {
         key: "date",
         header: "Meeting",
         width: 120,
+        sortable: true,
+        sortValue: (r) => r.date ?? null,
         render: (r) => <span style={dateCell}>{r.date ?? "—"}</span>,
       },
       {
@@ -273,11 +285,12 @@ export function WIRPPane({ code }: FunctionPaneProps) {
           );
         },
       },
-    ],
-    [],
+    ], (r) => ({ source: r.source_mode ?? sourceMode, asOf: anchorAsOf }), ["date"]),
+    [sourceMode, anchorAsOf],
   );
 
   const cards = Array.isArray(payload.cards) ? payload.cards : [];
+  const impliedObs = useMemo(() => impliedObservations(rows), [rows]);
   const lastImplied = lastImpliedBp(rows);
   const lastImpliedRow = [...rows].reverse().find(
     (r) => typeof r.implied_change_bp === "number" && Number.isFinite(r.implied_change_bp),
@@ -312,7 +325,7 @@ export function WIRPPane({ code }: FunctionPaneProps) {
                 </Pill>
               </span>
               <LoadStatePill state={state} />
-              <RefreshButton loading={state === "loading"} onClick={refetch} />
+
             </FunctionControlGroup>
           }
         />
@@ -325,9 +338,16 @@ export function WIRPPane({ code }: FunctionPaneProps) {
           />
         </div>
         <PaneBody>
+          <OfflineBanner
+            active={good.usingStoredCopy}
+            storedAt={good.storedAt}
+            hasStoredCopy={good.shown !== undefined}
+            onRetry={refetch}
+            testId="wirp-offline-banner"
+          />
           {state === "loading" || state === "idle" ? (
             <Skeleton height={300} />
-          ) : state === "error" ? (
+          ) : state === "error" && rows.length === 0 ? (
             <Empty title="Function error" body={error?.message ?? "—"} icon="!" />
           ) : rows.length === 0 ? (
             <div className="u-grid-gap-14">
@@ -381,6 +401,12 @@ export function WIRPPane({ code }: FunctionPaneProps) {
                   </ul>
                 </div>
               ) : null}
+              <LatestChangeCards
+                obs={impliedObs}
+                title="Implied move"
+                options={impliedCardOptions}
+                testId="wirp-latest-change"
+              />
               <section style={kpiGrid} aria-label="WIRP KPI ribbon">
                 {cards.length
                   ? cards.slice(0, 3).map((card, i) => (
@@ -437,12 +463,19 @@ export function WIRPPane({ code }: FunctionPaneProps) {
                   )}
                 </section>
               ) : null}
+              <div style={toolbarRowStyle}>
+                <span className="u-text-mute" style={toolbarHintStyle}>
+                  {rows.length} meetings · every row exports, not only this page
+                </span>
+                <ExportButtons base={`wirp-${bank.toLowerCase()}`} columns={WIRP_CSV_COLUMNS} rows={rows} />
+              </div>
               <DataGrid
                 columns={cols}
                 rows={rows}
                 rowKey={(r, i) => `${r.date ?? "row"}-${i}`}
                 density="compact"
                 ariaLabel="WIRP meeting probabilities"
+                pageSize={20}
               />
               {payload.methodology ? (
                 <div style={methodologyBox}>
@@ -454,6 +487,13 @@ export function WIRPPane({ code }: FunctionPaneProps) {
           )}
         </PaneBody>
         <PaneFooter>
+          <ProvenanceLine
+            source={data?.sources?.join(", ") || sourceMode}
+            asOf={impliedObs[impliedObs.length - 1]?.date ?? null}
+            fetchedAt={data?.fetched_at ?? null}
+            cached={isCachedPayload(payload, data?.metadata)}
+          />
+          <StatusDivider />
           <StatusSection label="provider" value={data?.sources?.join(", ") || sourceMode} />
           <StatusDivider />
           <StatusSection label="poll" value={`${REFRESH_MS / 1000}s`} />
@@ -486,6 +526,32 @@ function ProbBar({ value, tone }: { value: number; tone: string }) {
       <span style={{ ...probLabel, color: tone }}>{pct.toFixed(0)}%</span>
     </span>
   );
+}
+
+const toolbarRowStyle: CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  gap: 8,
+  flexWrap: "wrap",
+};
+const toolbarHintStyle: CSSProperties = { fontSize: 12 };
+const impliedCardOptions = { unit: "bp", digits: 1 } as const;
+
+const WIRP_CSV_COLUMNS: GridCsvColumn<WIRPRow>[] = [
+  { key: "date", header: "Meeting" },
+  { key: "cut_25bp", header: "Cut 25bp" },
+  { key: "hold", header: "Hold" },
+  { key: "hike_25bp", header: "Hike 25bp" },
+  { key: "implied_change_bp", header: "Implied change bp" },
+  { key: "source_mode", header: "Source mode" },
+];
+
+/** Implied change per meeting (bp) as observations, for the LATEST and CHG cards. */
+export function impliedObservations(rows: readonly WIRPRow[]): ObsPoint[] {
+  return rows
+    .filter((r) => typeof r.implied_change_bp === "number" && Number.isFinite(r.implied_change_bp) && !!r.date)
+    .map((r) => ({ date: String(r.date), value: r.implied_change_bp as number }));
 }
 
 const tabBarStyle: CSSProperties = {

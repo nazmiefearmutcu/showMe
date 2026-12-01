@@ -18,7 +18,99 @@ from showme.engine.core.base_data_source import DataKind, DataRequest
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import AssetClass, Instrument
 from showme.engine.functions.equity._common import EXCHANGE_LEGEND
+from showme.engine.functions.equity.des_overview import (
+    build_filings,
+    build_key_stats,
+    build_ownership,
+    build_sector_metrics,
+    build_short_interest,
+    build_verdicts,
+    now_iso,
+)
 from showme.engine.reference.symbol_registry import is_known_etf
+
+# DES overview blocks are built for operating and fund names; index, FX and commodity
+# instruments have no company statistics to read.
+_OVERVIEW_CLASSES = (AssetClass.EQUITY, AssetClass.ETF, AssetClass.FUND, AssetClass.REIT)
+# Filings are company (issuer) documents: only single-company equities and REITs.
+_FILINGS_CLASSES = (AssetClass.EQUITY, AssetClass.REIT)
+_FILINGS_TIMEOUT_S = 3.0
+# FINRA's settlement file is ~2 MB; the first pull after a cache miss can be slow.
+_FINRA_TIMEOUT_S = 12.0
+
+
+async def _filings_block(sec: Any, symbol: str, as_of: str) -> dict[str, Any]:
+    """SEC periodic filings for one issuer, or an explicit unavailable state."""
+    if sec is None:
+        return {
+            "status": "unavailable",
+            "source": "sec_edgar",
+            "as_of": as_of,
+            "groups": [],
+            "reason": "SEC EDGAR source is not configured.",
+        }
+    try:
+        cik = await asyncio.wait_for(sec.cik_for(symbol), timeout=_FILINGS_TIMEOUT_S)
+        if not cik:
+            return {
+                "status": "unavailable",
+                "source": "sec_edgar",
+                "as_of": as_of,
+                "groups": [],
+                "reason": "No SEC registrant (CIK) is listed for this symbol.",
+            }
+        rows = await asyncio.wait_for(
+            sec.recent_filings(cik, limit=300), timeout=_FILINGS_TIMEOUT_S
+        )
+    except Exception as exc:
+        return {
+            "status": "unavailable",
+            "source": "sec_edgar",
+            "as_of": as_of,
+            "groups": [],
+            "reason": f"SEC EDGAR did not answer: {str(exc) or type(exc).__name__}",
+        }
+    return build_filings(rows or [], cik=str(cik), as_of=as_of)
+
+
+async def _finra_short_lookup(deps: Any, instrument: Instrument) -> dict[str, Any] | None:
+    """FINRA settlement-dated short interest for an equity; None when not applicable."""
+    if instrument.asset_class is not AssetClass.EQUITY:
+        return None
+    source = getattr(deps, "finra_short_interest", None)
+    if source is None:
+        return {"status": "unavailable", "reason": "The FINRA short-interest source is not configured."}
+    try:
+        return await asyncio.wait_for(source.short_interest_for(instrument.symbol), timeout=_FINRA_TIMEOUT_S)
+    except Exception as exc:  # provider outage is reported, not hidden
+        return {"status": "unavailable",
+                "reason": f"The FINRA short-interest file did not answer: {str(exc) or type(exc).__name__}"}
+
+
+async def _attach_overview(
+    data: dict[str, Any],
+    raw: dict[str, Any],
+    deps: Any,
+    instrument: Instrument,
+) -> None:
+    """Attach key stats, short interest, ownership, verdicts, sector KPIs and filings to ``data``."""
+    as_of = now_iso()
+    data["key_stats"] = build_key_stats(raw, as_of=as_of)
+    finra = await _finra_short_lookup(deps, instrument)
+    data["short_interest"] = build_short_interest(raw, as_of=as_of, finra=finra)
+    ownership = build_ownership(raw, as_of=as_of)
+    if ownership is not None:
+        data["ownership"] = ownership
+    data["verdicts"] = build_verdicts(raw)
+    sector_block = build_sector_metrics(
+        raw, sector=data.get("sector"), industry=data.get("industry"), as_of=as_of
+    )
+    if sector_block is not None:
+        data["sector_metrics"] = sector_block
+    if instrument.asset_class in _FILINGS_CLASSES:
+        data["filings"] = await _filings_block(
+            getattr(deps, "sec_edgar", None), instrument.symbol, as_of
+        )
 
 # DES#4: Yahoo exchange codes the shared legend does not carry. SNP is the S&P index
 # exchange (for example ^GSPC). Kept here so the shared EXCHANGE_LEGEND is unchanged.
@@ -519,6 +611,8 @@ class DESFunction(BaseFunction):
         if isinstance(extras, dict):
             raw = extras.get("raw") if isinstance(extras.get("raw"), dict) else {}
         _promote_raw_fields(data, raw)
+        if raw and instrument.asset_class in _OVERVIEW_CLASSES and not is_crypto:
+            await _attach_overview(data, raw, self.deps, instrument)
         if extras is not None:
             # Preserve auxiliary extras (recommendations, upgrades_downgrades,
             # info_error) but always strip the heavy ``raw`` blob.

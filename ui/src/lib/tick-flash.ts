@@ -49,17 +49,23 @@ export function tickFlashClass(dir: TickDirection): string | null {
  * finite value. Equal values and first renders (no previous observation)
  * do not flash. The timer is cleaned up on unmount / re-trigger.
  */
-export function useTickFlash(price: number | null | undefined): TickDirection {
+export function useTickFlash(price: number | null | undefined, sourceKey?: string): TickDirection {
   const [flash, setFlash] = useState<TickDirection>(null);
   const prevRef = useRef<number | null | undefined>(price);
+  const sourceRef = useRef(sourceKey);
   useEffect(() => {
     const prev = prevRef.current;
     prevRef.current = price;
+    if (sourceRef.current !== sourceKey) {
+      sourceRef.current = sourceKey;
+      setFlash(null);
+      return undefined;
+    }
     const dir = tickDirection(prev, price);
     if (!dir) return undefined;
     setFlash(dir);
     const timer = window.setTimeout(() => setFlash(null), TICK_FLASH_MS);
     return () => window.clearTimeout(timer);
-  }, [price]);
+  }, [price, sourceKey]);
   return flash;
 }

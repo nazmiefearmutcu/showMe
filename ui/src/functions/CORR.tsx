@@ -18,12 +18,7 @@ import {
 } from "@/design-system";
 import { useFunction } from "@/lib/useFunction";
 import { formatMissing, formatNumber, formatPercent } from "@/lib/format";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-  SegmentedControl,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
 
 /** Off-diagonal pairs with fewer than this many overlapping observations are
@@ -206,7 +201,7 @@ export function CORRPane({ code }: FunctionPaneProps) {
   const [activeMetric, setActiveMetric] = useState<CorrMetric>("pearson");
 
   const params = useMemo(() => ({ ...query, impactor: true }), [query]);
-  const { state, data, error, refetch } = useFunction<CorrPayload>({
+  const { state, data, error } = useFunction<CorrPayload>({
     code,
     params,
   });
@@ -543,11 +538,7 @@ export function CORRPane({ code }: FunctionPaneProps) {
               >
                 CSV
               </button>
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                title="Refresh current CORR run"
-              />
+
             </FunctionControlGroup>
           }
         />

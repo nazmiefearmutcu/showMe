@@ -99,8 +99,9 @@ describe("PORT_OPT Portfolio Optimizer pane", () => {
     expect(screen.getAllByText("0.75").length).toBeGreaterThan(0);
     expect(screen.getByText("Max Sharpe Wt")).toBeInTheDocument();
     expect(screen.getAllByText("SPY").length).toBeGreaterThan(0);
-    // Weight matrix + mode summary.
-    expect(container.querySelectorAll("table").length).toBe(2);
+    // Weight matrix + per-asset risk contribution + mode summary (the risk table was added with decay/risk).
+    expect(container.querySelectorAll("table").length).toBe(3);
+    expect(screen.getByRole("table", { name: "PORT_OPT per-asset risk contribution" })).toBeInTheDocument();
     // Live payload → no disclosure badge.
     expect(screen.queryByTestId("portx-data-badge")).toBeNull();
   });

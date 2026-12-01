@@ -21,12 +21,7 @@ import {
 } from "@/design-system";
 import { useFunction } from "@/lib/useFunction";
 import { formatMissing } from "@/lib/format";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-  SegmentedControl,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 import { AwarenessUnavailable } from "./awareness/AwarenessUnavailable";
@@ -212,11 +207,7 @@ export function IPOPane({ code }: FunctionPaneProps) {
           trailing={
             <FunctionControlGroup>
               <LoadStatePill state={state} status={status} />
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                title="Refresh the IPO calendar"
-              />
+
             </FunctionControlGroup>
           }
         />

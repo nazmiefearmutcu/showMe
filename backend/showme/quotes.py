@@ -324,8 +324,17 @@ def _yahoo_v7_session() -> tuple[requests.Session | None, str | None]:
     return session, crumb
 
 
-def _fetch_yahoo_v7_bbo(symbol: str) -> dict[str, float]:
-    """Live bid/ask for one Yahoo symbol; ``{}`` on any failure."""
+# v7 quote fields that complete a chart quote: bid/ask plus the session open,
+# day high/low and the short name. Field names are the v7 quote response keys.
+_YF_V7_FIELDS = "bid,ask,regularMarketOpen,regularMarketDayHigh,regularMarketDayLow,shortName"
+
+
+def _fetch_yahoo_v7_bbo(symbol: str) -> dict[str, Any]:
+    """Live bid/ask, session open/high/low and short name for one Yahoo symbol.
+
+    Only fields the provider actually returned are present in the result; a
+    missing field is never filled with zero. ``{}`` on any failure.
+    """
     session, crumb = _yahoo_v7_session()
     if session is None or crumb is None:
         return {}
@@ -333,7 +342,7 @@ def _fetch_yahoo_v7_bbo(symbol: str) -> dict[str, float]:
     try:
         response = session.get(
             "https://query1.finance.yahoo.com/v7/finance/quote",
-            params={"symbols": provider_symbol, "crumb": crumb, "fields": "bid,ask"},
+            params={"symbols": provider_symbol, "crumb": crumb, "fields": _YF_V7_FIELDS},
             headers={"User-Agent": _YF_UA, "Accept": "application/json,text/plain,*/*"},
             timeout=4,
         )
@@ -342,14 +351,24 @@ def _fetch_yahoo_v7_bbo(symbol: str) -> dict[str, float]:
         result = ((payload.get("quoteResponse") or {}).get("result") or [None])[0] or {}
     except Exception:  # noqa: BLE001
         return {}
-    out: dict[str, float] = {}
-    bid = number(result.get("bid"))
-    ask = number(result.get("ask"))
-    if bid is not None:
-        out["bid"] = bid
-    if ask is not None:
-        out["ask"] = ask
+    out: dict[str, Any] = {}
+    for key, field in (
+        ("bid", "bid"),
+        ("ask", "ask"),
+        ("open", "regularMarketOpen"),
+        ("high", "regularMarketDayHigh"),
+        ("low", "regularMarketDayLow"),
+    ):
+        value = market_price(result.get(field))
+        if value is not None:
+            out[key] = value
+    name = result.get("shortName")
+    if isinstance(name, str) and name.strip():
+        out["name"] = name.strip()
     return out
+
+
+_YF_COMPLETING_KEYS = ("bid", "ask", "open", "high", "low", "name")
 
 
 def fetch_equity_quote_sync(symbol: str) -> dict[str, Any]:
@@ -358,10 +377,11 @@ def fetch_equity_quote_sync(symbol: str) -> dict[str, Any]:
         try:
             snapshot = provider(symbol)
             if snapshot.get("last") is not None:
-                if snapshot.get("bid") is None and snapshot.get("ask") is None:
+                if any(snapshot.get(k) is None for k in _YF_COMPLETING_KEYS):
                     bbo = _fetch_yahoo_v7_bbo(symbol)
-                    if bbo:
-                        snapshot.update(bbo)
+                    for key, value in bbo.items():
+                        if snapshot.get(key) is None:
+                            snapshot[key] = value
                 return snapshot
         except Exception as exc:  # noqa: BLE001
             attempts.append(f"{provider.__name__}: {str(exc) or type(exc).__name__}")
@@ -388,12 +408,15 @@ def _fetch_binance_quote(symbol: str) -> dict[str, Any]:
         volume=number(payload.get("volume")),
         bid=number(payload.get("bidPrice")),
         ask=number(payload.get("askPrice")),
+        # Binance's openPrice is the open of the rolling 24h window, not a session
+        # open, so it is not offered as the Open column (the column stays a gap).
+        open_price=None,
+        high=number(payload.get("highPrice")),
+        low=number(payload.get("lowPrice")),
         source="binance",
         provider_symbol=str(payload.get("symbol") or symbol).upper(),
         currency=split_crypto_symbol(symbol)[1],
         raw={
-            "high": number(payload.get("highPrice")),
-            "low": number(payload.get("lowPrice")),
             "quote_volume": number(payload.get("quoteVolume")),
         },
     )
@@ -569,6 +592,40 @@ def _prior_session_close(
     return prior[-1] if prior else None
 
 
+def _chart_session_open(
+    meta: dict[str, Any],
+    result: dict[str, Any],
+    timestamps: list[float | None],
+) -> float | None:
+    """Regular-session open of the current price's session.
+
+    The v8 chart meta carries ``regularMarketOpen`` only on some responses (a
+    recorded 1d response in ``tests/fixtures/yahoo`` does not). When it is absent
+    the open is the daily bar's ``open`` for the current session, identified by
+    the bar timestamp at or after ``currentTradingPeriod.regular.start``. A bar
+    from an earlier session is never used, and None is returned when the session
+    bar cannot be identified, so the value is never guessed or zero-filled.
+    """
+    direct = number(meta.get("regularMarketOpen"))
+    if direct is not None:
+        return direct
+    trading = meta.get("currentTradingPeriod") or {}
+    regular = trading.get("regular") if isinstance(trading, dict) else None
+    regular_start = number(regular.get("start")) if isinstance(regular, dict) else None
+    if regular_start is None:
+        return None
+    quote = (((result.get("indicators") or {}).get("quote") or [None])[0]) or {}
+    opens = [number(v) for v in quote.get("open") or []]
+    if len(opens) != len(timestamps):
+        return None
+    current = [
+        open_value
+        for ts, open_value in zip(timestamps, opens)
+        if ts is not None and ts >= regular_start and open_value is not None
+    ]
+    return current[0] if current else None
+
+
 def _fetch_yahoo_chart_quote(symbol: str) -> dict[str, Any]:
     provider_symbol = yahoo_symbol(symbol)
     response = requests.get(
@@ -611,6 +668,10 @@ def _fetch_yahoo_chart_quote(symbol: str) -> dict[str, Any]:
         volume=volume,
         bid=number(meta.get("bid")),
         ask=number(meta.get("ask")),
+        open_price=_chart_session_open(meta, result, timestamps),
+        high=number(meta.get("regularMarketDayHigh")),
+        low=number(meta.get("regularMarketDayLow")),
+        name=_clean_name(meta.get("shortName")),
         source="yahoo_chart",
         provider_symbol=provider_symbol,
         currency=meta.get("currency"),
@@ -680,6 +741,9 @@ def _fetch_yfinance_quote(symbol: str) -> dict[str, Any]:
         volume=number(get("last_volume")),
         bid=number(get("bid")),
         ask=number(get("ask")),
+        open_price=number(get("open")),
+        high=number(get("day_high")),
+        low=number(get("day_low")),
         source="yfinance_fast_info",
         provider_symbol=provider_symbol,
         currency=get("currency"),
@@ -712,6 +776,10 @@ def normalized_snapshot(
     provider_symbol: str,
     currency: Any,
     raw: dict[str, Any],
+    open_price: float | None = None,
+    high: float | None = None,
+    low: float | None = None,
+    name: str | None = None,
 ) -> dict[str, Any]:
     if last is None:
         raise QuoteFetchError(f"{source} returned no last price for {symbol}")
@@ -728,14 +796,35 @@ def normalized_snapshot(
         "change_pct": change_pct,
         "regularMarketChangePercent": change_pct,
         "volume": volume,
-        "bid": bid,
-        "ask": ask,
+        "bid": market_price(bid),
+        "ask": market_price(ask),
+        "open": market_price(open_price),
+        "high": market_price(high),
+        "low": market_price(low),
+        "name": name,
         "source": source,
         "provider_symbol": provider_symbol,
         "currency": currency,
         "fetched_at": fetched_at,
         "raw": raw,
     }
+
+
+def _clean_name(value: Any) -> str | None:
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
+def market_price(value: Any) -> float | None:
+    """A quoted price (bid, ask, open, high, low): a positive number, else None.
+
+    Providers report 0 for a bid, ask or day range that does not exist (outside
+    a session, or on an index). That zero is a placeholder, not a price, so it is
+    a gap here and never shown as market data.
+    """
+    out = number(value)
+    return out if out is not None and out > 0 else None
 
 
 def number(value: Any) -> float | None:

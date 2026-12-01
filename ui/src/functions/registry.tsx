@@ -213,6 +213,169 @@ const NGASPane = lazy(() => import("./NGAS").then((m) => ({ default: m.NGASPane 
 const CPFPane = lazy(() => import("./CPF").then((m) => ({ default: m.CPFPane })));
 const CHGSPane = lazy(() => import("./CHGS").then((m) => ({ default: m.CHGSPane })));
 
+// Fincept parity
+const PNAVPane = lazy(() => import("./PNAV").then((m) => ({ default: m.PNAVPane })));
+
+// Fincept parity
+const SWPMPane = lazy(() => import("./SWPM").then((m) => ({ default: m.SWPMPane })));
+
+// Fincept parity
+const CDSWPane = lazy(() => import("./CDSW").then((m) => ({ default: m.CDSWPane })));
+
+// Fincept parity
+const RMAPPane = lazy(() => import("./RMAP").then((m) => ({ default: m.RMAPPane })));
+
+// Fincept parity
+const TRDFPane = lazy(() => import("./TRDF").then((m) => ({ default: m.TRDFPane })));
+
+// Fincept parity
+const GEOPane = lazy(() => import("./GEO").then((m) => ({ default: m.GEOPane })));
+
+// Fincept parity
+const PAPRPane = lazy(() => import("./PAPR").then((m) => ({ default: m.PAPRPane })));
+
+// Fincept parity
+const ORDQPane = lazy(() => import("./ORDQ").then((m) => ({ default: m.ORDQPane })));
+
+// Fincept parity
+const MCPPane = lazy(() => import("./MCP").then((m) => ({ default: m.MCPPane })));
+
+// Fincept parity
+const NSIGPane = lazy(() => import("./NSIG").then((m) => ({ default: m.NSIGPane })));
+
+// Fincept parity
+const MNAPane = lazy(() => import("./MNA").then((m) => ({ default: m.MNAPane })));
+
+// Fincept parity
+const ALTVPane = lazy(() => import("./ALTV").then((m) => ({ default: m.ALTVPane })));
+
+// Fincept parity
+const FCSTPane = lazy(() => import("./FCST").then((m) => ({ default: m.FCSTPane })));
+
+// Fincept parity
+const FactorLabPane = lazy(() => import("./FACT").then((m) => ({ default: m.FactorLabPane })));
+
+// Fincept parity
+const COTPane = lazy(() => import("./COT").then((m) => ({ default: m.COTPane })));
+
+// Fincept parity
+const ARENAPane = lazy(() => import("./ARENA").then((m) => ({ default: m.ARENAPane })));
+
+// Fincept parity
+const GOVPane = lazy(() => import("./GOV").then((m) => ({ default: m.GOVPane })));
+
+// Fincept parity
+const SOVRPane = lazy(() => import("./SOVR").then((m) => ({ default: m.SOVRPane })));
+
+// Fincept parity
+const SURFPane = lazy(() => import("./SURF").then((m) => ({ default: m.SURFPane })));
+
+// Fincept parity
+const DEXP = lazy(() => import("./DEXP").then((m) => ({ default: m.DEXP })));
+
+// Fincept parity
+const RPTPane = lazy(() => import("./RPT").then((m) => ({ default: m.RPTPane })));
+
+// Fincept parity
+const SHEETPane = lazy(() => import("./SHEET").then((m) => ({ default: m.SHEETPane })));
+
+// Fincept parity
+const VSLPane = lazy(() => import("./VSL").then((m) => ({ default: m.VSLPane })));
+
+// Fincept parity
+const GTAIPane = lazy(() => import("./GTAI").then((m) => ({ default: m.GTAIPane })));
+
+// Fincept parity
+const TPCLPane = lazy(() => import("./TPCL").then((m) => ({ default: m.TPCLPane })));
+
+const NODEPane = lazy(() => import("./NODE").then((m) => ({ default: m.NODEPane })));
+// Fincept parity
+const NOTEPane = lazy(() => import("./NOTE").then((m) => ({ default: m.NOTEPane })));
+
+// Fincept parity
+const FILESPane = lazy(() => import("./FILES").then((m) => ({ default: m.FILESPane })));
+
+// Fincept parity
+const DOCSPane = lazy(() => import("./DOCS").then((m) => ({ default: m.DOCSPane })));
+
+// Fincept parity
+const SUPHPane = lazy(() => import("./SUPH").then((m) => ({ default: m.SUPHPane })));
+
+// Fincept parity
+const WLTPane = lazy(() => import("./WLT").then((m) => ({ default: m.WLTPane })));
+
+// Fincept parity
+const SWQPane = lazy(() => import("./SWQ").then((m) => ({ default: m.SWQPane })));
+
+// Fincept parity
+const FIIFPane = lazy(() => import("./FIIF").then((m) => ({ default: m.FIIFPane })));
+
+// Fincept parity
+const QLABPane = lazy(() => import("./QLAB").then((m) => ({ default: m.QLABPane })));
+
+// Fincept parity
+const CIDXPane = lazy(() => import("./CIDX").then((m) => ({ default: m.CIDXPane })));
+
+// Fincept parity
+const GOALPane = lazy(() => import("./GOAL").then((m) => ({ default: m.GOALPane })));
+
+// Fincept parity
+const ASIAPane = lazy(() => import("./ASIA").then((m) => ({ default: m.ASIAPane })));
+
+// Fincept parity
+const CONXPane = lazy(() => import("./CONX").then((m) => ({ default: m.CONXPane })));
+
+// Fincept parity
+const AKSHPane = lazy(() => import("./AKSH").then((m) => ({ default: m.AKSHPane })));
+
+// Fincept parity
+const TAXRPane = lazy(() => import("./TAXR").then((m) => ({ default: m.TAXRPane })));
+
+// Fincept parity
+const PMACPane = lazy(() => import("./PMAC").then((m) => ({ default: m.PMACPane })));
+
+// Fincept parity
+const QLEXPane = lazy(() => import("./QLEX").then((m) => ({ default: m.QLEXPane })));
+
+// Fincept parity
+const BISDPane = lazy(() => import("./BISD").then((m) => ({ default: m.BISDPane })));
+
+// Fincept parity
+const CHMAPane = lazy(() => import("./CHMA").then((m) => ({ default: m.CHMAPane })));
+
+// Fincept parity
+const IMFX = lazy(() => import("./IMFX").then((m) => ({ default: m.IMFX })));
+
+// Fincept parity
+const MKTPane = lazy(() => import("./MKT").then((m) => ({ default: m.MKTPane })));
+
+// Fincept parity
+const OECD = lazy(() => import("./OECD").then((m) => ({ default: m.OECD })));
+
+// Fincept parity
+const TEYCPane = lazy(() => import("./TEYC").then((m) => ({ default: m.TEYCPane })));
+
+// Fincept parity
+const EVALRPTPane = lazy(() => import("./EVALRPT").then((m) => ({ default: m.EVALRPTPane })));
+
+// Fincept parity
+const ECBS = lazy(() => import("./ECBS").then((m) => ({ default: m.ECBS })));
+
+// Fincept parity
+const EUST = lazy(() => import("./EUST").then((m) => ({ default: m.EUST })));
+
+// Fincept parity
+const STCAPane = lazy(() => import("./STCA").then((m) => ({ default: m.STCAPane })));
+
+// Fincept parity
+const WBDAPane = lazy(() => import("./WBDA").then((m) => ({ default: m.WBDAPane })));
+
+// Fincept parity
+const PortfolioAnalyticsHubPane = lazy(() => import("./PortfolioAnalytics").then((m) => ({ default: m.PortfolioAnalyticsHubPane })));
+
+// Fincept parity
+const PmeReportPane = lazy(() => import("./portfolio/PmeReport").then((m) => ({ default: m.PmeReportPane })));
+
 const PANES: Record<string, PaneComponent> = {
   AGENT: AGENTPane,
   ANR: ANRPane,
@@ -386,6 +549,61 @@ const PANES: Record<string, PaneComponent> = {
   DINE: DINEPane,
   FLY: FLYPane,
   LANG: LANGPane,
+  PNAV: PNAVPane,
+  SWPM: SWPMPane,
+  CDSW: CDSWPane,
+  RMAP: RMAPPane,
+  TRDF: TRDFPane,
+  GEO: GEOPane,
+  PAPR: PAPRPane,
+  ORDQ: ORDQPane,
+  MCP: MCPPane,
+  NSIG: NSIGPane,
+  MNA: MNAPane,
+  ALTV: ALTVPane,
+  FCST: FCSTPane,
+  FACT: FactorLabPane,
+  COT: COTPane,
+  ARENA: ARENAPane,
+  GOV: GOVPane,
+  SOVR: SOVRPane,
+  SURF: SURFPane,
+  DEXP: DEXP,
+  RPT: RPTPane,
+  SHEET: SHEETPane,
+  VSL: VSLPane,
+  GTAI: GTAIPane,
+  TPCL: TPCLPane,
+  NODE: NODEPane,
+  NOTE: NOTEPane,
+  FILES: FILESPane,
+  DOCS: DOCSPane,
+  SUPH: SUPHPane,
+  WLT: WLTPane,
+  SWQ: SWQPane,
+  FIIF: FIIFPane,
+  QLAB: QLABPane,
+  CIDX: CIDXPane,
+  GOAL: GOALPane,
+  ASIA: ASIAPane,
+  CONX: CONXPane,
+  AKSH: AKSHPane,
+  TAXR: TAXRPane,
+  PMAC: PMACPane,
+  QLEX: QLEXPane,
+  BISD: BISDPane,
+  CHMA: CHMAPane,
+  IMFX: IMFX,
+  MKT: MKTPane,
+  OECD: OECD,
+  TEYC: TEYCPane,
+  EVALRPT: EVALRPTPane,
+  ECBS: ECBS,
+  EUST: EUST,
+  STCA: STCAPane,
+  WBDA: WBDAPane,
+  PHUB: PortfolioAnalyticsHubPane,
+  PMEX: PmeReportPane,
 };
 
 const NATIVE_FUNCTION_ENTRIES: FunctionEntry[] = [
@@ -504,6 +722,12 @@ const NATIVE_FUNCTION_ENTRIES: FunctionEntry[] = [
     category: "portfolio",
     description: "Bloomberg-grade transaction ledger showing realized P&L and metrics.",
   },
+  {
+    code: "NODE",
+    name: "Workflow Editor",
+    category: "misc",
+    description: "Node-graph workflow editor: wire function, transform and output nodes, run them and inspect each step.",
+  },
 ];
 
 export function resolvePane(code: string): PaneComponent | null {
@@ -519,8 +743,11 @@ export function listNativeFunctionEntries(): FunctionEntry[] {
 }
 
 export function mergeNativeFunctionIndex(index: FunctionEntry[]): FunctionEntry[] {
-  const seen = new Set(index.map((entry) => entry.code.toUpperCase()));
-  const merged = [...index];
+  // SECT remains routable for saved workspaces, but is a preset inside MAP.
+  const merged = index.filter(entry => entry.code.toUpperCase() !== "SECT").map(entry =>
+    entry.code.toUpperCase() === "MAP" ? { ...entry, name: "Market Map", description: "World markets, country equities, sectors, indices and crypto in one interactive treemap." } : entry,
+  );
+  const seen = new Set(merged.map((entry) => entry.code.toUpperCase()));
   for (const entry of listNativeFunctionEntries()) {
     if (seen.has(entry.code)) continue;
     merged.push(entry);

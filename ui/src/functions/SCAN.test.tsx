@@ -29,7 +29,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SCANPane } from "./SCAN";
 import * as scanner from "@/lib/scanner";
 import * as router from "@/lib/router";
+import * as watchlist from "@/lib/watchlist";
 import type { ScanResult, ScanRow } from "@/lib/scanner";
+
+// Daily closes come from the GP candle path; the tests drive the series
+// directly so no network call is made.
+const trendState = vi.hoisted(() => ({ series: {} as Record<string, number[]> }));
+vi.mock("@/lib/useDailyTrend", () => ({
+  useDailyTrends: () => trendState.series,
+}));
 
 function makeRow(overrides: Partial<ScanRow> = {}): ScanRow {
   return {
@@ -320,32 +328,106 @@ describe("SCAN pane — data honesty", () => {
         // the real per-row score, never the old procedural Trend series.
         expect(svg.getAttribute("data-synthetic")).not.toBe("true");
       });
-    // Guard against a regression that re-introduces the column: the header
-    // row now carries 8 columns (#, Symbol, Class, Dir, Conf %, Score,
-    // Δ today, TFs) — the 9th "Trend" column is gone.
+    // Guard against a regression that re-introduces the synthetic column. The
+    // header row carries 9 columns: #, Symbol, Class, Dir, Conf %, Score,
+    // 30d (real daily-close trend), Δ today, TFs.
     const headerCells = container.querySelectorAll("thead th");
-    expect(headerCells.length).toBe(8);
+    expect(headerCells.length).toBe(9);
   });
 
-  it("labels the procedural KPI sparklines as SYNTH (no unlabeled fake series)", async () => {
+  it("draws no procedural KPI sparklines (no fabricated history series)", async () => {
     vi.spyOn(scanner, "runScan").mockResolvedValue(makeResult([makeRow()]));
     const { container } = render(<SCANPane code="SCAN" />);
     fireEvent.click(
       screen.getByRole("button", { name: /run scan with current filters/i }),
     );
     await screen.findByText("BTCUSDT");
-    // Four KPI cards → four procedural sparklines, each explicitly labeled.
-    expect(screen.getAllByText("SYNTH")).toHaveLength(4);
-    const synthetic = container.querySelectorAll('[data-synthetic="true"]');
-    expect(synthetic.length).toBe(4);
-    synthetic.forEach((el) => {
-      expect(el.getAttribute("title")).toBe(
-        "Illustrative trend — no real history available",
-      );
-      expect(el.querySelector("svg")).not.toBeNull();
-    });
+    expect(screen.queryAllByText("SYNTH")).toHaveLength(0);
+    expect(container.querySelectorAll('[data-synthetic="true"]').length).toBe(0);
     expect(screen.getByTestId("scan-kpi-synth-note")).toHaveTextContent(
-      /illustrative/i,
+      /no history series is drawn/i,
     );
   });
+
+  it("adds a row to the watchlist from the per-row + Watch control", async () => {
+    const addSpy = vi.spyOn(watchlist, "addSymbol").mockResolvedValue([]);
+    vi.spyOn(scanner, "runScan").mockResolvedValue(makeResult([makeRow()]));
+    render(<SCANPane code="SCAN" />);
+    fireEvent.click(
+      screen.getByRole("button", { name: /run scan with current filters/i }),
+    );
+    await screen.findByText("BTCUSDT");
+    fireEvent.click(screen.getByRole("button", { name: "Add BTCUSDT to watchlist" }));
+    expect(addSpy).toHaveBeenCalledWith("BTCUSDT");
+    addSpy.mockRestore();
+  });
 });
+
+describe("SCAN pane — score magnitude is not a trend", () => {
+  it("draws the score as a single magnitude bar, not a multi-point line", async () => {
+    vi.spyOn(scanner, "runScan").mockResolvedValue(
+      makeResult([
+        makeRow({ symbol: "BIG", score: 2 }),
+        makeRow({ symbol: "SMALL", score: -1 }),
+      ]),
+    );
+    const { container } = render(<SCANPane code="SCAN" />);
+    fireEvent.click(screen.getByRole("button", { name: /run scan with current filters/i }));
+    await screen.findByText("BIG");
+    const bars = container.querySelectorAll(".scan-score-bar");
+    expect(bars.length).toBe(2);
+    expect(container.querySelectorAll("tbody svg").length).toBe(0);
+    expect(bars[0]).toHaveAttribute("role", "img");
+    expect(bars[0].getAttribute("aria-label")).toMatch(/Score magnitude 100% of the largest score/);
+  });
+
+  it("shows a missing score as a gap, not a zero-magnitude bar", async () => {
+    vi.spyOn(scanner, "runScan").mockResolvedValue(
+      makeResult([
+        makeRow({ symbol: "BIG", score: 2 }),
+        makeRow({ symbol: "NOSCORE", score: null as unknown as number }),
+      ]),
+    );
+    const { container } = render(<SCANPane code="SCAN" />);
+    fireEvent.click(screen.getByRole("button", { name: /run scan with current filters/i }));
+    await screen.findByText("NOSCORE");
+    expect(container.querySelectorAll(".scan-score-bar").length).toBe(1);
+  });
+});
+describe("SCAN pane — real 30-day trend column", () => {
+  afterEach(() => {
+    trendState.series = {};
+  });
+
+  it("draws a sparkline from real daily closes and a dash when history is missing", async () => {
+    trendState.series = { SOLUSDT: [10, 11, 12, 13, 14, 15] };
+    vi.spyOn(scanner, "runScan").mockResolvedValue(
+      makeResult([makeRow({ symbol: "SOLUSDT" }), makeRow({ symbol: "XRPUSDT" })]),
+    );
+    render(<SCANPane code="SCAN" />);
+    fireEvent.click(screen.getByRole("button", { name: /run scan with current filters/i }));
+    expect(
+      await screen.findByRole("img", { name: "SOLUSDT 30-day close trend" }),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText("XRPUSDT: no 30-day trend")).toHaveTextContent("—");
+  });
+});
+
+describe("SCAN pane — result quick filter", () => {
+  afterEach(() => {
+    trendState.series = {};
+  });
+
+  it("narrows the ranked rows with the quick filter box", async () => {
+    vi.spyOn(scanner, "runScan").mockResolvedValue(
+      makeResult([makeRow({ symbol: "BTCUSDT" }), makeRow({ symbol: "SOLUSDT" })]),
+    );
+    render(<SCANPane code="SCAN" />);
+    fireEvent.click(screen.getByRole("button", { name: /run scan with current filters/i }));
+    await screen.findByText("BTCUSDT");
+    fireEvent.change(screen.getByLabelText("Filter rows"), { target: { value: "sol" } });
+    expect(screen.queryByText("BTCUSDT")).toBeNull();
+    expect(screen.getByText("SOLUSDT")).toBeInTheDocument();
+  });
+});
+

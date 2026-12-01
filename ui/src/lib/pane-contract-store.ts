@@ -16,7 +16,7 @@ import { useMemo } from "react";
 import { create } from "zustand";
 
 import type { DataMode } from "@/manifest/types";
-import { onWorkspaceReset, useWorkspace, type WorkspaceNode } from "./workspace";
+import { onWorkspaceReset, useWorkspace, type WorkspaceNode, childrenOf } from "./workspace";
 
 export interface PaneContractSnapshot {
   /** Honest data mode label. */
@@ -55,9 +55,24 @@ interface PaneContractState {
   clear: (code?: string, symbol?: string) => void;
 }
 
+// F5 — workspace teardown (resetTo / preset load / self-heal) wipes the
+// contract cache. The subscription is made on the first recorded contract
+// (nothing to clear before that) rather than at import, so importing this
+// module has no side effect. It lives for the process lifetime; the
+// unsubscriber `onWorkspaceReset` returns is deliberately discarded.
+let resetSubscribed = false;
+function ensureResetSubscription(): void {
+  if (resetSubscribed) return;
+  resetSubscribed = true;
+  onWorkspaceReset(() => {
+    usePaneContractStore.getState().clear();
+  });
+}
+
 export const usePaneContractStore = create<PaneContractState>((set) => ({
   byKey: {},
   record(code, symbol, snapshot) {
+    ensureResetSubscription();
     const key = makeKey(code, symbol);
     set((prev) => {
       const next: Record<string, PaneContractSnapshot> = { ...prev.byKey, [key]: snapshot };
@@ -84,14 +99,6 @@ export const usePaneContractStore = create<PaneContractState>((set) => ({
     });
   },
 }));
-
-// F5 — workspace teardown (resetTo / preset load / self-heal) wipes the
-// contract cache. Module-level subscription on purpose: the store lives for
-// the process lifetime. `onWorkspaceReset` returns an unsubscriber we
-// deliberately discard.
-onWorkspaceReset(() => {
-  usePaneContractStore.getState().clear();
-});
 
 /** React hook reading the contract snapshot for a specific (code, symbol) leaf. */
 export function usePaneContract(code: string, symbol?: string): PaneContractSnapshot | undefined {
@@ -258,7 +265,7 @@ export function leafContractKeys(tree: WorkspaceNode): string[] {
       out.push(makeKey(node.code, node.symbol));
       return;
     }
-    for (const child of node.children) walk(child);
+    for (const child of childrenOf(node)) walk(child);
   };
   walk(tree);
   return out;

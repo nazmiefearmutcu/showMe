@@ -1,4 +1,13 @@
-"""BQuant — JupyterLab bridge readiness (probe-based, no execution).
+"""BQuant — notebook pane backend: a local Python kernel plus the readiness probe.
+
+``action`` selects the work (default ``status``):
+  * ``kernel_start`` / ``kernel_status`` / ``kernel_run`` / ``kernel_poll`` /
+    ``kernel_interrupt`` / ``kernel_stop`` drive a sidecar Python subprocess per
+    session (see ``showme.engine.notebook``). Nothing starts until
+    ``kernel_start`` is called. Cells run with a time limit; interrupt and timeout
+    kill the process, so variables do not survive them.
+  * ``examples`` / ``example`` list and read the bundled example notebooks.
+  * ``status`` (default) reports JupyterLab bridge readiness, as described below.
 
 Readiness is decided by evidence, not by flags:
   * the notebook route must answer an HTTP probe on a loopback address
@@ -20,6 +29,7 @@ import httpx
 
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import Instrument
+from showme.engine.notebook import service as notebook_service
 
 
 _KERNEL_MODULES = ("showme.data", "showme.functions", "showme.portfolio")
@@ -92,6 +102,24 @@ class BQuantFunction(BaseFunction):
     category = "api"
 
     async def execute(self, instrument: Instrument | None = None, **params: Any) -> FunctionResult:
+        action = str(params.get("action") or "status").strip().lower()
+        if action != "status":
+            notebook_params = {
+                "session_id": params.get("session_id"),
+                "code": params.get("code"),
+                "cell_id": params.get("cell_id"),
+                "run_id": params.get("run_id"),
+                "timeout_s": params.get("timeout_s"),
+                "name": params.get("name"),
+                "interpreter": params.get("interpreter"),
+            }
+            data = await notebook_service.run_action(action, notebook_params, _examples_dir(None))
+            return FunctionResult(
+                code=self.code,
+                instrument=None,
+                data={"action": action, "status": data.get("request"), **data},
+                sources=notebook_service.sources_for(action),
+            )
         notebook_url = str(params.get("notebook_url") or "/notebook")
         caller_hint = _truthy(params.get("jupyter_running"))
         base_url = os.environ.get(_BASE_URL_ENV) or None

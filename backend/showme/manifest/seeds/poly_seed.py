@@ -66,11 +66,85 @@ def poly() -> FunctionManifest:
                 description="Drop markets with reported liquidity below this floor.",
                 min=0,
                 step=1000,
+                unit="USD",
+            ),
+            InputSpec(
+                name="exchange",
+                label="Exchange",
+                control=ControlKind.SELECT,
+                required=False,
+                description=(
+                    "Prediction-market venue. polymarket = Gamma (keyless); kalshi = Kalshi public "
+                    "markets (keyless read, dollar quotes normalised to 0-1)."
+                ),
+                options=["polymarket", "kalshi"],
+            ),
+            InputSpec(
+                name="sort",
+                label="Sort",
+                control=ControlKind.SELECT,
+                required=False,
+                description=(
+                    "Ordering of the scanned window: volume, liquidity, closes (soonest end), "
+                    "date (newest start) or prob (top YES odds, inside the window)."
+                ),
+                options=["volume", "liquidity", "closes", "date", "prob"],
+            ),
+            InputSpec(
+                name="mode",
+                label="Browse",
+                control=ControlKind.SELECT,
+                required=False,
+                description="markets = individual markets; events = Gamma events with their sub-market outcomes.",
+                options=["markets", "events"],
+            ),
+            InputSpec(
+                name="tag_id",
+                label="Tag",
+                control=ControlKind.NUMBER,
+                required=False,
+                description="Gamma tag id to filter by (see include_tags for the catalogue).",
+                min=1,
+                step=1,
+            ),
+            InputSpec(
+                name="include_tags",
+                label="Tag catalogue",
+                control=ControlKind.BOOLEAN,
+                required=False,
+                description="Return the first Gamma tags (by id) as filter chips. Cached for an hour.",
+            ),
+            InputSpec(
+                name="end_before",
+                label="Ends by",
+                control=ControlKind.TEXT,
+                required=False,
+                description="Keep markets that end on or before this UTC date (YYYY-MM-DD). Markets without an end date are excluded.",
+            ),
+            InputSpec(
+                name="limit",
+                label="Page size",
+                control=ControlKind.NUMBER,
+                required=False,
+                description="Markets per page (1-100).",
+                min=1,
+                max=100,
+                step=1,
+            ),
+            InputSpec(
+                name="offset",
+                label="Offset",
+                control=ControlKind.NUMBER,
+                required=False,
+                description="Number of markets to skip in the sorted, filtered window.",
+                min=0,
+                step=1,
             ),
         ],
         defaults={
             "status": "open",
             "min_liquidity_usd": 10_000,
+            "exchange": "polymarket",
         },
         provider_chain=ProviderChain(
             primary="internal",

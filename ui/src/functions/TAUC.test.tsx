@@ -276,3 +276,268 @@ describe("TAUC pane — data honesty", () => {
     expect(screen.getByText(/LIVE TREASURYDIRECT/i)).toBeInTheDocument();
   });
 });
+
+/* ── Results, Prices and Fiscal Data views ─────────────────────────── */
+
+const TREASURY_RESULTS_HREF = "https://www.treasurydirect.gov/auctions/auction-query/";
+
+function resultsPayload() {
+  return {
+    data: {
+      status: "ok",
+      rows: [
+        auctionRow({
+          auction_date: "2026-11-20T00:00:00",
+          security_type: "Bill",
+          security_term: "13-Week",
+          term: "13-Week",
+          cusip: "912797AA1",
+          high_yield: "3.650",
+          bid_to_cover: "3.00",
+        }),
+        auctionRow({
+          auction_date: "2026-11-25T00:00:00",
+          security_type: "Bill",
+          security_term: "26-Week",
+          term: "26-Week",
+          cusip: "912797BB2",
+          high_yield: "3.600",
+          bid_to_cover: "2.60",
+        }),
+        auctionRow({
+          auction_date: "2026-11-26T00:00:00",
+          security_type: "Note",
+          security_term: "10-Year",
+          term: "10-Year",
+          cusip: "91282CCC3",
+          high_yield: "",
+          bid_to_cover: "",
+        }),
+      ],
+      summary: { action: "recent", horizon_days: 30, auctions: 3, source_mode: "treasurydirect" },
+    },
+    sources: ["treasurydirect"],
+    elapsed_ms: 9,
+  };
+}
+
+describe("TAUC pane — Results view", () => {
+  it("fetches recent auctions and groups results by security type", () => {
+    setMockFn({ state: "ok", data: resultsPayload() });
+    render(<TAUCPane code="TAUC" />);
+    fireEvent.click(screen.getByRole("button", { name: "Results" }));
+    expect(lastParams).toEqual({ action: "recent", horizon_days: 30 });
+    const bill = screen.getByRole("region", { name: "Bill results" });
+    expect(bill.textContent).toContain("Bill · 2 results");
+    // Mean of 3.00 and 2.60 bid-to-cover is 2.80x.
+    expect(bill.textContent).toContain("avg bid-to-cover 2.80x");
+    expect(bill.textContent).toContain("3.650%");
+    // The Note auction has no result yet and is not listed as a result.
+    expect(screen.queryByRole("region", { name: "Note results" })).toBeNull();
+  });
+
+  it("links each result row to TreasuryDirect", () => {
+    setMockFn({ state: "ok", data: resultsPayload() });
+    render(<TAUCPane code="TAUC" />);
+    fireEvent.click(screen.getByRole("button", { name: "Results" }));
+    const links = screen.getAllByRole("link", { name: /TreasuryDirect results for/ });
+    expect(links).toHaveLength(2);
+    for (const link of links) {
+      expect(link.getAttribute("href")).toBe(TREASURY_RESULTS_HREF);
+      expect(link.getAttribute("rel")).toContain("noopener");
+    }
+  });
+
+  it("says when no auction in the window has published results", () => {
+    const payload = resultsPayload();
+    payload.data.rows = payload.data.rows.slice(2);
+    setMockFn({ state: "ok", data: payload });
+    render(<TAUCPane code="TAUC" />);
+    fireEvent.click(screen.getByRole("button", { name: "Results" }));
+    expect(screen.getByText(/No results published yet/i)).toBeInTheDocument();
+  });
+});
+
+function pricesPayload() {
+  return {
+    data: {
+      status: "ok",
+      action: "prices",
+      tenors: ["1 Mo", "2 Yr", "10 Yr"],
+      n: 2,
+      gaps: 1,
+      as_of: "2026-11-27",
+      horizon_days: 7,
+      rows: [
+        { date: "2026-11-24", gap: false, "1 Mo": 3.71, "2 Yr": 3.5, "10 Yr": 4.4 },
+        { date: "2026-11-25", gap: true, "1 Mo": null, "2 Yr": null, "10 Yr": null },
+        { date: "2026-11-27", gap: false, "1 Mo": 3.7, "2 Yr": 3.51, "10 Yr": 4.41 },
+      ],
+      summary: { action: "prices", source_mode: "ustreasury_yield_curve" },
+    },
+    sources: ["ustreasury"],
+    elapsed_ms: 4,
+  };
+}
+
+describe("TAUC pane — Prices view", () => {
+  it("fetches the daily par yield table for the chosen horizon", () => {
+    setMockFn({ state: "ok", data: pricesPayload() });
+    render(<TAUCPane code="TAUC" />);
+    fireEvent.click(screen.getByRole("button", { name: "Prices" }));
+    expect(lastParams).toEqual({ action: "prices", horizon_days: 30 });
+  });
+
+  it("renders the par yields with a gap row shown as dashes", () => {
+    setMockFn({ state: "ok", data: pricesPayload() });
+    const { container } = render(<TAUCPane code="TAUC" />);
+    fireEvent.click(screen.getByRole("button", { name: "Prices" }));
+    expect(screen.getByText("4.40")).toBeInTheDocument();
+    const gapRow = screen.getByText("2026-11-25").closest("tr");
+    expect(gapRow).not.toBeNull();
+    expect(gapRow?.textContent).toContain("gap");
+    expect(gapRow?.textContent?.match(/—/g)?.length ?? 0).toBeGreaterThanOrEqual(3);
+    expect(container.textContent).toContain("Gaps are never interpolated");
+  });
+
+  it("shows the unavailable reason when the yield curve did not answer", () => {
+    setMockFn({
+      state: "ok",
+      data: {
+        data: {
+          status: "provider_unavailable",
+          rows: [],
+          reason: "US Treasury daily yield curve did not answer (ustreasury: RuntimeError: down).",
+        },
+        sources: [],
+      },
+    });
+    render(<TAUCPane code="TAUC" />);
+    fireEvent.click(screen.getByRole("button", { name: "Prices" }));
+    expect(screen.getByText("Yield curve unavailable")).toBeInTheDocument();
+    expect(screen.getByText(/did not answer \(ustreasury/)).toBeInTheDocument();
+  });
+});
+
+function fiscalPayload(dataset: "debt" | "interest") {
+  if (dataset === "debt") {
+    return {
+      data: {
+        status: "ok",
+        action: "fiscal",
+        dataset: "debt_to_the_penny",
+        dataset_label: "Debt to the Penny",
+        value_label: "Total public debt outstanding",
+        unit: "USD",
+        as_of: "2026-11-25",
+        from_date: "2025-11-29",
+        rows: [
+          { record_date: "2026-11-24", category: null, value: 38000000000000, debt_held_public: 30e12, intragov_hold: null },
+          { record_date: "2026-11-25", category: null, value: 38100000000000, debt_held_public: 30.1e12, intragov_hold: 8e12 },
+        ],
+      },
+      sources: ["treasury_fiscal_data"],
+      elapsed_ms: 15,
+    };
+  }
+  return {
+    data: {
+      status: "ok",
+      action: "fiscal",
+      dataset: "interest_expense",
+      dataset_label: "Interest expense",
+      value_label: "Interest expense",
+      unit: "USD millions",
+      as_of: "2026-10-31",
+      from_date: "2025-11-29",
+      rows: [{ record_date: "2026-10-31", category: "Bills", value: 12345.6 }],
+    },
+    sources: ["treasury_fiscal_data"],
+    elapsed_ms: 15,
+  };
+}
+
+describe("TAUC pane — Fiscal Data view", () => {
+  it("fetches the Debt to the penny dataset over the fixed look-back", () => {
+    setMockFn({ state: "ok", data: fiscalPayload("debt") });
+    render(<TAUCPane code="TAUC" />);
+    fireEvent.click(screen.getByRole("button", { name: "Fiscal Data" }));
+    expect(lastParams).toEqual({ action: "fiscal", dataset: "debt_to_the_penny", horizon_days: 365 });
+    // Latest value appears in the KPI card and in the newest table row.
+    expect(screen.getAllByText("$38.10T").length).toBeGreaterThan(0);
+    expect(screen.getByText("Held by public")).toBeInTheDocument();
+  });
+
+  it("switches the dataset selector and shows interest expense in millions", () => {
+    setMockFn({ state: "ok", data: fiscalPayload("interest") });
+    render(<TAUCPane code="TAUC" />);
+    fireEvent.click(screen.getByRole("button", { name: "Fiscal Data" }));
+    fireEvent.click(screen.getByRole("button", { name: "Interest expense" }));
+    expect(lastParams).toEqual({ action: "fiscal", dataset: "interest_expense", horizon_days: 365 });
+    expect(screen.getByText("Bills")).toBeInTheDocument();
+    // 12345.6 million USD is shown scaled to USD, not as the raw millions figure.
+    expect(screen.getAllByText("$12.3B").length).toBeGreaterThan(0);
+  });
+
+  it("names the reason when Fiscal Data did not answer, with no rows", () => {
+    setMockFn({
+      state: "ok",
+      data: {
+        data: {
+          status: "provider_unavailable",
+          rows: [],
+          reason: "Fiscal Data did not answer (treasury_direct: AdapterError: timeout).",
+        },
+        sources: [],
+      },
+    });
+    render(<TAUCPane code="TAUC" />);
+    fireEvent.click(screen.getByRole("button", { name: "Fiscal Data" }));
+    expect(screen.getByText("Fiscal Data unavailable")).toBeInTheDocument();
+    expect(screen.getByText(/did not answer \(treasury_direct/)).toBeInTheDocument();
+  });
+});
+
+describe("TAUC pane — review fixes (Fiscal caption, truncation, coverage)", () => {
+  it("names the category of the newest interest-expense row in the KPI caption", () => {
+    setMockFn({ state: "ok", data: fiscalPayload("interest") });
+    render(<TAUCPane code="TAUC" />);
+    fireEvent.click(screen.getByRole("button", { name: "Fiscal Data" }));
+    expect(screen.getByText("Bills · 2026-10-31")).toBeInTheDocument();
+  });
+
+  it("says when the Fiscal Data answer was cut at the record cap", () => {
+    const base = fiscalPayload("interest");
+    setMockFn({
+      state: "ok",
+      data: {
+        ...base,
+        data: {
+          ...base.data,
+          truncated: true,
+          truncation_note: "Only the newest 500 records are shown. Older records are not shown.",
+        },
+      },
+    });
+    render(<TAUCPane code="TAUC" />);
+    fireEvent.click(screen.getByRole("button", { name: "Fiscal Data" }));
+    expect(screen.getByText(/Only the newest 500 records are shown/)).toBeInTheDocument();
+  });
+
+  it("shows the coverage reason for a prices window the feed did not fully return", () => {
+    const base = pricesPayload();
+    setMockFn({
+      state: "ok",
+      data: {
+        ...base,
+        data: {
+          ...base.data,
+          reason: "The feed covered 2026 only; 3 weekday(s) of the window fall in a year it did not return and are not shown.",
+        },
+      },
+    });
+    render(<TAUCPane code="TAUC" />);
+    fireEvent.click(screen.getByRole("button", { name: "Prices" }));
+    expect(screen.getByText(/are not shown/)).toBeInTheDocument();
+  });
+});

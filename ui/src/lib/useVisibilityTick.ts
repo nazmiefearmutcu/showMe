@@ -16,24 +16,26 @@
  *   const tick = useVisibilityTick(REFRESH_MS);
  *   useEffect(() => { ... }, [tick]);
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { usePaneIsVisible } from "./pane-visibility";
 
 export function useVisibilityTick(intervalMs: number): number {
   const [tick, setTick] = useState(0);
+  const visible = usePaneIsVisible();
+  const resumePending = useRef(!visible);
 
   useEffect(() => {
-    if (typeof window === "undefined") return;
+    if (typeof window === "undefined" || intervalMs <= 0) return;
     let timer: number | null = null;
     // HNT-12: set by stop(), consumed by the next start() — the tick bump
     // below must fire only on a visibility RETURN, never on first mount
     // (mount already runs consumer effects with tick=0; a bump there would
     // double-fire every fetch).
-    let resumePending = false;
 
     const start = () => {
       if (timer != null) return;
-      if (resumePending) {
-        resumePending = false;
+      if (resumePending.current) {
+        resumePending.current = false;
         setTick((t) => t + 1);
       }
       timer = window.setInterval(() => {
@@ -45,13 +47,13 @@ export function useVisibilityTick(intervalMs: number): number {
       if (timer != null) {
         window.clearInterval(timer);
         timer = null;
-        resumePending = true;
+        resumePending.current = true;
       }
     };
 
     const onVis = () => {
       if (typeof document === "undefined") return;
-      if (document.visibilityState === "hidden") stop();
+      if (!visible || document.visibilityState === "hidden") stop();
       else start();
     };
 
@@ -66,7 +68,7 @@ export function useVisibilityTick(intervalMs: number): number {
         document.removeEventListener("visibilitychange", onVis);
       }
     };
-  }, [intervalMs]);
+  }, [intervalMs, visible, resumePending]);
 
   return tick;
 }

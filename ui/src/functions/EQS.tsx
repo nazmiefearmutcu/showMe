@@ -8,7 +8,15 @@
  * The ShowMe EQS function takes a DSL string + optional universe/limit and
  * returns a list of matching tickers with their evaluated metrics.
  */
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import {
   Card,
   CardBody,
@@ -26,16 +34,58 @@ import {
   PaneHeader,
   Pill,
   Skeleton,
-  Sparkline,
   StatCard,
 } from "@/design-system";
+import { downloadGridCsv, gridCsvFilename } from "@/design-system/grid-csv";
 import {
   runFunction,
   FunctionCallError,
   type FunctionCallResult,
 } from "@/lib/functions";
 import { formatPercent } from "@/lib/format";
+import { isText, usePaneState } from "@/lib/workspace";
 import { navigate } from "@/lib/router";
+import { openBacktestWith } from "@/lib/backtest-handoff";
+import { useDailyTrends } from "@/lib/useDailyTrend";
+import {
+  addSymbol,
+  addSymbolToList,
+  isWatched,
+  normalizeWatchSymbol,
+  useWatchlistStore,
+  MAX_SYMBOLS_PER_WATCHLIST,
+} from "@/lib/watchlist";
+import {
+  DEFAULT_EQS_SORT,
+  EQS_SORT_OPTIONS,
+  compileCriteria,
+  newCriterion,
+  readFacetCoverage,
+  readFacets,
+  type Criterion,
+} from "@/lib/screener/criteria";
+import { freshnessClause, readFreshness } from "@/lib/screener/freshness";
+import { nextSelection } from "@/lib/screener/selection";
+import {
+  findSavedScreen,
+  matchDelta,
+  normalizeScreenName,
+  readSavedScreens,
+  recordScreenRun,
+  removeSavedScreen,
+  upsertSavedScreen,
+  writeSavedScreens,
+  type SavedScreen,
+} from "@/lib/screener/saved-screens";
+import {
+  buildScreenerCsv,
+  filterRows,
+  numericKeys,
+  paginate,
+  sortRows,
+  type SortDirection,
+} from "@/lib/screener/results";
+import { EQSCriteriaBuilder } from "./EQS.builder";
 import {
   FunctionControlGroup,
   LoadStatePill,
@@ -47,6 +97,7 @@ import {
   usePersistentOption,
 } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
+import { ScreenerTrendCell } from "./ScreenerTrendCell";
 import sp500Data from "@/data/sp500.json";
 
 const SAMPLES = [
@@ -93,55 +144,10 @@ const PERCENT_LIKE_KEYS = new Set([
  */
 const FRACTION_PERCENT_KEYS = new Set(["dividend_yield", "dividendYield"]);
 
-function deterministicTrend(seed: string, n = 20): number[] {
-  let h = 0;
-  for (let i = 0; i < seed.length; i++) h = (h * 31 + seed.charCodeAt(i)) >>> 0;
-  const out: number[] = [];
-  let v = 50;
-  for (let i = 0; i < n; i++) {
-    h = (h * 1664525 + 1013904223) >>> 0;
-    const x = ((h & 0xff) / 255 - 0.5) * 12;
-    v = Math.max(15, Math.min(85, v + x));
-    out.push(v);
-  }
-  return out;
-}
-
-const SYNTH_SPARK_TITLE = "Illustrative trend — no real history available";
-
 /**
- * P2 honesty: the EQS screener payload carries no history series, so the KPI
- * "trend" lines are procedural. They render de-emphasized, tagged SYNTH and
- * marked data-synthetic with an explanatory title so they can never
- * masquerade as real history (WEI pattern).
+ * Sparklines were removed on purpose: the screener payload has no history
+ * series, so any drawn trend would be invented. KPI tiles show real values only.
  */
-function SyntheticTrendSpark({
-  seed,
-  tone,
-}: {
-  seed: string;
-  tone: "neutral" | "positive" | "negative";
-}) {
-  return (
-    <span
-      className="eqs-synth-spark"
-      data-synthetic="true"
-      title={SYNTH_SPARK_TITLE}
-      style={synthSparkStyle}
-    >
-      <span aria-hidden style={synthTagStyle}>
-        SYNTH
-      </span>
-      <Sparkline
-        values={deterministicTrend(seed)}
-        width={44}
-        height={16}
-        tone={tone}
-        ariaLabel="Illustrative trend — no real history available"
-      />
-    </span>
-  );
-}
 
 function median(values: number[]): number | null {
   if (!values.length) return null;
@@ -172,24 +178,71 @@ export function EQSPane({ code }: FunctionPaneProps) {
   const [error, setError] = useState<string | null>(null);
   const [elapsed, setElapsed] = useState<number | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const [criteria, setCriteria] = useState<Criterion[]>([]);
+  const [builderOpen, setBuilderOpen] = useState(true);
+  const [savedScreens, setSavedScreens] = useState<SavedScreen[]>(() => readSavedScreens());
+  const [activeScreen, setActiveScreen] = useState<string | null>(null);
+  // Backend sort (`sort_by`): decides which rows the row limit keeps. Persisted per user.
+  const [sortBy, setSortBy] = usePersistentOption<string>(
+    "showme.eqs.sortBy",
+    EQS_SORT_OPTIONS.map((o) => o.key),
+    DEFAULT_EQS_SORT,
+  );
+  const [saveName, setSaveName] = useState("");
+  const [saveMessage, setSaveMessage] = useState<string | null>(null);
+  const [pendingReplace, setPendingReplace] = useState<string | null>(null);
+  const [filterText, setFilterText] = usePaneState<string>("filter-text", "", isText);
+  const [sortKey, setSortKey] = useState<string>("");
+  const [sortDir, setSortDir] = useState<SortDirection>("desc");
+  const [pageSize, setPageSize] = useState<number>(25);
+  const [page, setPage] = useState(1);
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  // The last row clicked on the checkbox column; a Shift click selects the run from here.
+  const anchorRef = useRef<string | null>(null);
+  const [actionStatus, setActionStatus] = useState<string | null>(null);
+  const [fetchedAt, setFetchedAt] = useState<string | null>(null);
+  const [runId, setRunId] = useState<string | null>(null);
+  const watchStore = useWatchlistStore();
+  const [targetListId, setTargetListId] = useState<string>("");
+  const [resultDsl, setResultDsl] = useState<string>("");
 
   // TS-LINT-04 P1: cancel any in-flight EQS request on unmount.
   useEffect(() => () => abortRef.current?.abort(), []);
 
-  const run = async () => {
+  const persistScreens = (next: SavedScreen[]) => {
+    setSavedScreens(next);
+    writeSavedScreens(next);
+  };
+
+  const run = async (override?: {
+    query: string;
+    universe: string;
+    screen: string | null;
+    sortBy?: string;
+  }) => {
+    const q = override ? override.query : query;
+    const u = override ? override.universe : universe;
+    const screen = override ? override.screen : activeScreen;
+    const sort = override?.sortBy ?? sortBy;
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
     setRunning(true);
     setError(null);
     setResult(null);
+    setRunId(null);
     setElapsed(null);
+    setSelected(new Set());
+    anchorRef.current = null;
+    setActionStatus(null);
+    setPage(1);
     try {
-      const parsedUniverse = parseUniverse(universe);
+      const parsedUniverse = parseUniverse(u);
       const res = await runFunction<unknown>(code, {
         params: {
-          query,
+          query: q,
           limit,
+          sort_by: sort,
           // Session 16 BugHunt: without `live_screen` (or `deep`) the
           // backend short-circuits to `_screen_template_rows` and serves
           // five hard-coded sample rows. The dedicated EQS pane must run
@@ -202,6 +255,22 @@ export function EQSPane({ code }: FunctionPaneProps) {
       });
       setResult(res);
       setElapsed(res.elapsed_ms);
+      const now = new Date().toISOString();
+      setFetchedAt(now);
+      // The run id is minted by the backend (metadata.run_id) so an export can
+      // be traced to the server run. No client-side id is invented.
+      const serverRunId = res.metadata?.run_id;
+      setRunId(typeof serverRunId === "string" && serverRunId ? serverRunId : null);
+      setResultDsl(q);
+      const matchedNow = completedMatchCount(res);
+      if (screen && matchedNow != null) {
+        // Functional update: the run may finish after other saves or deletes.
+        setSavedScreens((prev) => {
+          const next = recordScreenRun(prev, screen, matchedNow, now);
+          writeSavedScreens(next);
+          return next;
+        });
+      }
     } catch (err) {
       if (controller.signal.aborted) return;
       const msg =
@@ -219,6 +288,145 @@ export function EQSPane({ code }: FunctionPaneProps) {
   };
 
   const rows = useMemo(() => normalizeRows(result?.data), [result?.data]);
+
+  // Client-side view over the rows the backend returned: local text filter,
+  // sort, then paging. None of this re-queries the provider.
+  const visibleRows = useMemo(
+    () => sortRows(filterRows(rows, filterText), sortKey || null, sortDir),
+    [rows, filterText, sortKey, sortDir],
+  );
+  const pageInfo = useMemo(
+    () => paginate(visibleRows, page, pageSize),
+    [visibleRows, page, pageSize],
+  );
+  const sortableKeys = useMemo(() => numericKeys(rows), [rows]);
+
+  // Symbols in the order the current page shows them; a Shift click selects the run between two rows.
+  const pageOrder = useMemo(
+    () =>
+      pageInfo.pageRows
+        .map((r) => String(r.symbol ?? r.ticker ?? ""))
+        .filter((sym) => sym !== ""),
+    [pageInfo.pageRows],
+  );
+
+  const selectRow = useCallback(
+    (symbol: string, shift: boolean) => {
+      setSelected((prev) => nextSelection(prev, pageOrder, anchorRef.current, symbol, shift));
+      anchorRef.current = symbol;
+    },
+    [pageOrder],
+  );
+
+  const watchLists = watchStore?.lists ?? [];
+  const effectiveTargetId =
+    watchLists.find((l) => l.id === targetListId)?.id ?? watchStore?.activeId ?? "";
+
+  const addSelectedToWatchlist = async () => {
+    const symbols = [...selected];
+    const target = watchLists.find((l) => l.id === effectiveTargetId);
+    let added = 0;
+    let already = 0;
+    let full = 0;
+    let rejected = 0;
+    try {
+      for (const s of symbols) {
+        // The active list keeps the canonical isWatched check; other lists read their own rows.
+        const inTarget =
+          target && target.id !== watchStore?.activeId
+            ? target.rows.some((r) => r.symbol === s)
+            : isWatched(s);
+        if (inTarget) {
+          already += 1;
+        } else if (target && target.rows.length + added >= MAX_SYMBOLS_PER_WATCHLIST) {
+          full += 1;
+        } else if (!target) {
+          await addSymbol(s);
+          added += 1;
+        } else {
+          // addSymbolToList silently ignores invalid symbols and full lists, so count
+          // a symbol as added only when the returned store really holds it.
+          const next = await addSymbolToList(target.id, s);
+          const sym = normalizeWatchSymbol(s);
+          const present = next.lists.find((l) => l.id === target.id)?.rows.some((r) => r.symbol === sym) ?? false;
+          if (present) added += 1;
+          else rejected += 1;
+        }
+      }
+      const listSuffix = watchLists.length > 1 && target ? ` "${target.name}"` : "";
+      setActionStatus(
+        `Added ${added} to watchlist${listSuffix}${already ? `, ${already} already watched` : ""}${full ? `, ${full} skipped (list full)` : ""}${rejected ? `, ${rejected} not added (invalid symbol or list full)` : ""}.`,
+      );
+    } catch {
+      setActionStatus("Could not update the watchlist. Try again.");
+    }
+  };
+
+  const copySelectedSymbols = async () => {
+    const text = [...selected].join(", ");
+    try {
+      await navigator.clipboard.writeText(text);
+      setActionStatus(`Copied ${selected.size} symbol${selected.size === 1 ? "" : "s"}.`);
+    } catch {
+      setActionStatus("Clipboard is unavailable in this window.");
+    }
+  };
+
+  const exportCsv = () => {
+    const keys = rows.length ? Object.keys(rows[0]) : [];
+    const csv = buildScreenerCsv(visibleRows, keys, {
+      dsl: resultDsl,
+      universe: typeof result?.metadata?.universe === "string" ? result.metadata.universe : universe,
+      sources: result?.sources ?? [],
+      dataMode: typeof result?.metadata?.data_mode === "string" ? result.metadata.data_mode : null,
+      asOf: fetchedAt ?? new Date().toISOString(),
+      matched: result?.metadata?.matched != null ? Number(result.metadata.matched) : null,
+      scanned: result?.metadata?.scanned != null ? Number(result.metadata.scanned) : null,
+      runId: runId ?? "not-returned-by-server",
+    });
+    downloadGridCsv(gridCsvFilename("eqs"), csv);
+  };
+
+  const saveCurrent = () => {
+    const name = normalizeScreenName(saveName);
+    if (!name) {
+      setSaveMessage("Name the screen before saving.");
+      return;
+    }
+    if (!query.trim()) {
+      setSaveMessage("The query is empty, so there is nothing to save.");
+      return;
+    }
+    if (findSavedScreen(savedScreens, name) && pendingReplace !== name) {
+      setPendingReplace(name);
+      setSaveMessage(`"${name}" already exists. Replace it?`);
+      return;
+    }
+    const { list } = upsertSavedScreen(savedScreens, {
+      name,
+      dsl: query,
+      universe,
+      limit,
+    });
+    persistScreens(list);
+    setActiveScreen(name);
+    setSaveName("");
+    setPendingReplace(null);
+    setSaveMessage(`Saved "${name}".`);
+  };
+
+  const deleteScreen = (name: string) => {
+    persistScreens(removeSavedScreen(savedScreens, name));
+    if (activeScreen === name) setActiveScreen(null);
+    if (pendingReplace === name) setPendingReplace(null);
+  };
+
+  const runSavedScreen = (screen: SavedScreen) => {
+    setQuery(screen.dsl);
+    setUniverse(screen.universe);
+    setActiveScreen(screen.name);
+    void run({ query: screen.dsl, universe: screen.universe, screen: screen.name });
+  };
 
   // Backend truth surfaced to the pane (F6):
   //  - `dsl_parse_error` must render the parser error verbatim instead of the
@@ -239,6 +447,15 @@ export function EQSPane({ code }: FunctionPaneProps) {
       ? result.metadata.universe
       : universe;
   const isModeled = result?.metadata?.template === true;
+  // Region / exchange / sector values the last scan reported, for the builder pickers.
+  const facets = useMemo(() => readFacets(result?.metadata?.facets), [result?.metadata]);
+  const facetCoverage = useMemo(
+    () => readFacetCoverage(result?.metadata?.facet_coverage),
+    [result?.metadata],
+  );
+  // Provider as-of and cache age from the backend. Modeled rows have none.
+  const freshness = useMemo(() => readFreshness(result?.metadata), [result?.metadata]);
+  const freshnessText = isModeled ? "" : freshnessClause(freshness);
 
   // Derived KPI summaries
   const matchedCount = Number(result?.metadata?.matched ?? rows.length);
@@ -377,6 +594,97 @@ export function EQSPane({ code }: FunctionPaneProps) {
     }));
   }, [rows]);
 
+  // 30-day daily-close trend for the rows on the current page only (bounded).
+  const pageSymbols = useMemo(
+    () =>
+      pageInfo.pageRows
+        .map((r) => String(r.symbol ?? r.ticker ?? ""))
+        .filter((sym) => sym !== ""),
+    [pageInfo.pageRows],
+  );
+  const trends = useDailyTrends(pageSymbols, { enabled: pageSymbols.length > 0 });
+
+  const gridCols = useMemo<DataGridColumn<Record<string, unknown>>[]>(() => {
+    if (!cols.length) return [];
+    const selectCol: DataGridColumn<Record<string, unknown>> = {
+      key: "__select",
+      header: "Sel",
+      sortable: false,
+      width: 44,
+      align: "center",
+      render: (r) => {
+        const sym = String(r.symbol ?? r.ticker ?? "");
+        if (!sym) return null;
+        return (
+          <input
+            type="checkbox"
+            aria-label={`Select ${sym}`}
+            checked={selected.has(sym)}
+            onChange={(event) =>
+              selectRow(sym, Boolean((event.nativeEvent as MouseEvent).shiftKey))
+            }
+          />
+        );
+      },
+    };
+    const openCol: DataGridColumn<Record<string, unknown>> = {
+      key: "__open",
+      header: "Open",
+      sortable: false,
+      width: 210,
+      render: (r) => {
+        const sym = String(r.symbol ?? r.ticker ?? "");
+        if (!sym) return null;
+        const path = encodeURIComponent(sym);
+        return (
+          <span style={{ display: "inline-flex", gap: 4 }}>
+            <button
+              type="button"
+              className="btn btn--ghost u-btn-mini"
+              aria-label={`Open ${sym} in Equity Research`}
+              onClick={() => navigate(`/symbol/${path}/DES`)}
+            >
+              Research
+            </button>
+            <button
+              type="button"
+              className="btn btn--ghost u-btn-mini"
+              aria-label={`Open ${sym} news`}
+              onClick={() => navigate(`/symbol/${path}/NEWS`)}
+            >
+              News
+            </button>
+            <button
+              type="button"
+              className="btn btn--ghost u-btn-mini"
+              aria-label={`Open ${sym} in Paper Trading`}
+              onClick={() => navigate(`/symbol/${path}/PAPR`)}
+            >
+              Trade
+            </button>
+          </span>
+        );
+      },
+    };
+    const trendCol: DataGridColumn<Record<string, unknown>> = {
+      key: "__trend30d",
+      header: "30d",
+      sortable: false,
+      width: 88,
+      render: (r) => {
+        const sym = String(r.symbol ?? r.ticker ?? "");
+        return (
+          <ScreenerTrendCell
+            symbol={sym}
+            closes={trends[sym.toUpperCase()]}
+            loaded={pageSymbols.length > 0}
+          />
+        );
+      },
+    };
+    return [selectCol, ...cols, trendCol, openCol];
+  }, [cols, selected, trends, pageSymbols.length, selectRow]);
+
   const activeFilters: Array<{ id: string; label: string; onRemove?: () => void }> = [];
   activeFilters.push({ id: "universe", label: `UNIV · ${universe}` });
   activeFilters.push({ id: "limit", label: `LIMIT · ${limit}` });
@@ -414,7 +722,7 @@ export function EQSPane({ code }: FunctionPaneProps) {
               <LoadStatePill state={running ? "loading" : error ? "error" : result ? "ok" : "idle"} />
               <button
                 type="button"
-                onClick={run}
+                onClick={() => run()}
                 disabled={running || !query.trim()}
                 className="btn btn--accent u-btn-24"
                 
@@ -430,11 +738,11 @@ export function EQSPane({ code }: FunctionPaneProps) {
               <CardHeader
                 trailing={
                   <Pill tone="muted" variant="soft" withDot={false}>
-                    {PRESET_SCREENS.length} SAVED
+                    {savedScreens.length} SAVED
                   </Pill>
                 }
               >
-                Saved screens
+                Screens
               </CardHeader>
               <CardBody>
                 <div style={presetGridStyle}>
@@ -446,10 +754,89 @@ export function EQSPane({ code }: FunctionPaneProps) {
                       active={query === p.query}
                       onClick={() => {
                         setQuery(p.query);
+                        setActiveScreen(null);
                         if (p.universe) setUniverse(p.universe);
                       }}
                     />
                   ))}
+                </div>
+                <div style={savedSectionStyle} data-testid="eqs-saved-section">
+                  <span className="scan-field-label">Your screens</span>
+                  {savedScreens.length === 0 && (
+                    <p className="u-text-mute u-text-10">
+                      No saved screens yet. Build a query, name it below and save it.
+                    </p>
+                  )}
+                  {savedScreens.map((s) => {
+                    const delta = matchDelta(s);
+                    return (
+                      <div key={s.name} style={savedRowStyle}>
+                        <button
+                          type="button"
+                          className="btn btn--ghost u-btn-mini"
+                          aria-pressed={activeScreen === s.name}
+                          onClick={() => runSavedScreen(s)}
+                          disabled={running}
+                          title={s.dsl}
+                        >
+                          Run {s.name}
+                        </button>
+                        <span className="u-text-10 u-text-mute u-mono">
+                          {s.last_matched != null ? `last ${s.last_matched} matched` : "not run yet"}
+                          {delta != null ? ` · ${delta >= 0 ? "+" : ""}${delta} since previous run` : ""}
+                        </span>
+                        <span style={{ flex: 1 }} />
+                        <button
+                          type="button"
+                          className="btn btn--ghost u-btn-mini"
+                          aria-label={`Delete saved screen ${s.name}`}
+                          onClick={() => deleteScreen(s.name)}
+                        >
+                          Delete
+                        </button>
+                      </div>
+                    );
+                  })}
+                  <div style={savedRowStyle}>
+                    <input
+                      type="text"
+                      aria-label="Screen name"
+                      placeholder="Name this query"
+                      value={saveName}
+                      maxLength={40}
+                      onChange={(e) => {
+                        setSaveName(e.target.value);
+                        setPendingReplace(null);
+                        setSaveMessage(null);
+                      }}
+                      style={{ ...inputStyle, width: 200, textAlign: "left" }}
+                    />
+                    <button type="button" className="btn btn--accent u-btn-mini" onClick={saveCurrent}>
+                      Save screen
+                    </button>
+                    {pendingReplace && (
+                      <>
+                        <button type="button" className="btn btn--accent u-btn-mini" onClick={saveCurrent}>
+                          Replace
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn--ghost u-btn-mini"
+                          onClick={() => {
+                            setPendingReplace(null);
+                            setSaveMessage(null);
+                          }}
+                        >
+                          Cancel
+                        </button>
+                      </>
+                    )}
+                  </div>
+                  {saveMessage && (
+                    <p className="u-text-mute u-text-10" role="status" aria-live="polite">
+                      {saveMessage}
+                    </p>
+                  )}
                 </div>
               </CardBody>
             </Card>
@@ -471,7 +858,7 @@ export function EQSPane({ code }: FunctionPaneProps) {
                     <button
                       type="button"
                       className="btn btn--accent u-btn-mini"
-                      onClick={run}
+                      onClick={() => run()}
                       disabled={running || !query.trim()}
                     >
                       Apply
@@ -490,10 +877,63 @@ export function EQSPane({ code }: FunctionPaneProps) {
                   </div>
 
                   <div>
+                    <div style={modeRowStyle} role="group" aria-label="Query mode">
+                      <button
+                        type="button"
+                        className="btn btn--ghost u-btn-mini"
+                        aria-pressed={builderOpen}
+                        onClick={() => setBuilderOpen(true)}
+                      >
+                        Visual builder
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn--ghost u-btn-mini"
+                        aria-pressed={!builderOpen}
+                        onClick={() => setBuilderOpen(false)}
+                      >
+                        DSL only
+                      </button>
+                    </div>
+                    {builderOpen && (
+                      <div style={{ marginBottom: 10 }}>
+                        <EQSCriteriaBuilder
+                          criteria={criteria}
+                          facets={facets}
+                          facetCoverage={facetCoverage}
+                          sortBy={sortBy}
+                          onSortByChange={(key) => {
+                            setSortBy(key);
+                            // The sort is applied by the scan, so a finished scan is re-run in the new order.
+                            if (result && !running) {
+                              void run({ query, universe, screen: activeScreen, sortBy: key });
+                            }
+                          }}
+                          onChange={setCriteria}
+                          onUseDsl={(dsl) => {
+                            setQuery(dsl);
+                            setActiveScreen(null);
+                          }}
+                        />
+                        {compileCriteria(criteria).issues.length === 0 && criteria.length === 0 && (
+                          <button
+                            type="button"
+                            className="btn btn--ghost u-btn-mini"
+                            style={{ marginTop: 6 }}
+                            onClick={() => setCriteria([newCriterion({ field: "sector", op: "=" })])}
+                          >
+                            Start with a sector
+                          </button>
+                        )}
+                      </div>
+                    )}
                     <FieldLabel>DSL query</FieldLabel>
                     <textarea
                       value={query}
-                      onChange={(e) => setQuery(e.target.value)}
+                      onChange={(e) => {
+                        setQuery(e.target.value);
+                        setActiveScreen(null);
+                      }}
                       rows={3}
                       spellCheck={false}
                       style={textareaStyle}
@@ -545,39 +985,39 @@ export function EQSPane({ code }: FunctionPaneProps) {
                     label="Matched"
                     value={`${matchedCount}`}
                     caption={scannedCount != null ? `OF ${scannedCount} SCANNED` : "PROVIDER"}
-                    rightSlot={<SyntheticTrendSpark seed={`m-${matchedCount}-${universe}`} tone="neutral" />}
                     tone="neutral"
                   />
                   <StatCard
                     label="Median Δ"
                     value={medianChange != null ? `${medianChange >= 0 ? "+" : ""}${medianChange.toFixed(2)}%` : "—"}
                     caption={changeKey ? `FIELD · ${changeKey}` : "NO Δ FIELD"}
-                    rightSlot={
-                      <SyntheticTrendSpark
-                        seed={`d-${medianChange ?? 0}-${matchedCount}`}
-                        tone={medianChange == null ? "neutral" : medianChange >= 0 ? "positive" : "negative"}
-                      />
-                    }
                     tone={medianChange == null ? "neutral" : medianChange >= 0 ? "positive" : "negative"}
                   />
                   <StatCard
                     label="Top sector"
                     value={topSector ? topSector[0] : "—"}
                     caption={topSector ? `${topSector[1]} TICKERS` : "NO SECTOR FIELD"}
-                    rightSlot={<SyntheticTrendSpark seed={`s-${topSector?.[0] ?? "x"}-${matchedCount}`} tone="neutral" />}
                     tone="neutral"
                   />
                   <StatCard
                     label="Source"
                     value={(sources.join(", ") || "—").toUpperCase()}
                     caption={`ELAPSED ${elapsed != null ? elapsed.toFixed(0) : "—"}MS`}
-                    rightSlot={<SyntheticTrendSpark seed={`x-${sources.join("-")}-${matchedCount}`} tone="neutral" />}
                     tone="neutral"
                   />
                 </div>
-                <p className="u-text-mute u-text-10" data-testid="eqs-kpi-synth-note">
-                  SYNTH sparklines are illustrative — this screener payload carries no history series.
+                <p className="u-text-mute u-text-10" data-testid="eqs-provenance-line">
+                  Source {(sources.join(", ") || "none").toUpperCase()}
+                  {fetchedAt ? ` · received ${fetchedAt.slice(11, 19)} UTC` : ""}
+                  {freshnessText}
+                  {" · KPI tiles show returned values only, no history is drawn."}
                 </p>
+                {!isModeled && matchedCount > rows.length && (
+                  <p className="u-text-mute u-text-10" data-testid="eqs-truncation-note">
+                    Showing the first {rows.length} of {matchedCount.toLocaleString("en-US")} matches
+                    {" "}— raise the row limit to see more.
+                  </p>
+                )}
                 {isModeled && (
                   <p className="u-text-mute u-text-10" data-testid="eqs-model-notice">
                     Rows are the labelled equity-screener model template — not live market data.
@@ -628,7 +1068,7 @@ export function EQSPane({ code }: FunctionPaneProps) {
                             <button
                               type="button"
                               className="btn btn--accent"
-                              onClick={run}
+                              onClick={() => run()}
                             >
                               Fix & retry
                             </button>
@@ -656,7 +1096,8 @@ export function EQSPane({ code }: FunctionPaneProps) {
                               onClick={() => {
                                 setQuery(SAMPLES[0]);
                                 setUniverse("SP500");
-                                run();
+                                setActiveScreen(null);
+                                void run({ query: SAMPLES[0], universe: "SP500", screen: null });
                               }}
                             >
                               Reset & retry
@@ -665,7 +1106,179 @@ export function EQSPane({ code }: FunctionPaneProps) {
                         />
                       )
                     ) : (
-                      <DataGrid columns={cols} rows={rows} density="compact" />
+                      <div className="u-flex u-flex-col u-gap-8">
+                        <div style={resultToolbarStyle}>
+                          <input
+                            type="search"
+                            aria-label="Filter results"
+                            placeholder="Filter symbol, name or sector"
+                            value={filterText}
+                            onChange={(e) => {
+                              setFilterText(e.target.value);
+                              setPage(1);
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === "Escape") {
+                                setFilterText("");
+                                setPage(1);
+                              }
+                            }}
+                            style={{ ...inputStyle, width: 220, textAlign: "left" }}
+                          />
+                          <select
+                            aria-label="Sort results"
+                            value={sortKey}
+                            onChange={(e) => {
+                              setSortKey(e.target.value);
+                              setPage(1);
+                            }}
+                            style={selectStyle}
+                          >
+                            <option value="">Backend order</option>
+                            {sortableKeys.map((k) => (
+                              <option key={k} value={k}>
+                                {k}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            className="btn btn--ghost u-btn-mini"
+                            aria-label={`Sort direction ${sortDir === "asc" ? "ascending" : "descending"}`}
+                            disabled={!sortKey}
+                            onClick={() => setSortDir((d) => (d === "asc" ? "desc" : "asc"))}
+                          >
+                            {sortDir === "asc" ? "Ascending" : "Descending"}
+                          </button>
+                          <span className="u-text-mute u-text-10">
+                            {filterText.trim()
+                              ? `${visibleRows.length} of ${rows.length} rows match`
+                              : `${rows.length} rows returned`}
+                          </span>
+                          <span style={{ flex: 1 }} />
+                          <button
+                            type="button"
+                            className="btn btn--ghost u-btn-mini"
+                            onClick={exportCsv}
+                            disabled={visibleRows.length === 0}
+                          >
+                            Export CSV
+                          </button>
+                        </div>
+
+                        {selected.size > 0 && (
+                          <div style={selectionBarStyle} data-testid="eqs-selection-bar">
+                            <span className="u-text-10">{selected.size} selected</span>
+                            {watchLists.length > 1 && (
+                              <select
+                                aria-label="Target watchlist"
+                                value={effectiveTargetId}
+                                onChange={(e) => setTargetListId(e.target.value)}
+                                style={selectStyle}
+                              >
+                                {watchLists.map((l) => (
+                                  <option key={l.id} value={l.id}>
+                                    {l.name}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+                            <button type="button" className="btn btn--accent u-btn-mini" onClick={addSelectedToWatchlist}>
+                              Add to watchlist
+                            </button>
+                            <button type="button" className="btn btn--ghost u-btn-mini" onClick={copySelectedSymbols}>
+                              Copy symbols
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn--ghost u-btn-mini"
+                              onClick={() => openBacktestWith([...selected], "screener")}
+                            >
+                              Open {selected.size} in BTFW
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn--ghost u-btn-mini"
+                              onClick={() => setSelected(new Set())}
+                            >
+                              Clear
+                            </button>
+                          </div>
+                        )}
+                        {actionStatus && (
+                          <p className="u-text-mute u-text-10" role="status" aria-live="polite">
+                            {actionStatus}
+                          </p>
+                        )}
+
+                        {visibleRows.length === 0 ? (
+                          <Empty
+                            title="No rows match the filter"
+                            body="Clear the filter box to see every returned row."
+                            icon="?"
+                          />
+                        ) : (
+                          <DataGrid
+                            columns={gridCols}
+                            rows={pageInfo.pageRows}
+                            density="compact"
+                            columnsMenu
+                            persistKey="eqs-screener"
+                          />
+                        )}
+
+                        <div style={pagerStyle} data-testid="eqs-pager">
+                          <span className="u-text-10 u-text-mute">
+                            {pageInfo.total
+                              ? `${pageInfo.from}–${pageInfo.to} of ${pageInfo.total.toLocaleString("en-US")} · page ${pageInfo.page} / ${pageInfo.pageCount}`
+                              : "0 rows"}
+                          </span>
+                          <span style={{ flex: 1 }} />
+                          <select
+                            aria-label="Rows per page"
+                            value={pageSize}
+                            onChange={(e) => {
+                              setPageSize(Number(e.target.value));
+                              setPage(1);
+                            }}
+                            style={selectStyle}
+                          >
+                            {[25, 50, 100, 250].map((n) => (
+                              <option key={n} value={n}>
+                                {n} / page
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            className="btn btn--ghost u-btn-mini"
+                            disabled={pageInfo.page <= 1}
+                            onClick={() => setPage(pageInfo.page - 1)}
+                          >
+                            Previous
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn--ghost u-btn-mini"
+                            disabled={pageInfo.page >= pageInfo.pageCount}
+                            onClick={() => setPage(pageInfo.page + 1)}
+                          >
+                            Next
+                          </button>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn--ghost u-btn-mini"
+                          style={{ alignSelf: "flex-start" }}
+                          disabled={pageInfo.pageRows.length === 0}
+                          onClick={() => {
+                            const keys = pageInfo.pageRows.map((r) => String(r.symbol ?? r.ticker ?? "")).filter(Boolean);
+                            setSelected(new Set(keys));
+                          }}
+                        >
+                          Select page
+                        </button>
+                      </div>
                     )}
                   </CardBody>
                 </Card>
@@ -682,6 +1295,18 @@ export function EQSPane({ code }: FunctionPaneProps) {
       </Pane>
     </div>
   );
+}
+
+/**
+ * Match count for a saved-screen run, or null when the run did not complete
+ * (DSL error, provider down, or no count returned). A failed run must never be
+ * recorded as "0 matched", because that reads as a real change in the screen.
+ */
+function completedMatchCount(res: FunctionCallResult<unknown>): number | null {
+  const status = isRecord(res.data) && typeof res.data.status === "string" ? res.data.status : null;
+  if (status === "dsl_parse_error" || status === "provider_unavailable") return null;
+  const matched = res.metadata?.matched;
+  return typeof matched === "number" && Number.isFinite(matched) ? matched : null;
 }
 
 function NumericBar({ value, ratio }: { value: string; ratio: number }) {
@@ -832,19 +1457,64 @@ const kpiStripStyle: CSSProperties = {
   gap: 10,
 };
 
-// P2 honesty — procedural KPI sparklines are de-emphasized and carry a
-// visible SYNTH tag so they read as illustrative, never as real history.
-const synthSparkStyle: CSSProperties = {
-  display: "inline-flex",
-  alignItems: "center",
-  gap: 4,
-  opacity: 0.45,
-  filter: "saturate(0.6)",
+const selectStyle: CSSProperties = {
+  height: 26,
+  background: "var(--surface-2)",
+  color: "var(--text-primary)",
+  border: "1px solid var(--border-subtle)",
+  borderRadius: "var(--radius-md)",
+  fontSize: "var(--font-size-sm)",
+  padding: "0 6px",
 };
 
-const synthTagStyle: CSSProperties = {
+const inputStyle: CSSProperties = {
+  ...selectStyle,
   fontFamily: "JetBrains Mono, monospace",
-  fontSize: "var(--font-size-2xs)",
-  letterSpacing: "0.08em",
-  color: "var(--text-mute)",
+  fontVariantNumeric: "tabular-nums",
+  textAlign: "right",
+};
+
+const modeRowStyle: CSSProperties = {
+  display: "flex",
+  gap: 6,
+  marginBottom: 8,
+};
+
+const resultToolbarStyle: CSSProperties = {
+  display: "flex",
+  flexWrap: "wrap",
+  alignItems: "center",
+  gap: 8,
+};
+
+const selectionBarStyle: CSSProperties = {
+  display: "flex",
+  flexWrap: "wrap",
+  alignItems: "center",
+  gap: 6,
+  padding: "6px 8px",
+  background: "var(--surface-2)",
+  border: "1px solid var(--border-subtle)",
+  borderRadius: "var(--radius-md)",
+};
+
+const pagerStyle: CSSProperties = {
+  display: "flex",
+  flexWrap: "wrap",
+  alignItems: "center",
+  gap: 6,
+};
+
+const savedSectionStyle: CSSProperties = {
+  display: "flex",
+  flexDirection: "column",
+  gap: 6,
+  marginTop: 12,
+};
+
+const savedRowStyle: CSSProperties = {
+  display: "flex",
+  flexWrap: "wrap",
+  alignItems: "center",
+  gap: 6,
 };

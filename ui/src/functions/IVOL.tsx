@@ -5,40 +5,31 @@
  *   surface[] / rows[] cells → { expiry, strike, moneyness, option_type,
  *                                vol (decimal), vol_pct (percent),
  *                                bid, ask, mid, last, volume, open_interest }
- *     ⚠ the cells carry `vol` / `vol_pct` — NEVER `iv`. The pre-redesign pane
- *       keyed on `iv`, so the heatmap was empty (`0×30` pill), the smile strip
- *       never mounted and the "Skew detail" table rendered 30 rows of em-dashes.
+ *     ⚠ the cells carry `vol` / `vol_pct` — NEVER `iv`.
  *   calls_grid[] / puts_grid[] → { expiry, strike, iv (decimal), volume }
  *     (reference-template mirror of the same surface; used only when the
  *      surface/rows arrays come back empty).
  *   series[]  → { t: expiry, v: atm_iv (decimal) }   (ATM term structure)
  *   summary   → { contracts, expiries, calls, puts, source_mode,
  *                 atm_iv_front, atm_iv_back, skew, term_slope }
+ *   analytics → { axes, grids, skew, implied_dividend, methods } built by
+ *               services/vol_surface.py from the same chain (OTM-side IV,
+ *               Black-Scholes greeks, liquidity, 25-delta skew, parity dividend)
  *   envelope  → status ("ok" | "reference" | "provider_unavailable"),
  *               data_state (spot source), reason, sources, elapsed_ms
  *
- * P0 resolution (commission MASTER-VERDICT.md:212):
- *   - heatmap + smile read the REAL `vol` field;
- *   - the smile table derives call/put IV by strike from the real rows;
- *   - the dead "Skew detail" table (atm_iv/rr_25d/bf_25d — never emitted) is gone;
- *   - expiries are deduped (was 30 duplicate tabs → duplicate React keys);
- *   - exactly ONE mode pill + ONE reference notice; no mode echo in the footer;
- *   - KPI ≤ 4; one DataGrid (sortable + keyboard + CSV); one footer provenance row.
+ * Surfaces: one SurfaceView (3D, Heat, Lines, Table) draws every surface type:
+ * IV, Delta, Gamma, Vega, Theta, Skew (delta buckets by tenor), Liquidity
+ * (volume, open interest or spread to mid) and Implied dividend (put-call parity).
+ * Controls narrow the expiry range, the strike window, and the x axis. The last
+ * surface type and view are remembered per browser.
  *
  * Honesty: the mode pill is driven by `source_mode` (only `live_*` is live) and
  * the reference notice spells out the spot anchor from `data_state` plus the
- * provider reason — a modeled surface can never read as a live OPRA/CBOE chain.
- * Missing cells render the em-dash sentinel, never a fabricated value.
+ * provider reason. Missing cells are gaps (null) in every view; nothing is
+ * coerced to zero, and each panel names its source and snapshot time.
  */
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type CSSProperties,
-  type KeyboardEvent as ReactKeyboardEvent,
-} from "react";
+import { useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
 import {
   DataGrid,
   type DataGridColumn,
@@ -63,17 +54,69 @@ import {
 import { useFunction } from "@/lib/useFunction";
 import { SymbolBar } from "@/shell/SymbolBar";
 import { useVisibilityTick } from "@/lib/useVisibilityTick";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-} from "./function-controls";
+import { usePersistentOption, usePersistentString } from "@/functions/function-control-state";
+import { useManifest } from "@/manifest/registry";
+import { Segmented } from "@/viz";
+import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
+import { basketNotice, parseBasket } from "./surface/basket";
+import {
+  dteRequestParams,
+  ivMethodsFromSeed,
+  IV_METHOD_DEFAULT,
+  IV_METHOD_IDS,
+  IV_METHOD_LABELS,
+  IV_METHOD_NOTES,
+  type IvMethod,
+  ivMethodRequestParams,
+  sourceCaption,
+} from "./surface/control-source";
+import { PersistentSurfaceView } from "./surface/PersistentSurfaceView";
+import { inspectorGridFromSurfaceData, lineageFromEnvelope } from "./surface/SurfaceInspector";
+import { CsvImportedSurface } from "./surface/CsvImportedSurface";
+import { SabrFitPanel } from "./surface/SabrFitPanel";
+import { SurfaceMetricsStrip } from "./surface/SurfaceMetricsStrip";
+import {
+  localVolCoverageNote,
+  sabrLocalVolCoverageNote,
+  sparseGridWarning,
+} from "./surface/surface-capabilities";
+import { SparseGridBadge } from "./surface/SparseGridBadge";
+import {
+  buildSurface,
+  DTE_ALL,
+  DTE_ALL_LABEL,
+  dteBandsFromBounds,
+  dteRangeIds,
+  dteRangeLabel,
+  LIQUIDITY_LABELS,
+  LIQUIDITY_METRICS,
+  numericDefault,
+  parseSurfaceAnalytics,
+  SURFACE_KIND_LABELS,
+  SURFACE_KINDS,
+  windowOptionsFromSeed,
+  X_AXIS_LABELS,
+  type ChainCell,
+  type DteRange,
+  type LiquidityMetric,
+  type SurfaceKind,
+  type WindowPct,
+  type XAxis,
+} from "./surface/surface-grid";
 
 const EXPIRY_STORAGE_KEY = "showme.ivol-expiry";
+const KIND_STORAGE_KEY = "showme.ivol.surface-kind";
+const LIQUIDITY_STORAGE_KEY = "showme.ivol.liquidity-metric";
+const AXIS_STORAGE_KEY = "showme.ivol.x-axis";
+const DTE_STORAGE_KEY = "showme.ivol.dte-range";
+const WINDOW_STORAGE_KEY = "showme.ivol.strike-window";
+// Only used before the IVOL seed manifest is registered; the seed default is the live value.
+const IVOL_WINDOW_FALLBACK_PCT = 30;
+const VIEW_STORAGE_KEY = "showme.ivol.surface-view";
+const IV_METHOD_STORAGE_KEY = "showme.ivol.iv-method";
 const REFRESH_MS = 60_000;
-const MONEYNESS_BUCKET = 0.05;
-const ATM_TOLERANCE = 0.026;
+const X_AXES: readonly XAxis[] = ["strike", "moneyness"];
 
 /* ── wire types ─────────────────────────────────────────────────────── */
 
@@ -121,11 +164,19 @@ interface IvolPayload {
   puts_grid?: RawCell[];
   series?: SeriesPoint[];
   summary?: IvolSummary;
+  analytics?: unknown;
   methodology?: string;
   warnings?: string[];
   as_of?: string | null;
   as_of_basis?: string;
   iv_convention?: string;
+  iv_method?: {
+    requested?: string;
+    applied?: boolean;
+    solvers_used?: string[];
+    note?: string;
+  };
+  dte_window?: { min?: number | null; max?: number | null };
 }
 
 /* ── normalization ──────────────────────────────────────────────────── */
@@ -238,37 +289,7 @@ const numFmt = (v: number | undefined | null, digits = 0): string =>
       })
     : "—";
 
-const bucketOf = (moneyness: number): string =>
-  (Math.round(moneyness / MONEYNESS_BUCKET) * MONEYNESS_BUCKET).toFixed(2);
-
-const isAtmBucket = (key: string): boolean =>
-  Math.abs(Number(key) - 1) < ATM_TOLERANCE;
-
-function mean(xs: number[]): number {
-  return xs.reduce((a, b) => a + b, 0) / xs.length;
-}
-
-/** Sequential heat scale on the positive token ladder (IV has no sign). */
-function heatBackground(vol: number, lo: number, hi: number): string {
-  const span = hi - lo;
-  if (!(span > 0)) return "var(--heat-pos-3)";
-  const t = (vol - lo) / span;
-  const step = Math.min(5, Math.max(1, Math.ceil(t * 5)));
-  return `var(--heat-pos-${step})`;
-}
-
-/* ── grid models ────────────────────────────────────────────────────── */
-
-interface HeatAgg {
-  call: number[];
-  put: number[];
-  other: number[];
-}
-
-interface HeatRow {
-  expiry: string;
-  cells: Map<string, HeatAgg>;
-}
+/* ── smile model ────────────────────────────────────────────────────── */
 
 interface SmileRow {
   strike: number;
@@ -277,14 +298,66 @@ interface SmileRow {
   spread?: number;
 }
 
+const SURFACE_OPTIONS = SURFACE_KINDS.map((id) => ({ id, label: SURFACE_KIND_LABELS[id] }));
+const LIQUIDITY_OPTIONS = LIQUIDITY_METRICS.map((id) => ({ id, label: LIQUIDITY_LABELS[id] }));
+const AXIS_OPTIONS = X_AXES.map((id) => ({ id, label: X_AXIS_LABELS[id] }));
+
 export function IVOLPane({ code, symbol }: FunctionPaneProps) {
   // Visibility-aware 60s poll (refetch trigger only — never a fetch param).
   const tick = useVisibilityTick(REFRESH_MS);
 
+  // The strip is generated from the IVOL seed manifest: the expiry presets (dte_max
+  // options), the strike windows (strike_window_pct options) and the seed default window.
+  const manifest = useManifest(code);
+  const dteSpec = manifest?.inputs.find((i) => i.name === "dte_max");
+  const dteBands = useMemo(() => dteBandsFromBounds(dteSpec?.options), [dteSpec]);
+  const dteIds = useMemo(() => dteRangeIds(dteBands), [dteBands]);
+  const dteOptions = useMemo(
+    () => dteIds.map((id) => ({ id, label: dteRangeLabel(id, dteBands) })),
+    [dteIds, dteBands],
+  );
+  // The stored preset is kept as written and checked against the seed's presets at render:
+  // the manifest loads after mount, so a stored preset must not be reset before it arrives.
+  const [storedDte, setStoredDte] = usePersistentString(DTE_STORAGE_KEY, DTE_ALL);
+  const dteRange: DteRange = dteIds.includes(storedDte) ? storedDte : DTE_ALL;
+  const setDteRange = setStoredDte;
+  const windowSpec = manifest?.inputs.find((i) => i.name === "strike_window_pct");
+  const seedWindow = numericDefault(manifest?.defaults?.strike_window_pct, IVOL_WINDOW_FALLBACK_PCT);
+  const windowOptions = useMemo(() => windowOptionsFromSeed(windowSpec?.options), [windowSpec]);
+  const windowChoices = windowOptions.length > 0 ? windowOptions : [seedWindow];
+  // The IV method choices in the strip come from the IVOL seed manifest's
+  // iv_method options. Until it loads, the local list stands in (same values).
+  const seedIvMethods = useMemo(
+    () => ivMethodsFromSeed(manifest?.inputs.find((i) => i.name === "iv_method")?.options?.map(String)),
+    [manifest],
+  );
+  const [storedWindow, setStoredWindow] = usePersistentString(WINDOW_STORAGE_KEY, String(seedWindow));
+  const storedWindowNum = Number(storedWindow);
+  const windowPct: WindowPct =
+    storedWindow.trim() !== "" && windowChoices.includes(storedWindowNum) ? storedWindowNum : seedWindow;
+  const setWindowPct = (next: WindowPct) => setStoredWindow(String(next));
+  const [ivMethod, setIvMethod] = usePersistentOption<IvMethod>(
+    IV_METHOD_STORAGE_KEY,
+    IV_METHOD_IDS,
+    IV_METHOD_DEFAULT,
+  );
+  // A basket is typed, not persisted: it is a per-visit comparison, never a saved control.
+  const [basketDraft, setBasketDraft] = useState("");
+
+  // Only non-default controls are sent; the seed defaults are the backend defaults.
+  const requestParams = useMemo(
+    () => ({
+      underlying: symbol,
+      strike_window_pct: windowPct,
+      ...ivMethodRequestParams(ivMethod),
+      ...dteRequestParams(dteRange, dteBands),
+    }),
+    [symbol, ivMethod, dteRange, dteBands, windowPct],
+  );
   const { state, data, error, refetch } = useFunction<unknown>({
     code,
     symbol,
-    params: { underlying: symbol },
+    params: requestParams,
   });
 
   useEffect(() => {
@@ -293,6 +366,13 @@ export function IVOLPane({ code, symbol }: FunctionPaneProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- tick is the trigger
   }, [tick]);
 
+  const [kind, setKind] = usePersistentOption<SurfaceKind>(KIND_STORAGE_KEY, SURFACE_KINDS, "iv");
+  const [liquidity, setLiquidity] = usePersistentOption<LiquidityMetric>(
+    LIQUIDITY_STORAGE_KEY,
+    LIQUIDITY_METRICS,
+    "volume",
+  );
+  const [xAxis, setXAxis] = usePersistentOption<XAxis>(AXIS_STORAGE_KEY, X_AXES, "strike");
   const payload = useMemo<IvolPayload>(
     () =>
       data?.data && typeof data.data === "object" && !Array.isArray(data.data)
@@ -314,6 +394,8 @@ export function IVOLPane({ code, symbol }: FunctionPaneProps) {
     [payload, spot],
   );
 
+  const analytics = useMemo(() => parseSurfaceAnalytics(payload.analytics), [payload.analytics]);
+
   // Unique expiries in wire order — dedupe is structural (Map keys), which
   // kills the old duplicate-tab React keys (30 duplicate "30d" entries).
   const expiries = useMemo<string[]>(() => {
@@ -328,52 +410,15 @@ export function IVOLPane({ code, symbol }: FunctionPaneProps) {
     return out;
   }, [surfaceCells]);
 
-  // Expiry × moneyness heat model (call+put at one bucket merge into the
-  // cell average; the per-side split lives in the smile table below).
-  const heat = useMemo(() => {
-    const byExpiry = new Map<string, Map<string, HeatAgg>>();
-    const order: string[] = [];
-    for (const c of surfaceCells) {
-      if (c.moneyness == null || !Number.isFinite(c.moneyness)) continue;
-      const key = bucketOf(c.moneyness);
-      let row = byExpiry.get(c.expiry);
-      if (!row) {
-        row = new Map();
-        byExpiry.set(c.expiry, row);
-        order.push(c.expiry);
-      }
-      const agg = row.get(key) ?? { call: [], put: [], other: [] };
-      (c.side === "CALL" ? agg.call : c.side === "PUT" ? agg.put : agg.other).push(c.vol);
-      row.set(key, agg);
-    }
-    const rows: HeatRow[] = order.map((expiry) => ({
-      expiry,
-      cells: byExpiry.get(expiry)!,
-    }));
-    const bucketSet = new Set<string>();
-    for (const r of rows) for (const k of r.cells.keys()) bucketSet.add(k);
-    const buckets = [...bucketSet].sort((a, b) => Number(a) - Number(b));
-    let lo = Infinity;
-    let hi = -Infinity;
-    for (const r of rows) {
-      for (const agg of r.cells.values()) {
-        const v = mean([...agg.call, ...agg.put, ...agg.other]);
-        lo = Math.min(lo, v);
-        hi = Math.max(hi, v);
-      }
-    }
-    if (!Number.isFinite(lo)) {
-      lo = 0;
-      hi = 1;
-    }
-    return { rows, buckets, lo, hi };
-  }, [surfaceCells]);
-
   // Persisted expiry selection, validated against the loaded set.
   const [activeExpiry, setActiveExpiry] = useState<string>(() => {
     if (typeof localStorage === "undefined") return "";
-    const raw = localStorage.getItem(EXPIRY_STORAGE_KEY);
-    return raw && raw !== "—" ? raw : "";
+    try {
+      const raw = localStorage.getItem(EXPIRY_STORAGE_KEY);
+      return raw && raw !== "—" ? raw : "";
+    } catch {
+      return "";
+    }
   });
   useEffect(() => {
     if (expiries.length && !expiries.includes(activeExpiry)) {
@@ -384,7 +429,11 @@ export function IVOLPane({ code, symbol }: FunctionPaneProps) {
   const selectExpiry = useCallback((next: string) => {
     setActiveExpiry(next);
     if (typeof localStorage !== "undefined" && next && next !== "—") {
-      localStorage.setItem(EXPIRY_STORAGE_KEY, next);
+      try {
+        localStorage.setItem(EXPIRY_STORAGE_KEY, next);
+      } catch {
+        // Storage can be blocked; the selection still works for this session.
+      }
     }
   }, []);
 
@@ -416,6 +465,46 @@ export function IVOLPane({ code, symbol }: FunctionPaneProps) {
       }));
   }, [surfaceCells, effectiveExpiry]);
 
+  const nowMs = Date.now();
+  const built = useMemo(
+    () =>
+      buildSurface({
+        kind,
+        analytics,
+        cells: surfaceCells as ChainCell[],
+        spot: spot ?? null,
+        liquidity,
+        xAxis,
+        dte: dteRange,
+        bands: dteBands,
+        windowPct,
+        nowMs,
+      }),
+    // nowMs is read once per payload change: the DTE buckets do not need sub-day updates.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [kind, analytics, surfaceCells, spot, liquidity, xAxis, dteRange, dteBands, windowPct, payload],
+  );
+  // The provider IV grid under a local-vol surface, built with the same filters.
+  const ivSource = useMemo(
+    () =>
+      kind === "local_vol"
+        ? buildSurface({
+            kind: "iv",
+            analytics,
+            cells: surfaceCells as ChainCell[],
+            spot: spot ?? null,
+            liquidity,
+            xAxis,
+            dte: dteRange,
+            bands: dteBands,
+            windowPct,
+            nowMs,
+          })
+        : null,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [kind, analytics, surfaceCells, spot, liquidity, xAxis, dteRange, dteBands, windowPct, payload],
+  );
+
   const frontLabel = String(series[0]?.t ?? expiries[0] ?? "front");
   const backLabel = String(
     series[series.length - 1]?.t ?? expiries[expiries.length - 1] ?? "back",
@@ -441,6 +530,20 @@ export function IVOLPane({ code, symbol }: FunctionPaneProps) {
   const providerReason = payload.reason ?? data?.reason;
   const sources =
     data?.sources?.join(", ") || sourceMode || "showMe option-chain reference";
+  const isGridKind = kind !== "skew" && kind !== "dividend";
+  const localVolNote =
+    kind === "local_vol" && built.data
+      ? localVolCoverageNote(built.data.z)
+      : kind === "sabr_local_vol" && built.data
+        ? sabrLocalVolCoverageNote(built.data.z)
+        : null;
+  // The sparse warning describes the provider's quoted IV grid that Dupire was derived from.
+  // Dupire itself leaves edge expiries and strikes null by construction, so counting its own
+  // gaps would flag a dense chain.
+  const sparseWarning =
+    kind === "local_vol" && built.data && ivSource?.data
+      ? sparseGridWarning(ivSource.data.z)
+      : null;
 
   // ---- table columns -----------------------------------------------------
   const smileCols = useMemo<DataGridColumn<SmileRow>[]>(
@@ -510,7 +613,8 @@ export function IVOLPane({ code, symbol }: FunctionPaneProps) {
     );
   }, [csvCols, smileRows, payload.symbol, symbol, effectiveExpiry]);
 
-  const hasSurface = surfaceCells.length > 0;
+  const hasSurface = surfaceCells.length > 0 || (analytics?.grids.iv?.length ?? 0) > 0;
+  const surfaceCaption = `${SURFACE_KIND_LABELS[kind]}${kind === "liquidity" ? ` · ${LIQUIDITY_LABELS[liquidity]}` : ""}`;
 
   return (
     <div className="u-pane-host">
@@ -539,7 +643,7 @@ export function IVOLPane({ code, symbol }: FunctionPaneProps) {
               >
                 CSV
               </button>
-              <RefreshButton loading={state === "loading"} onClick={refetch} />
+
             </FunctionControlGroup>
           }
         />
@@ -614,28 +718,202 @@ export function IVOLPane({ code, symbol }: FunctionPaneProps) {
                 </p>
               ))}
 
-              {/* Primary visual: real-vol surface heatmap. */}
-              {heat.rows.length > 0 && heat.buckets.length > 0 ? (
-                <section aria-label="IV surface">
-                  <div style={sectionHeadStyle}>
-                    <span style={sectionLabel}>
-                      {/* FIX R2-#10/R1-F13: name the metric so the merged
-                          call+put average cannot be read as the KPI's
-                          single-side front ATM (33.5 vs 32.00). */}
-                      IV surface · K/S buckets · cell = call+put avg (%)
+              {/* Surface: one type switch, a control strip, then the shared SurfaceView. */}
+              <section aria-label="Volatility surface">
+                <div style={sectionHeadStyle}>
+                  <span style={sectionLabel}>{`Surface · ${surfaceCaption}`}</span>
+                  <Segmented<SurfaceKind>
+                    options={SURFACE_OPTIONS}
+                    value={kind}
+                    onChange={setKind}
+                    ariaLabel="Surface type"
+                  />
+                </div>
+                <div style={controlStripStyle} role="group" aria-label="Surface controls">
+                  <label style={controlLabelStyle}>
+                    <span style={sectionLabel}>Expiries</span>
+                    <span style={sourceStyle}>
+                      {sourceCaption({
+                        current: dteRangeLabel(dteRange, dteBands),
+                        defaultLabel: DTE_ALL_LABEL,
+                        isDefault: dteRange === DTE_ALL,
+                      })}
                     </span>
-                    <span className="u-text-mute" style={tinyMeta}>
-                      {pct(heat.lo, 1)} – {pct(heat.hi, 1)}
+                    <Segmented<DteRange>
+                      options={dteOptions}
+                      value={dteRange}
+                      onChange={setDteRange}
+                      ariaLabel="Expiry range"
+                    />
+                  </label>
+                  {isGridKind ? (
+                    <>
+                      <label style={controlLabelStyle}>
+                        <span style={sectionLabel}>Strikes</span>
+                        <span style={sourceStyle}>
+                          {sourceCaption({
+                            current: windowPct === 0 ? "All strikes" : `± ${windowPct}% of spot`,
+                            defaultLabel: `± ${seedWindow}% of spot`,
+                            isDefault: windowPct === seedWindow,
+                          })}
+                        </span>
+                        <select
+                          aria-label="Strike window"
+                          value={windowPct}
+                          onChange={(e) => setWindowPct(Number(e.target.value) as WindowPct)}
+                          style={selectStyle}
+                        >
+                          {windowChoices.map((w) => (
+                            <option key={w} value={w}>
+                              {w === 0 ? "All strikes" : `± ${w}% of spot`}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <label style={controlLabelStyle}>
+                        <span style={sectionLabel}>X axis</span>
+                        <Segmented<XAxis>
+                          options={AXIS_OPTIONS}
+                          value={xAxis}
+                          onChange={setXAxis}
+                          ariaLabel="X axis"
+                        />
+                      </label>
+                    </>
+                  ) : null}
+                  <label style={controlLabelStyle}>
+                    <span style={sectionLabel}>IV method</span>
+                    <span style={sourceStyle}>
+                      {sourceCaption({
+                        current: IV_METHOD_LABELS[ivMethod],
+                        defaultLabel: IV_METHOD_LABELS[IV_METHOD_DEFAULT],
+                        isDefault: ivMethod === IV_METHOD_DEFAULT,
+                      })}
+                    </span>
+                    <select
+                      aria-label="IV method"
+                      value={ivMethod}
+                      onChange={(e) => setIvMethod(e.target.value as IvMethod)}
+                      style={selectStyle}
+                    >
+                      {seedIvMethods.map((m) => (
+                        <option key={m} value={m}>
+                          {IV_METHOD_LABELS[m]}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label style={controlLabelStyle}>
+                    <span style={sectionLabel}>Basket</span>
+                    <span style={sourceStyle}>
+                      {basketDraft.trim() ? "typed by you; not used by this surface" : "none; no basket is sent"}
+                    </span>
+                    <input
+                      aria-label="Basket symbols"
+                      type="text"
+                      placeholder="e.g. SPY, QQQ"
+                      value={basketDraft}
+                      onChange={(e) => setBasketDraft(e.target.value)}
+                      style={{ ...selectStyle, width: 150 }}
+                    />
+                  </label>
+                  {kind === "liquidity" ? (
+                    <label style={controlLabelStyle}>
+                      <span style={sectionLabel}>Metric</span>
+                      <Segmented<LiquidityMetric>
+                        options={LIQUIDITY_OPTIONS}
+                        value={liquidity}
+                        onChange={setLiquidity}
+                        ariaLabel="Liquidity metric"
+                      />
+                    </label>
+                  ) : null}
+                </div>
+
+                {basketNotice(parseBasket(basketDraft), payload.symbol ?? symbol ?? "", "IVOL") ? (
+                  <div data-testid="ivol-basket-unsupported" role="status" style={noticeStyle}>
+                    <strong className="u-text-warn">Basket not supported for this surface</strong>
+                    <span className="u-text-secondary">
+                      {basketNotice(parseBasket(basketDraft), payload.symbol ?? symbol ?? "", "IVOL")}
                     </span>
                   </div>
-                  <SurfaceHeatmap
-                    rows={heat.rows}
-                    buckets={heat.buckets}
-                    lo={heat.lo}
-                    hi={heat.hi}
-                    activeExpiry={effectiveExpiry}
-                    onSelect={selectExpiry}
+                ) : null}
+                <p data-testid="ivol-history-limit" className="u-text-mute" style={tinyMeta}>
+                  Historical start and end dates and lookback presets are not offered for this chain surface:
+                  they need licensed historical option chains. The GC3D pane takes a custom date range from FRED.
+                </p>
+                <p data-testid="ivol-iv-method-note" className="u-text-mute" style={tinyMeta}>
+                  {payload.iv_method?.note ?? IV_METHOD_NOTES[ivMethod]}
+                  {` Solver: ${IV_METHOD_LABELS[ivMethod]}.`}
+                </p>
+                {built.data ? (
+                  <PersistentSurfaceView
+                    storageKey={VIEW_STORAGE_KEY}
+                    data={built.data}
+                    title={`${surfaceCaption} by ${kind === "skew" || kind === "dividend" ? "tenor" : "strike and expiry"}`}
+                    subtitle={`${built.expiries} exp · ${built.strikes} ${kind === "skew" ? "delta buckets" : kind === "dividend" ? "reading" : "strikes"}`}
+                    height={300}
+                    source={sources}
+                    asOf={payload.as_of ?? null}
+                    note={
+                      <span>
+                        {[localVolNote, built.method ?? "Gaps (—) are cells the provider did not quote; they are never zero."]
+                          .filter(Boolean)
+                          .join(" ")}
+                      </span>
+                    }
+                    exportName={`ivol-${kind}-${payload.symbol ?? symbol ?? "surface"}`}
+                    testId="ivol-surface"
+                    viewWarning={
+                      sparseWarning ? <SparseGridBadge text={sparseWarning} testId="ivol-sparse-badge" /> : null
+                    }
+                    inspector={{
+                      payload,
+                      grid: inspectorGridFromSurfaceData(built.data),
+                      exportName: `ivol-${kind}-${payload.symbol ?? symbol ?? "surface"}`,
+                      testId: "ivol",
+                      lineage: lineageFromEnvelope({
+                        sources: data?.sources,
+                        sourceLabel: sources,
+                        asOf: payload.as_of ?? null,
+                        ok: envelopeStatus === "ok",
+                        reason: providerReason ?? null,
+                        elapsedMs: data?.elapsed_ms ?? null,
+                        grid: inspectorGridFromSurfaceData(built.data),
+                      }),
+                      summary: [
+                        { label: "Surface", value: surfaceCaption },
+                        { label: "Source", value: sources },
+                        { label: "As of", value: payload.as_of ?? "—" },
+                        { label: "Method", value: built.method ?? "—" },
+                      ],
+                    }}
                   />
+                ) : (
+                  <div data-testid="ivol-surface-gap" role="status" style={noticeStyle}>
+                    <strong className="u-text-warn">Not drawn</strong>
+                    <span className="u-text-secondary">{built.reason}</span>
+                  </div>
+                )}
+                {built.data && isGridKind ? (
+                  <SurfaceMetricsStrip
+                    z={built.data.z}
+                    unit={built.data.zFormat?.suffix?.trim() ?? ""}
+                    multiplier={built.data.zFormat?.multiplier ?? 1}
+                  />
+                ) : null}
+              </section>
+
+              <CsvImportedSurface
+                schema="ivol"
+                axes={{ xLabel: "Strike", yLabel: "DTE", zLabel: "IV", unit: "%" }}
+                title="Imported implied vol surface"
+                testId="ivol-csv"
+              />
+
+              {kind === "sabr" ? (
+                <section aria-label="SABR calibration">
+                  <SabrFitPanel fits={analytics?.sabr ?? []} asOf={payload.as_of ?? null} />
                 </section>
               ) : null}
 
@@ -695,172 +973,6 @@ export function IVOLPane({ code, symbol }: FunctionPaneProps) {
   );
 }
 
-/* ── surface heatmap (primary visual, roving-tabindex keyboard grid) ── */
-
-function SurfaceHeatmap({
-  rows,
-  buckets,
-  lo,
-  hi,
-  activeExpiry,
-  onSelect,
-}: {
-  rows: HeatRow[];
-  buckets: string[];
-  lo: number;
-  hi: number;
-  activeExpiry: string;
-  onSelect: (expiry: string) => void;
-}) {
-  const [focusPos, setFocusPos] = useState({ r: 0, c: 0 });
-  const tableRef = useRef<HTMLTableElement | null>(null);
-
-  const focusAt = useCallback(
-    (r: number, c: number) => {
-      const rr = Math.min(Math.max(r, 0), Math.max(0, rows.length - 1));
-      const cc = Math.min(Math.max(c, 0), Math.max(0, buckets.length - 1));
-      setFocusPos({ r: rr, c: cc });
-      tableRef.current
-        ?.querySelector<HTMLButtonElement>(
-          `button[data-cell="1"][data-r="${rr}"][data-c="${cc}"]`,
-        )
-        ?.focus();
-    },
-    [rows.length, buckets.length],
-  );
-
-  const onKeyDown = useCallback(
-    (event: ReactKeyboardEvent<HTMLTableElement>) => {
-      const target = event.target as HTMLElement;
-      const cell = target.closest?.('button[data-cell="1"]') as HTMLElement | null;
-      if (!cell) return;
-      const r = Number(cell.dataset.r);
-      const c = Number(cell.dataset.c);
-      let next: { r: number; c: number } | null = null;
-      switch (event.key) {
-        case "ArrowRight":
-          next = { r, c: c + 1 };
-          break;
-        case "ArrowLeft":
-          next = { r, c: c - 1 };
-          break;
-        case "ArrowDown":
-          next = { r: r + 1, c };
-          break;
-        case "ArrowUp":
-          next = { r: r - 1, c };
-          break;
-        case "Home":
-          next = { r, c: 0 };
-          break;
-        case "End":
-          next = { r, c: buckets.length - 1 };
-          break;
-        default:
-          return;
-      }
-      event.preventDefault();
-      focusAt(next.r, next.c);
-    },
-    [buckets.length, focusAt],
-  );
-
-  return (
-    <div style={surfaceWrap}>
-      <table
-        ref={tableRef}
-        role="grid"
-        aria-label="IV surface heatmap — expiry rows by moneyness columns"
-        onKeyDown={onKeyDown}
-        style={surfaceTable}
-      >
-        <thead>
-          <tr>
-            <th scope="col" style={cornerTh}>
-              Exp \ K/S
-            </th>
-            {buckets.map((key) => (
-              <th
-                key={key}
-                scope="col"
-                style={{ ...colTh, ...(isAtmBucket(key) ? colThAtm : null) }}
-              >
-                {`${Math.round(Number(key) * 100)}%`}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((row, r) => {
-            const isActive = row.expiry === activeExpiry;
-            return (
-              <tr key={row.expiry}>
-                <th scope="row" role="rowheader" style={rowTh}>
-                  <button
-                    type="button"
-                    className="focus-ring"
-                    aria-pressed={isActive}
-                    onClick={() => onSelect(row.expiry)}
-                    title={`Select ${row.expiry} for the smile table`}
-                    style={rowHeaderBtn(isActive)}
-                  >
-                    {row.expiry}
-                  </button>
-                </th>
-                {buckets.map((key, c) => {
-                  const agg = row.cells.get(key);
-                  if (!agg) {
-                    return (
-                      <td key={key} role="gridcell" style={missingTd}>
-                        <span className="u-text-mute">—</span>
-                      </td>
-                    );
-                  }
-                  const callV = agg.call.length ? mean(agg.call) : undefined;
-                  const putV = agg.put.length ? mean(agg.put) : undefined;
-                  const vol = mean([...agg.call, ...agg.put, ...agg.other]);
-                  const wings = [
-                    callV != null ? `call ${(callV * 100).toFixed(2)}%` : null,
-                    putV != null ? `put ${(putV * 100).toFixed(2)}%` : null,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ");
-                  const label = `${row.expiry} · K/S ${Math.round(Number(key) * 100)}% · IV ${(vol * 100).toFixed(2)}%`;
-                  const title = wings ? `${label} (${wings})` : label;
-                  const selected = focusPos.r === r && focusPos.c === c;
-                  return (
-                    <td key={key} role="gridcell" style={heatTd}>
-                      <button
-                        type="button"
-                        data-cell="1"
-                        data-r={r}
-                        data-c={c}
-                        tabIndex={selected ? 0 : -1}
-                        aria-label={title}
-                        title={title}
-                        className="focus-ring"
-                        onFocus={() => {
-                          if (!selected) setFocusPos({ r, c });
-                        }}
-                        onClick={() => onSelect(row.expiry)}
-                        style={heatCellBtn(heatBackground(vol, lo, hi))}
-                      >
-                        {/* FIX R1-F13: carry the unit in the visible label —
-                            the merged cell value is a percent. */}
-                        {(vol * 100).toFixed(1)}%
-                      </button>
-                    </td>
-                  );
-                })}
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
 /* ── styles (existing tokens/classes only — no new global CSS) ──────── */
 
 const kpiGridStyle: CSSProperties = {
@@ -888,6 +1000,36 @@ const sectionHeadStyle: CSSProperties = {
   flexWrap: "wrap",
 };
 
+const controlStripStyle: CSSProperties = {
+  display: "flex",
+  alignItems: "flex-end",
+  gap: 14,
+  flexWrap: "wrap",
+  marginBottom: 8,
+};
+
+const controlLabelStyle: CSSProperties = {
+  display: "grid",
+  gap: 4,
+};
+
+const sourceStyle: CSSProperties = {
+  fontSize: "var(--font-size-2xs)",
+  color: "var(--text-mute)",
+  fontVariantNumeric: "tabular-nums",
+};
+
+const selectStyle: CSSProperties = {
+  fontFamily: "var(--font-mono)",
+  fontSize: "var(--font-size-2xs)",
+  fontVariantNumeric: "tabular-nums",
+  color: "var(--text-display)",
+  background: "var(--surface-2)",
+  border: "1px solid var(--border-card)",
+  borderRadius: "var(--radius-sm)",
+  padding: "4px 6px",
+};
+
 const sectionLabel: CSSProperties = {
   fontFamily: "var(--font-mono)",
   fontSize: "var(--font-size-2xs)",
@@ -906,104 +1048,6 @@ const noteTextStyle: CSSProperties = {
   fontSize: "var(--font-size-2xs)",
   marginTop: 4,
 };
-
-const surfaceWrap: CSSProperties = {
-  overflowX: "auto",
-  border: "1px solid var(--border-card)",
-  borderRadius: "var(--radius-md)",
-  background: "var(--surface-2)",
-};
-
-const surfaceTable: CSSProperties = {
-  borderCollapse: "separate",
-  borderSpacing: 0,
-  width: "100%",
-  fontFamily: "var(--font-mono)",
-  fontVariantNumeric: "tabular-nums",
-};
-
-const cornerTh: CSSProperties = {
-  position: "sticky",
-  left: 0,
-  zIndex: 2,
-  background: "var(--surface-2)",
-  color: "var(--text-mute)",
-  textAlign: "left",
-  padding: "4px 8px",
-  fontWeight: 600,
-  fontSize: "var(--font-size-xs)",
-  letterSpacing: "0.04em",
-  whiteSpace: "nowrap",
-};
-
-const colTh: CSSProperties = {
-  padding: "4px 6px",
-  color: "var(--text-secondary)",
-  fontWeight: 600,
-  textAlign: "center",
-  fontSize: "var(--font-size-xs)",
-  whiteSpace: "nowrap",
-};
-
-const colThAtm: CSSProperties = {
-  color: "var(--text-display)",
-  fontWeight: 700,
-};
-
-const rowTh: CSSProperties = {
-  position: "sticky",
-  left: 0,
-  zIndex: 1,
-  padding: 0,
-  background: "var(--surface-2)",
-  borderTop: "1px solid var(--grid-color)",
-  textAlign: "left",
-};
-
-const rowHeaderBtn = (isActive: boolean): CSSProperties => ({
-  all: "unset",
-  display: "block",
-  boxSizing: "border-box",
-  width: "100%",
-  textAlign: "left",
-  padding: "5px 8px",
-  fontFamily: "var(--font-mono)",
-  fontSize: "var(--font-size-2xs)",
-  fontWeight: 600,
-  fontVariantNumeric: "tabular-nums",
-  whiteSpace: "nowrap",
-  cursor: "pointer",
-  color: isActive ? "var(--text-display)" : "var(--text-secondary)",
-  background: isActive ? "var(--accent-soft)" : "transparent",
-});
-
-const heatTd: CSSProperties = {
-  padding: 0,
-  borderTop: "1px solid var(--grid-color)",
-  verticalAlign: "middle",
-};
-
-const missingTd: CSSProperties = {
-  textAlign: "center",
-  padding: "5px 6px",
-  borderTop: "1px solid var(--grid-color)",
-  fontSize: "var(--font-size-2xs)",
-};
-
-const heatCellBtn = (background: string): CSSProperties => ({
-  all: "unset",
-  display: "block",
-  boxSizing: "border-box",
-  width: "100%",
-  textAlign: "center",
-  padding: "5px 6px",
-  fontFamily: "var(--font-mono)",
-  fontSize: "var(--font-size-2xs)",
-  fontVariantNumeric: "tabular-nums",
-  color: "var(--text-display)",
-  background,
-  cursor: "pointer",
-});
 
 const primaryNum: CSSProperties = {
   fontFamily: "var(--font-mono)",

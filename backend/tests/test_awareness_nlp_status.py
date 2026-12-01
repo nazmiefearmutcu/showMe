@@ -6,6 +6,10 @@ Shape as Awareness defines it (feat/markets-v2, commit "nlp health block"): ``pi
 it never turns live news into a cached snapshot. No network: the real v2 ``/status`` sample over a MockTransport.
 """
 
+# The clock fixture is imported from the shared Awareness status test helpers; pytest injects it by
+# name, so each test parameter named clock is that fixture, not a redefinition.
+# ruff: noqa: F811
+
 from __future__ import annotations
 
 import copy

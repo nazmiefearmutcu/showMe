@@ -12,7 +12,10 @@ import numpy as np
 from showme.engine.core.base_data_source import DataKind, DataRequest
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import AssetClass, Instrument
+from showme.engine.functions.derivative import osa as osa_helpers
 from showme.engine.functions.derivative.ovme import _bs_price
+from showme.engine.services.iv_solver import implied_vol
+from showme.engine.services.vol_surface import build_surface_analytics
 
 
 _HVT_FIELDS = {
@@ -182,7 +185,11 @@ def _surface_rows(
                                         "reason": "mid_below_intrinsic"})
                     continue
             volume = _finite(row.get("volume"))
-            open_interest = _finite(row.get("openInterest") or row.get("open_interest"))
+            # A reported open interest of 0 is a real value, so only a missing key falls through.
+            raw_oi = row.get("openInterest")
+            if raw_oi is None:
+                raw_oi = row.get("open_interest")
+            open_interest = _finite(raw_oi)
             rows.append({
                 "label": f"{expiry} {option_type[0]} {strike:g}",
                 "expiry": expiry,
@@ -523,6 +530,115 @@ def _osa_needs_input(
     )
 
 
+def _osa_analytics(
+    *,
+    S: float,
+    r: float,
+    q: float,
+    spots: list[float],
+    pnls: list[float],
+    step: float,
+    t_eval: float,
+    fv_debit: float,
+    net_debit: float,
+    leg_terms: list[tuple[float, float, float, str, float, float]],
+    initial_premiums: list[dict[str, Any]],
+    target_days: Any,
+) -> dict[str, Any]:
+    """Ribbon analytics for the strategy: Greeks, POP, margin, target-day curve.
+
+    Every field is a model output with its method named. A value that cannot be
+    computed honestly is None and carries a reason; nothing is zero-filled.
+    """
+    as_of = datetime.now(timezone.utc).isoformat()
+    breakevens = osa_helpers.zero_crossings(spots, pnls)
+    loss_state = _osa_extreme_state(pnls, step, want_max=False)
+    gain_state = _osa_extreme_state(pnls, step, want_max=True)
+
+    def expiry_pnl(x: float) -> float:
+        total = 0.0
+        for strike, qty, t_leg, opt_type, vol_leg, q_leg in leg_terms:
+            if t_leg <= t_eval + 1e-12:
+                value = max(x - strike, 0.0) if opt_type == "CALL" else max(strike - x, 0.0)
+            else:
+                value = _bs_price(x, strike, t_leg - t_eval, r, vol_leg, q_leg, opt_type == "CALL")["price"]
+            total += qty * value
+        return total - fv_debit
+
+    sigma = osa_helpers.weighted_vol(initial_premiums)
+    pop = None
+    pop_reason = None
+    if sigma is None:
+        pop_reason = "no finite leg vol to build the lognormal distribution"
+    else:
+        pop = osa_helpers.probability_of_profit(
+            S, breakevens, expiry_pnl, sigma=sigma, horizon_years=t_eval, rate=r, div_yield=q,
+        )
+        if pop is None:
+            pop_reason = "probability could not be evaluated for these inputs"
+
+    greeks = osa_helpers.net_greeks(initial_premiums, S, r, q)
+    max_loss = min(pnls) if pnls else None
+    margin = osa_helpers.margin_estimate(
+        initial_premiums,
+        net_debit=net_debit,
+        max_loss=max_loss,
+        max_loss_bounded=loss_state == "bounded",
+    )
+
+    target_days_value, target_reason = osa_helpers.parse_target_days(target_days, t_eval)
+    target_curve: list[dict[str, float]] | None = None
+    if target_days_value is not None:
+        target_leg_terms = [
+            (strike, qty, t_leg, opt_type, vol_leg)
+            for strike, qty, t_leg, opt_type, vol_leg, _q in leg_terms
+        ]
+        target_values = osa_helpers.target_day_curve(
+            spots,
+            target_leg_terms,
+            days_ahead=target_days_value,
+            net_debit=net_debit,
+            rate=r,
+            div_yield=q,
+        )
+        target_curve = [{"spot": s, "pnl": v} for s, v in zip(spots, target_values)]
+
+    return {
+        "as_of": as_of,
+        "source": "black_scholes_formula",
+        "pricing": "Black-Scholes-Merton at the spot used, per-leg IV; per share (x100 for one listed contract)",
+        "breakevens": breakevens,
+        "max_gain": {
+            "value": max(pnls) if pnls else None,
+            "state": gain_state,
+        },
+        "max_loss": {
+            "value": max_loss,
+            "state": loss_state,
+        },
+        "net_premium": net_debit,
+        "greeks": greeks,
+        "greeks_units": "per share; theta per day; vega per vol point",
+        "pop": {
+            "value": pop,
+            "sigma": sigma,
+            "reason": pop_reason,
+            "method": (
+                "risk-neutral lognormal probability that expiry P&L is positive; "
+                "sigma = quantity-weighted average leg IV"
+            ),
+        },
+        "margin": margin,
+        "target_day": {
+            "days": target_days_value,
+            "reason": target_reason or None,
+            "curve": target_curve,
+            "method": "each leg marked by Black-Scholes at its remaining time; expired legs at intrinsic",
+        },
+        "contract_multiplier": osa_helpers.CONTRACT_MULTIPLIER,
+    }
+
+
 @FunctionRegistry.register
 class OSAFunction(BaseFunction):
     """OSA — Option Strategy Analysis."""
@@ -534,6 +650,14 @@ class OSAFunction(BaseFunction):
     async def execute(self, instrument: Instrument | None = None, **params: Any) -> FunctionResult:
         # T10 (honesty): OSA never invents a spot, a strike/expiry template or a
         # vol. Missing inputs return an explicit needs_input state.
+        if str(params.get("view") or "strategy") == "straddle_sim":
+            from showme.engine.functions.derivative.osa_straddle import straddle_sim_view
+
+            # The simulator reads exactly these inputs; forward them by name.
+            straddle_inputs = ("underlying", "symbol", "straddle_expiry", "straddle_threshold",
+                               "straddle_slippage", "straddle_window_days", "risk_free", "dividend_yield")
+            forwarded = {name: params.get(name) for name in straddle_inputs if params.get(name) is not None}
+            return await straddle_sim_view(instrument, forwarded)
         legs = params.get("legs") or []
         if not isinstance(legs, list) or not legs:
             return _osa_needs_input(
@@ -683,9 +807,18 @@ class OSAFunction(BaseFunction):
                 "fv_debit": fv_debit,
             })
         pnls = [row["pnl"] for row in pnl_curve]
+        analytics = _osa_analytics(
+            S=S, r=r, q=q, spots=spots, pnls=pnls, step=step, t_eval=t_eval,
+            fv_debit=fv_debit, net_debit=net_debit, leg_terms=leg_terms,
+            initial_premiums=initial_premiums, target_days=params.get("target_days"),
+        )
         return FunctionResult(code=self.code, instrument=instrument,
                               data={
                                   "status": "ok",
+                                  "analytics": analytics,
+                                  # Seed card keys (aggregate_delta etc.): per-share sums, same
+                                  # source as analytics.greeks, None where a leg cannot be priced.
+                                  "aggregate_greeks": analytics["greeks"],
                                   "underlying": underlying,
                                   "spot": S,
                                   "spot_source": spot_source,
@@ -909,6 +1042,149 @@ def _ivol_unavailable(
     )
 
 
+_IVOL_DEFAULT_RATE = 0.045
+_IVOL_DEFAULT_DIVIDEND = 0.015
+
+
+def _ivol_rates(params: dict[str, Any]) -> tuple[float, float, list[str]]:
+    """Risk-free rate and dividend yield for the greek grids and the parity dividend.
+
+    Out-of-range or non-numeric inputs fall back to the seed defaults and say so.
+    """
+    warnings: list[str] = []
+    rate = _finite(params.get("risk_free"))
+    if params.get("risk_free") is None:
+        rate = _IVOL_DEFAULT_RATE
+    elif rate is None or not (-0.02 <= rate <= 0.25):
+        warnings.append(f"risk_free outside -2%..25% or not numeric; the default {_IVOL_DEFAULT_RATE:.1%} was used for greeks.")
+        rate = _IVOL_DEFAULT_RATE
+    div = _finite(params.get("dividend_yield"))
+    if params.get("dividend_yield") is None:
+        div = _IVOL_DEFAULT_DIVIDEND
+    elif div is None or not (0.0 <= div <= 0.25):
+        warnings.append(f"dividend_yield outside 0%..25% or not numeric; the default {_IVOL_DEFAULT_DIVIDEND:.1%} was used for greeks.")
+        div = _IVOL_DEFAULT_DIVIDEND
+    return rate, div, warnings
+
+
+IVOL_IV_METHODS = ("provider", "newton", "bisection", "brent")
+
+
+def _ivol_iv_method(params: dict[str, Any]) -> tuple[str, list[str]]:
+    """The IV method the caller chose. ``provider`` (default) keeps the chain's own IV."""
+    raw = str(params.get("iv_method") or "provider").strip().lower()
+    if raw not in IVOL_IV_METHODS:
+        return "provider", [f"iv_method {raw!r} is not one of {', '.join(IVOL_IV_METHODS)}; the provider IV was used."]
+    return raw, []
+
+
+def _ivol_dte_window(params: dict[str, Any]) -> tuple[float | None, float | None, list[str]]:
+    """Optional days-to-expiry bounds. Non-numeric or inverted bounds are ignored and named."""
+    warnings: list[str] = []
+    bounds: dict[str, float | None] = {}
+    for key in ("dte_min", "dte_max"):
+        raw = params.get(key)
+        if raw is None or raw == "":
+            bounds[key] = None
+            continue
+        value = _finite(raw)
+        if value is None or value < 0:
+            warnings.append(f"{key} must be a non-negative number of days; it was ignored.")
+            bounds[key] = None
+        else:
+            bounds[key] = value
+    lo, hi = bounds["dte_min"], bounds["dte_max"]
+    if lo is not None and hi is not None and lo > hi:
+        warnings.append(f"dte_min {lo:g} is above dte_max {hi:g}; the DTE window was ignored.")
+        return None, None, warnings
+    return lo, hi, warnings
+
+
+def _ivol_in_dte(expiry: str, now: datetime, lo: float | None, hi: float | None) -> bool:
+    if lo is None and hi is None:
+        return True
+    days = _ivol_front_days(str(expiry), now)
+    if days is None:
+        return False  # an expiry without a date cannot be placed in a DTE window
+    return (lo is None or days >= lo) and (hi is None or days <= hi)
+
+
+def _ivol_strike_window(params: dict[str, Any]) -> tuple[float | None, list[str]]:
+    """Strike window as a percent of spot (the seed default is 30). 0 means all strikes.
+
+    A non-numeric or negative value is ignored and named; the default window applies.
+    """
+    raw = params.get("strike_window_pct")
+    if raw is None or raw == "":
+        return 30.0, []
+    value = _finite(raw)
+    if value is None or value < 0:
+        return 30.0, [f"strike_window_pct {raw!r} must be a non-negative percent; the 30% default window was used."]
+    return (None if value == 0 else value), []
+
+
+def _ivol_apply_strike_window(
+    rows: list[dict[str, Any]], *, spot: float, window_pct: float | None,
+) -> tuple[list[dict[str, Any]], int]:
+    """Keep rows whose strike is within the window of spot. Returns (kept, dropped count).
+
+    Applied before the IV solver so a wing outside the window is never solved or shown.
+    """
+    if window_pct is None or not (spot > 0):
+        return rows, 0
+    limit = window_pct / 100.0
+    kept = [r for r in rows if r.get("strike") is not None and abs(float(r["strike"]) / spot - 1.0) <= limit + 1e-9]
+    return kept, len(rows) - len(kept)
+
+
+def _ivol_resolve_rows(
+    rows: list[dict[str, Any]],
+    *,
+    spot: float,
+    risk_free: float,
+    dividend_yield: float,
+    method: str,
+    now: datetime,
+    dropped: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Re-solve every chain mid with the chosen IV solver. The solver's own label is kept per cell.
+
+    T is calendar days to expiry / 365. A cell the solver does not converge on, or with no
+    usable mid or no time left, is dropped and named in ``dropped``; it is never filled in.
+    """
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        label = row["label"]
+        days = _ivol_front_days(str(row.get("expiry")), now)
+        if days is None:
+            dropped.append({"label": label, "reason": "expiry_not_a_date"})
+            continue
+        if days <= 0:
+            dropped.append({"label": label, "reason": "no_time_to_expiry"})
+            continue
+        mid = row.get("mid")
+        bid, ask = row.get("bid"), row.get("ask")
+        if bid is None or ask is None:
+            # _surface_rows falls back to the last trade when a quote side is missing. That is
+            # not a market mid, so it is never re-solved under the "chain mid" label.
+            dropped.append({"label": label, "reason": "no_bid_ask_mid"})
+            continue
+        if mid is None or mid <= 0:
+            dropped.append({"label": label, "reason": "no_mid"})
+            continue
+        result = implied_vol(
+            market_price=float(mid), S=spot, K=float(row["strike"]), T=days / 365.0,
+            r=risk_free, q=dividend_yield, is_call=row["option_type"] == "CALL", method=method,
+        )
+        iv = _finite(result.get("iv"))
+        if not result.get("converged") or iv is None or iv < _IV_FLOOR:
+            dropped.append({"label": label, "reason": f"{method}_not_converged"})
+            continue
+        out.append({**row, "vol": iv, "vol_pct": iv * 100, "iv_method": result["method"],
+                    "iv_provider": row.get("iv_provider", row.get("vol"))})
+    return out
+
+
 @FunctionRegistry.register
 class IVOLFunction(BaseFunction):
     """IVOL — Implied Vol Surface."""
@@ -998,6 +1274,19 @@ class IVOLFunction(BaseFunction):
                 next_actions=["Retry during market hours; the provider listed no option expirations."],
                 sources=["yfinance"], provider_errors=["yfinance options expiries empty"],
             )
+        dte_min, dte_max, dte_warnings = _ivol_dte_window(params)
+        if dte_min is not None or dte_max is not None:
+            listed = len(expiries)
+            expiries = [e for e in expiries if _ivol_in_dte(str(e), datetime.now(timezone.utc), dte_min, dte_max)]
+            if not expiries:
+                window = f"{dte_min:g}-{dte_max:g}" if dte_min is not None and dte_max is not None else (
+                    f">= {dte_min:g}" if dte_min is not None else f"<= {dte_max:g}")
+                return _ivol_unavailable(
+                    instrument, spot=spot, spot_state=spot_state,
+                    reason=f"None of the {listed} listed expiries falls inside the {window} day DTE window.",
+                    next_actions=["Widen the DTE range, or clear the DTE bounds to use every listed expiry."],
+                    sources=["yfinance"], provider_errors=["no expiry inside the DTE window"],
+                )
         max_expiries = max(1, min(int(params.get("max_expiries", 3)), 4))
         targets = expiries[:max_expiries]
         async def _one(exp):
@@ -1027,6 +1316,25 @@ class IVOLFunction(BaseFunction):
                     raw_puts.append({"expiry": exp, **r.to_dict()})
         dropped_cells: list[dict[str, Any]] = []
         surface_rows = _surface_rows(raw_calls, raw_puts, spot=spot, dropped=dropped_cells)
+        window_pct, window_warnings = _ivol_strike_window(params)
+        surface_rows, window_dropped = _ivol_apply_strike_window(surface_rows, spot=spot, window_pct=window_pct)
+        now = datetime.now(timezone.utc)
+        iv_method, method_warnings = _ivol_iv_method(params)
+        risk_free, dividend_yield, rate_warnings = _ivol_rates(params)
+        method_warnings = [*dte_warnings, *window_warnings, *method_warnings, *rate_warnings]
+        iv_source = str(params.get("iv_source") or "market_mid").strip().lower()
+        method_applied = iv_method != "provider" and iv_source == "market_mid"
+        if iv_method != "provider" and not method_applied:
+            method_warnings.append(
+                f"iv_method {iv_method} applies to iv_source market_mid only; the provider IV was shown for {iv_source}."
+            )
+        for row in surface_rows:
+            row.setdefault("iv_method", "provider")
+        if method_applied and surface_rows:
+            surface_rows = _ivol_resolve_rows(
+                surface_rows, spot=spot, risk_free=risk_free, dividend_yield=dividend_yield,
+                method=iv_method, now=now, dropped=dropped_cells,
+            )
         if not surface_rows and dropped_cells:
             # Every chain cell was a solver failure or below intrinsic. There is
             # no live IV to show, and the reference template would substitute
@@ -1094,7 +1402,6 @@ class IVOLFunction(BaseFunction):
                           "provider_errors": ["yfinance implied volatility rows empty"]},
             )
         stats, series = _ivol_atm_term_and_skew(surface_rows)
-        now = datetime.now(timezone.utc)
         front_expiry = str(series[0]["t"]) if series else None
         front_days = _ivol_front_days(front_expiry, now)
         warnings: list[str] = []
@@ -1110,12 +1417,21 @@ class IVOLFunction(BaseFunction):
                 f"two-sided strike (call and put) within {round(_ATM_MAX_DISTANCE * 100)}% of spot, so it is not used for them."
             )
         as_of = _ivol_as_of(raw_calls, raw_puts)
+        warnings.extend(method_warnings)
+        analytics = build_surface_analytics(
+            surface_rows,
+            spot=spot,
+            risk_free=risk_free,
+            dividend_yield=dividend_yield,
+            now=now,
+        )
         return FunctionResult(code=self.code, instrument=instrument,
                               data={"status": "ok",
                                     "symbol": instrument.symbol,
                                     "spot": spot,
                                     "source_mode": "live_yfinance",
                                     "as_of": as_of,
+                                    "analytics": analytics,
                                     "as_of_basis": (
                                         "Newest option lastTradeDate across the fetched chains; a proxy for the "
                                         "snapshot time, which the provider does not publish."
@@ -1127,6 +1443,28 @@ class IVOLFunction(BaseFunction):
                                         "provider's time-to-expiry and pricing model are not disclosed and are not recomputed here."
                                     ),
                                     "warnings": warnings,
+                                    "iv_method": {
+                                        "requested": iv_method,
+                                        "applied": method_applied,
+                                        "solvers_used": sorted({str(r.get("iv_method")) for r in surface_rows}),
+                                        "note": (
+                                            f"IV re-solved from each chain mid with the {iv_method} solver "
+                                            "(T = calendar days / 365; r and q as supplied). Each point carries "
+                                            "its solver label in iv_method."
+                                            if method_applied else
+                                            "IV is the provider's impliedVolatility (iv_method=provider)."
+                                        ),
+                                    },
+                                    "dte_window": {"min": dte_min, "max": dte_max},
+                                    "strike_window": {
+                                        "pct": window_pct,
+                                        "source": "request" if params.get("strike_window_pct") not in (None, "") else "seed_default",
+                                        "dropped_rows": window_dropped,
+                                        "note": (
+                                            "All strikes are kept (window 0)." if window_pct is None else
+                                            f"Strikes within {window_pct:g}% of spot; wings outside are dropped before the IV solve."
+                                        ),
+                                    },
                                     "expiries": targets,
                                     "rows": surface_rows,
                                     "surface": surface_rows,
@@ -1139,6 +1477,7 @@ class IVOLFunction(BaseFunction):
                                         "source_mode": "live_yfinance",
                                         "dropped_invalid_iv": len(dropped_cells),
                                         "front_days_to_expiry": front_days,
+                                        "iv_method": iv_method if method_applied else "provider",
                                         **stats,
                                     },
                                     "dropped_cells": dropped_cells,

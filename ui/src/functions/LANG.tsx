@@ -43,11 +43,7 @@ import {
   useLocale,
   type Locale,
 } from "@/i18n";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
 
 interface LANGRow {
@@ -260,11 +256,7 @@ export function LANGPane({ code }: FunctionPaneProps) {
                 {activeLocale.toUpperCase()}
               </Pill>
               <LoadStatePill state={state} status={status} />
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                title="Refresh language registry"
-              />
+
             </FunctionControlGroup>
           }
         />

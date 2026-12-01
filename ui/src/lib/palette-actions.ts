@@ -19,11 +19,14 @@ import { loadPreset, savePreset } from "./presets";
 import { useAppStore } from "./store";
 import { readState, setDensity, setPreset, toggleTheme, type Preset } from "./theme";
 import { toast } from "./toast";
-import { findLeaf, firstLeafId, useWorkspace } from "./workspace";
+import { refreshAllPanes } from "./refresh-all";
+import { canCloseFocusedPane, findLeaf, firstLeafId, useWorkspace } from "./workspace";
 import { safeReadLocal, safeWriteLocal } from "./safe-storage";
 import { navigate } from "./router";
 import { recordRecentCode } from "./palette-recents";
+import { queueFunctionMode } from "./function-mode-handoff";
 import { pushRecentSymbol } from "./symbols";
+import { requestTickerEditorFocus } from "./ticker-focus";
 import { fuzzyRankDetailed } from "./fuzzy";
 import type { ParsedCommand } from "./command-parse";
 
@@ -104,6 +107,18 @@ export function listPaletteActions(userPresetNames: string[] = []): PaletteActio
     },
   });
 
+  actions.push({
+    id: "ticker.edit-symbols",
+    tag: "TICKER",
+    name: "Edit ticker symbols",
+    group: "preferences",
+    run: () => {
+      // Home hosts the ticker strip; the request also waits for it to mount.
+      navigateToFunction("HOME");
+      requestTickerEditorFocus();
+    },
+  });
+
   for (const preset of BUILTIN_PRESETS) {
     actions.push({
       id: `layout.builtin.${preset.id}`,
@@ -149,6 +164,15 @@ export function listPaletteActions(userPresetNames: string[] = []): PaletteActio
   });
 
   actions.push({
+    id: "workspace.refresh-all",
+    tag: "DATA",
+    name: "Refresh all panes",
+    group: "workspace",
+    run: () => {
+      refreshAllPanes();
+    },
+  });
+  actions.push({
     id: "workspace.split-right",
     tag: "PANE",
     name: "Split focused pane right",
@@ -172,6 +196,10 @@ export function listPaletteActions(userPresetNames: string[] = []): PaletteActio
     name: "Close focused pane",
     group: "workspace",
     run: () => {
+      // Grid-aware guard: a lone leaf or a single-tile grid is the only pane,
+      // and closeFocused() would be a silent no-op there (see canCloseFocusedPane).
+      const { tree } = useWorkspace.getState();
+      if (!canCloseFocusedPane(tree)) return;
       useWorkspace.getState().closeFocused();
     },
   });
@@ -301,10 +329,12 @@ export function navigateToFunction(code: string, symbol?: string): void {
  * Canonical "open with recents" path for the command line: records the
  * function code (and the symbol, when present) then navigates.
  */
-export function openFunctionTarget(code: string, symbol?: string): void {
+export function openFunctionTarget(code: string, symbol?: string, mode?: string): void {
   const upper = code.toUpperCase();
   recordRecentCode(upper);
   if (symbol) pushRecentSymbol(symbol);
+  // A sub-mode (for example QLAB's factor view) travels as a one-shot hand-off the target pane takes on mount.
+  if (mode) queueFunctionMode(upper, mode, symbol ?? null);
   navigateToFunction(upper, symbol);
 }
 

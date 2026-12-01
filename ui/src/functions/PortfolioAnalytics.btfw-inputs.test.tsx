@@ -52,7 +52,8 @@ describe("PORTX BTFW inputs (BTFW#3)", () => {
     expect(params.window_length).toBe("1Y");
     expect(params.train_pct).toBe(0.6);
     expect(params.walk_steps).toBe(8);
-    expect(params.live).toBe(false);
+    // Updated: BTFW runs for real by default (the placeholder was the old default).
+    expect(params.live).toBe(true);
   });
 
   it("sends a typed invalid value as text so the backend names it, never a silent default", () => {

@@ -168,7 +168,15 @@ describe("POLY pane — poll contract", () => {
     const last = useFunctionSpy.mock.calls.at(-1)?.[0] as {
       params?: Record<string, unknown>;
     };
-    expect(last?.params).toEqual({ status: "open", min_liquidity_usd: 10_000 });
+    expect(last?.params).toEqual({
+      status: "open",
+      limit: 20,
+      offset: 0,
+      sort: "volume",
+      min_liquidity_usd: 10_000,
+      mode: "markets",
+      include_tags: true,
+    });
     expect(last?.params).not.toHaveProperty("tick");
   });
 

@@ -24,11 +24,7 @@ import {
 } from "@/design-system";
 import { useFunction } from "@/lib/useFunction";
 import { defaultSymbolForFunction } from "@/lib/symbols";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
 
 interface ESGRow {
@@ -264,11 +260,7 @@ export function ESGPane({ code, symbol }: FunctionPaneProps) {
                 CTRV · {controversy == null ? "—" : String(controversy)}
               </Pill>
               <LoadStatePill state={state} status={status} />
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                title="Refresh ESG"
-              />
+
             </FunctionControlGroup>
           }
         />

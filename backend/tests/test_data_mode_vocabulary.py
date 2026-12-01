@@ -78,6 +78,9 @@ SANCTIONED_DATA_MODES = frozenset({
     "partial_live",
     "user_input",
     "user_supplied",
+    # PAPR (2026-11-29): PAPER portfolios - simulated fills marked to live
+    # quotes; never a live account, so never a live_* claim.
+    "paper",
     # honest failure / absence states
     "provider_unavailable",
     "not_configured",

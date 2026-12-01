@@ -1,0 +1,261 @@
+{
+  "_comment": "Shared template fixture for signal-mode presets at default parameters. Read by backend/tests/test_strategy_presets_parity.py (presets.py) and src/lib/strategy-presets.test.ts (strategy-presets.ts). Change both implementations and this file together.",
+  "crossover": {
+    "indicators": [
+      {
+        "alias": "fast_ma",
+        "id": "sma",
+        "params": {
+          "period": 10
+        }
+      },
+      {
+        "alias": "slow_ma",
+        "id": "sma",
+        "params": {
+          "period": 30
+        }
+      }
+    ],
+    "entry_rules": [
+      {
+        "kind": "crosses_above",
+        "left": "fast_ma",
+        "right": "slow_ma"
+      }
+    ],
+    "exit_rules": [
+      {
+        "kind": "crosses_below",
+        "left": "fast_ma",
+        "right": "slow_ma"
+      }
+    ],
+    "entry_logic": "all",
+    "exit_logic": "any"
+  },
+  "threshold": {
+    "indicators": [
+      {
+        "alias": "rsi_v",
+        "id": "rsi",
+        "params": {
+          "period": 14
+        }
+      }
+    ],
+    "entry_rules": [
+      {
+        "kind": "crosses_above",
+        "left": "rsi_v",
+        "right": "literal:30"
+      }
+    ],
+    "exit_rules": [
+      {
+        "kind": "crosses_above",
+        "left": "rsi_v",
+        "right": "literal:70"
+      }
+    ],
+    "entry_logic": "all",
+    "exit_logic": "any"
+  },
+  "breakout": {
+    "indicators": [
+      {
+        "alias": "bb_upper",
+        "id": "bollinger_upper",
+        "params": {
+          "period": 20,
+          "num_std": 2
+        }
+      },
+      {
+        "alias": "bb_lower",
+        "id": "bollinger_lower",
+        "params": {
+          "period": 20,
+          "num_std": 2
+        }
+      },
+      {
+        "alias": "bb_mid",
+        "id": "bollinger_bands",
+        "params": {
+          "period": 20
+        }
+      }
+    ],
+    "entry_rules": [
+      {
+        "kind": "crosses_above",
+        "left": "close",
+        "right": "bb_upper"
+      }
+    ],
+    "exit_rules": [
+      {
+        "kind": "crosses_below",
+        "left": "close",
+        "right": "bb_mid"
+      }
+    ],
+    "entry_logic": "all",
+    "exit_logic": "any"
+  },
+  "mean_reversion": {
+    "indicators": [
+      {
+        "alias": "bb_upper",
+        "id": "bollinger_upper",
+        "params": {
+          "period": 20,
+          "num_std": 2
+        }
+      },
+      {
+        "alias": "bb_lower",
+        "id": "bollinger_lower",
+        "params": {
+          "period": 20,
+          "num_std": 2
+        }
+      },
+      {
+        "alias": "bb_mid",
+        "id": "bollinger_bands",
+        "params": {
+          "period": 20
+        }
+      }
+    ],
+    "entry_rules": [
+      {
+        "kind": "less_than",
+        "left": "close",
+        "right": "bb_lower"
+      }
+    ],
+    "exit_rules": [
+      {
+        "kind": "greater_than",
+        "left": "close",
+        "right": "bb_mid"
+      }
+    ],
+    "entry_logic": "all",
+    "exit_logic": "any"
+  },
+  "label_mean_reversion": {
+    "indicators": [
+      {
+        "alias": "lbl",
+        "id": "label_mean_reversion",
+        "params": {
+          "window": 20,
+          "k_sigma": 2
+        }
+      }
+    ],
+    "entry_rules": [
+      {
+        "kind": "greater_than",
+        "left": "lbl",
+        "right": "literal:0.5"
+      }
+    ],
+    "exit_rules": [
+      {
+        "kind": "less_than",
+        "left": "lbl",
+        "right": "literal:-0.5"
+      }
+    ],
+    "entry_logic": "all",
+    "exit_logic": "any"
+  },
+  "label_bollinger": {
+    "indicators": [
+      {
+        "alias": "lbl",
+        "id": "label_bollinger",
+        "params": {
+          "window": 20,
+          "k_sigma": 2
+        }
+      }
+    ],
+    "entry_rules": [
+      {
+        "kind": "greater_than",
+        "left": "lbl",
+        "right": "literal:0.5"
+      }
+    ],
+    "exit_rules": [
+      {
+        "kind": "less_than",
+        "left": "lbl",
+        "right": "literal:-0.5"
+      }
+    ],
+    "entry_logic": "all",
+    "exit_logic": "any"
+  },
+  "label_fixed_horizon": {
+    "indicators": [
+      {
+        "alias": "lbl",
+        "id": "label_fixed_horizon",
+        "params": {
+          "horizon": 20,
+          "threshold": 0.0
+        }
+      }
+    ],
+    "entry_rules": [
+      {
+        "kind": "greater_than",
+        "left": "lbl",
+        "right": "literal:0.5"
+      }
+    ],
+    "exit_rules": [
+      {
+        "kind": "less_than",
+        "left": "lbl",
+        "right": "literal:-0.5"
+      }
+    ],
+    "entry_logic": "all",
+    "exit_logic": "any"
+  },
+  "label_trend_scanning": {
+    "indicators": [
+      {
+        "alias": "lbl",
+        "id": "label_trend_scanning",
+        "params": {
+          "window": 20
+        }
+      }
+    ],
+    "entry_rules": [
+      {
+        "kind": "greater_than",
+        "left": "lbl",
+        "right": "literal:0.5"
+      }
+    ],
+    "exit_rules": [
+      {
+        "kind": "less_than",
+        "left": "lbl",
+        "right": "literal:-0.5"
+      }
+    ],
+    "entry_logic": "all",
+    "exit_logic": "any"
+  }
+}

@@ -356,14 +356,37 @@ def test_preview_rejects_over_max_limit(client):
     assert r.status_code == 422
 
 
-def test_preview_accepts_max_limit(client):
+def _mock_bars_loader(monkeypatch) -> None:
+    # Updated with the real-bars preview: the old expectation (a synthetic
+    # random walk of exactly `limit` bars) no longer holds, and the test must
+    # never reach a provider. The loader is replaced with an in-memory frame.
+    import numpy as np
+    import pandas as pd
+
+    from showme.strategies import bars_loader
+
+    async def _fake(symbol, interval, limit=500):
+        n = min(int(limit), bars_loader.MAX_BARS)
+        close = 100 + np.arange(n, dtype=float) * 0.01
+        idx = pd.date_range("2026-01-01", periods=n, freq="h", tz="UTC")
+        df = pd.DataFrame({"open": close, "high": close, "low": close,
+                           "close": close, "volume": 1.0}, index=idx)
+        return bars_loader.OhlcvLoad(df, symbol, interval, "yahoo", "2026-01-01T00:00:00+00:00")
+
+    monkeypatch.setattr(bars_loader, "load_ohlcv", _fake)
+
+
+def test_preview_accepts_max_limit(client, monkeypatch):
+    _mock_bars_loader(monkeypatch)
     sid = _seed_strategy(client)
     r = client.post(f"/api/strategies/{sid}/preview?limit=10000")
     assert r.status_code == 200
-    assert r.json()["bars"] == 10000
+    # Real bars are capped at the loader's MAX_BARS (1000), reported honestly.
+    assert r.json()["bars"] == 1000
 
 
-def test_preview_default_limit_works(client):
+def test_preview_default_limit_works(client, monkeypatch):
+    _mock_bars_loader(monkeypatch)
     sid = _seed_strategy(client)
     r = client.post(f"/api/strategies/{sid}/preview")
     assert r.status_code == 200

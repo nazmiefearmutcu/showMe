@@ -13,6 +13,11 @@
  * in market-data.ts uses for half-open TCP connections.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("./sidecar", () => ({
+  loadSidecarAuthToken: async () => null,
+  sidecarWsUrl: () => "ws://127.0.0.1:8765",
+}));
 import { subscribeQuote, type Tick } from "./stream";
 
 interface MockSocket {
@@ -77,10 +82,11 @@ function validTick(): Tick {
 }
 
 describe("subscribeQuote protocol-frame validation (F2)", () => {
-  it("primitive number frame → protocol error status, not onTick", () => {
+  it("primitive number frame → protocol error status, not onTick", async () => {
     const onTick = vi.fn();
     const onStatus = vi.fn();
     const h = subscribeQuote("AAPL", { onTick, onStatus });
+    await Promise.resolve();
     sockets[0].onopen?.();
     sockets[0].onmessage?.({ data: "5" });
     expect(onTick).not.toHaveBeenCalled();
@@ -91,26 +97,26 @@ describe("subscribeQuote protocol-frame validation (F2)", () => {
     h.close();
   });
 
-  it("primitive string frame and null frame → protocol error status", () => {
+  it("primitive string frame and null frame → protocol error status", async () => {
     const onTick = vi.fn();
     const onStatus = vi.fn();
     const h = subscribeQuote("AAPL", { onTick, onStatus });
+    await Promise.resolve();
     sockets[0].onopen?.();
     sockets[0].onmessage?.({ data: JSON.stringify("x") });
     sockets[0].onmessage?.({ data: "null" });
     expect(onTick).not.toHaveBeenCalled();
     const errorStatuses = onStatus.mock.calls.filter((c) => c[0] === "error");
     expect(errorStatuses).toHaveLength(2);
-    expect(errorStatuses.every((c) => String(c[1]).includes("protocol error"))).toBe(
-      true,
-    );
+    expect(errorStatuses.every((c) => String(c[1]).includes("protocol error"))).toBe(true);
     h.close();
   });
 
-  it("array frame → protocol error status", () => {
+  it("array frame → protocol error status", async () => {
     const onTick = vi.fn();
     const onStatus = vi.fn();
     const h = subscribeQuote("AAPL", { onTick, onStatus });
+    await Promise.resolve();
     sockets[0].onopen?.();
     sockets[0].onmessage?.({ data: "[1,2]" });
     expect(onTick).not.toHaveBeenCalled();
@@ -120,10 +126,11 @@ describe("subscribeQuote protocol-frame validation (F2)", () => {
     h.close();
   });
 
-  it("unparsable JSON → protocol error status", () => {
+  it("unparsable JSON → protocol error status", async () => {
     const onTick = vi.fn();
     const onStatus = vi.fn();
     const h = subscribeQuote("AAPL", { onTick, onStatus });
+    await Promise.resolve();
     sockets[0].onopen?.();
     sockets[0].onmessage?.({ data: "{not json" });
     expect(onTick).not.toHaveBeenCalled();
@@ -134,10 +141,11 @@ describe("subscribeQuote protocol-frame validation (F2)", () => {
     h.close();
   });
 
-  it("error-object frame still surfaces the backend error string", () => {
+  it("error-object frame still surfaces the backend error string", async () => {
     const onTick = vi.fn();
     const onStatus = vi.fn();
     const h = subscribeQuote("AAPL", { onTick, onStatus });
+    await Promise.resolve();
     sockets[0].onopen?.();
     sockets[0].onmessage?.({ data: JSON.stringify({ error: "no such symbol" }) });
     expect(onTick).not.toHaveBeenCalled();
@@ -145,9 +153,10 @@ describe("subscribeQuote protocol-frame validation (F2)", () => {
     h.close();
   });
 
-  it("a well-formed frame still reaches onTick", () => {
+  it("a well-formed frame still reaches onTick", async () => {
     const onTick = vi.fn();
     const h = subscribeQuote("AAPL", { onTick, onStatus: () => undefined });
+    await Promise.resolve();
     sockets[0].onopen?.();
     sockets[0].onmessage?.({ data: JSON.stringify(validTick()) });
     expect(onTick).toHaveBeenCalledTimes(1);
@@ -158,6 +167,7 @@ describe("subscribeQuote protocol-frame validation (F2)", () => {
 describe("StreamHandle.reconnect (F3 primitive)", () => {
   it("drops the live socket and the normal machinery opens a new one", async () => {
     const h = subscribeQuote("AAPL", { onTick: () => undefined });
+    await Promise.resolve();
     const first = sockets[0];
     first.onopen?.();
     expect(sockets).toHaveLength(1);
@@ -173,8 +183,9 @@ describe("StreamHandle.reconnect (F3 primitive)", () => {
     h.close();
   });
 
-  it("reconnect is a no-op after close() (subscription is terminal)", () => {
+  it("reconnect is a no-op after close() (subscription is terminal)", async () => {
     const h = subscribeQuote("AAPL", { onTick: () => undefined });
+    await Promise.resolve();
     sockets[0].onopen?.();
     h.close();
     const count = sockets.length;

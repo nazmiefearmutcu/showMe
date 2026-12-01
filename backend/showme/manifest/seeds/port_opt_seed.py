@@ -83,7 +83,7 @@ def port_opt() -> FunctionManifest:
                 label="Risk model",
                 control=ControlKind.SELECT,
                 required=True,
-                description="Covariance estimator. Only sample_cov is applied; other choices are reported in unapplied_inputs.",
+                description="Covariance estimator. sample_cov applies everywhere; ledoit_wolf and exp_cov apply to the covariance-driven methods (METHODS, HRP, inverse-vol, max-diversification, equal-weight, min-tracking-error). Other choices are reported in unapplied_inputs.",
                 options=[
                     "sample_cov",
                     "ledoit_wolf",
@@ -148,6 +148,44 @@ def port_opt() -> FunctionManifest:
                 min=10,
                 max=200,
                 step=1,
+            ),
+            InputSpec(
+                name="benchmark",
+                label="Tracking benchmark",
+                control=ControlKind.BENCHMARK_PICKER,
+                required=False,
+                description="Benchmark ticker for the min-tracking-error method (yfinance daily closes, default SPY).",
+            ),
+            InputSpec(
+                name="decay_half_life",
+                label="Decay half-life (days)",
+                control=ControlKind.NUMBER,
+                required=False,
+                description=(
+                    "Half-life in trading days of exponentially decayed scenario weights, applied to "
+                    "every optimiser: HRP, inverse-vol, max-diversification, equal-weight, min-CVaR, and "
+                    "the Markowitz modes (frontier, max-Sharpe, min-vol, risk parity). Recent days count "
+                    "more. 0 or empty keeps sample (equal-weight) estimates. Sections report the "
+                    "half-life and effective scenario count."
+                ),
+                min=0,
+                max=2520,
+                step=1,
+                unit="trading days",
+            ),
+            InputSpec(
+                name="cvar_alpha",
+                label="CVaR tail level",
+                control=ControlKind.NUMBER,
+                required=False,
+                description=(
+                    "Tail probability of the min-CVaR objective (METHODS mode). 0.05 minimises the mean of the "
+                    "worst 5% of historical daily losses. Must be between 0 and 0.5."
+                ),
+                min=0.01,
+                max=0.25,
+                step=0.01,
+                unit="decimal",
             ),
             InputSpec(
                 name="provider_mode",

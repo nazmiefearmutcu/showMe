@@ -4,6 +4,7 @@ import { useFunction } from "@/lib/useFunction";
 import { EntityChip } from "./EntityChip";
 import { ImportanceMeter } from "./ImportanceMeter";
 import { SentimentChip } from "./SentimentChip";
+import { NearbyInfra } from "./NearbyInfra";
 import { TierBadge } from "./TierBadge";
 import { SubstanceBadge } from "./SubstanceBadge";
 import {
@@ -19,7 +20,50 @@ import {
 } from "./format";
 import { QualityTag, qualityText } from "./QualityPill";
 import { NewsBodyBlock, openArticle, safeArticleUrl } from "./StoryRow";
+import { articleMarkdown, markdownFilename, saveTextFile } from "./article-actions";
+import { useBookmarks, type Bookmarks } from "./bookmarks";
+import { AnalysisPanel, TranslatePanel } from "./StoryAiPanels";
+import { useMonitors, watchColorVar } from "./monitors";
 import type { NewsPayload, NewsRow } from "./news-types";
+
+/** Watches that matched this story at the last scan (24h window). */
+function WatchMatches({ row }: { row: NewsRow }) {
+  const monitors = useMonitors();
+  const hits = monitors.hitsFor(row.id);
+  return (
+    <section className="aw-drawer__section" aria-label="Watch matches">
+      <h4 className="aw-drawer__h">
+        Matches <span className="aw-mono">{hits.length}</span>
+      </h4>
+      {monitors.error ? (
+        <p className="aw-drawer__empty" role="note">
+          Watch state unavailable: {monitors.error}
+        </p>
+      ) : !monitors.loaded ? (
+        <p className="aw-drawer__empty">Loading watches</p>
+      ) : hits.length === 0 ? (
+        <p className="aw-drawer__empty">
+          No watch matches this story. Matches are checked on each news scan.
+        </p>
+      ) : (
+        <ul className="aw-watch-matches">
+          {hits.map((hit) => (
+            <li key={hit.monitor_id} className="aw-watch-matches__item">
+              <span
+                className="aw-watch-matches__swatch"
+                aria-hidden="true"
+                style={{ background: watchColorVar(hit.color) }}
+              />
+              <span>{hit.label}</span>
+              <span className="aw-muted">matched {hit.matched.join(", ")}</span>
+              <span className="aw-mono aw-muted">{hhmmUtc(hit.hit_utc)} UTC</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
 
 export interface StoryDrawerProps {
   row: NewsRow;
@@ -31,6 +75,8 @@ export interface StoryDrawerProps {
   onPrev: () => void;
   onNext: () => void;
   onClose: () => void;
+  /** Reading-list state shared with the list; the drawer loads its own when absent. */
+  bookmarks?: Bookmarks;
 }
 
 const FOCUSABLE =
@@ -54,6 +100,7 @@ export function StoryDrawer({
   onPrev,
   onNext,
   onClose,
+  bookmarks: sharedBookmarks,
 }: StoryDrawerProps) {
   const dialogRef = useRef<HTMLDivElement | null>(null);
   // Keyed by the row id (the lead item); see StoryRow for why a story hash is not used.
@@ -63,6 +110,8 @@ export function StoryDrawer({
     params: { story_id: row.id },
     enabled: Boolean(row.story_id),
   });
+  const ownBookmarks = useBookmarks();
+  const bookmarks = sharedBookmarks ?? ownBookmarks;
   const detail = story.data?.data?.story ?? null;
   const items = detail?.items ?? [];
   const sorted = [...items].sort((a, b) => a.published_at.localeCompare(b.published_at));
@@ -173,7 +222,7 @@ export function StoryDrawer({
                 : ""}
             </span>
           </div>
-          <h3 className="aw-drawer__headline">{row.title}</h3>
+          <h3 className="aw-drawer__headline" dir="auto">{row.title}</h3>
           <NewsBodyBlock body={resolveNewsBody(row)} maxChars={400} />
           <div className="aw-drawer__actions">
             <button
@@ -195,6 +244,38 @@ export function StoryDrawer({
             >
               Copy link
             </button>
+            <button
+              type="button"
+              className="aw-btn"
+              onClick={() => {
+                if (typeof navigator !== "undefined")
+                  void navigator.clipboard?.writeText(row.title).catch(() => undefined);
+              }}
+            >
+              Copy headline
+            </button>
+            <button
+              type="button"
+              className="aw-btn"
+              onClick={() => saveTextFile(markdownFilename(row), articleMarkdown(row))}
+            >
+              Save as Markdown
+            </button>
+            <button
+              type="button"
+              className="aw-btn"
+              aria-pressed={bookmarks.isSaved(row)}
+              disabled={!url || !bookmarks.loaded}
+              title={url ? "Bookmark on the local reading list" : "This story has no web link to bookmark"}
+              onClick={() => void bookmarks.toggle(row)}
+            >
+              {bookmarks.isSaved(row) ? "Bookmarked" : "Bookmark"}
+            </button>
+            {bookmarks.error ? (
+              <span className="aw-drawer__empty" role="note">
+                {bookmarks.error}
+              </span>
+            ) : null}
             <SentimentChip
               score={row.sentiment_score}
               confidence={row.sentiment_confidence}
@@ -258,6 +339,35 @@ export function StoryDrawer({
                 );
               })}
             </div>
+          )}
+        </section>
+
+        <NearbyInfra row={row} />
+        <WatchMatches row={row} />
+        <AnalysisPanel row={row} />
+        <TranslatePanel row={row} />
+
+        <section className="aw-drawer__section" aria-label="Saved">
+          <h4 className="aw-drawer__h">
+            Saved on your reading list <span className="aw-mono">{bookmarks.count}</span>
+          </h4>
+          {bookmarks.error ? (
+            <p className="aw-drawer__empty" role="note">
+              Saved stories are unavailable: {bookmarks.error}
+            </p>
+          ) : !bookmarks.loaded ? (
+            <div className="aw-corro__loading">Loading saved stories</div>
+          ) : bookmarks.items.length === 0 ? (
+            <p className="aw-drawer__empty">No saved stories yet. Use Bookmark to save this one.</p>
+          ) : (
+            <ul className="aw-ai__list">
+              {bookmarks.items.slice(0, 5).map((item) => (
+                <li key={item.article_id}>
+                  {item.title}
+                  {item.saved_utc ? ` · saved ${hhmmUtc(item.saved_utc)} UTC` : ""}
+                </li>
+              ))}
+            </ul>
           )}
         </section>
 

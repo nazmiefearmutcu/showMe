@@ -6,6 +6,7 @@ import {
   type MouseEvent,
   type MutableRefObject,
 } from "react";
+import { useHoverPeek } from "./useHoverPeek";
 import { useAppStore } from "@/lib/store";
 import type { FunctionEntry } from "@/lib/sidecar";
 import { navigate, useRoute } from "@/lib/router";
@@ -217,7 +218,17 @@ export function Sidebar() {
   const toggleSidebar = useAppStore((s) => s.toggleSidebar);
   const pinnedItems = usePinnedItems();
   const [query, setQuery] = useState("");
-  const [peekOpen, setPeekOpen] = useState(false);
+  const peek = useHoverPeek();
+  const hidePeek = peek.hide;
+  /* Esc dismisses the hover panel from anywhere (it never traps focus). */
+  useEffect(() => {
+    if (!peek.mounted) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") hidePeek();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [peek.mounted, hidePeek]);
   const route = useRoute();
   // MEDIUM (UI-Shell-Bundle UB): a not-found route used to inherit the
   // catch-all `"PREF"` branch and falsely highlight the Settings entry
@@ -286,7 +297,7 @@ export function Sidebar() {
           pinnedItems={pinnedItems}
           recentItems={recentItems}
           onHide={() => {
-            setPeekOpen(false);
+            peek.hide();
             toggleSidebar(false);
           }}
         />
@@ -295,17 +306,22 @@ export function Sidebar() {
           <button
             type="button"
             className="sidebar-edge-hitbox"
-            onMouseEnter={() => setPeekOpen(true)}
-            onClick={() => setPeekOpen(true)}
+            onMouseEnter={peek.onTriggerEnter}
+            onMouseLeave={peek.onTriggerLeave}
+            onClick={peek.show}
             aria-label="Show functions preview"
+            aria-expanded={peek.open}
           >
             <span>Functions</span>
           </button>
-          {peekOpen && (
+          {peek.mounted && (
             <div
-              className="sidebar-popover sidebar-popover--open"
-              onMouseEnter={() => setPeekOpen(true)}
-              onMouseLeave={() => setPeekOpen(false)}
+              className={`sidebar-popover${peek.open ? " sidebar-popover--open" : ""}`}
+              data-testid="sidebar-popover"
+              onMouseEnter={peek.onPanelEnter}
+              onMouseLeave={peek.onPanelLeave}
+              onFocus={peek.onPanelFocus}
+              onBlur={peek.onPanelBlur}
             >
               <SidebarPanel
                 variant="popup"
@@ -320,10 +336,10 @@ export function Sidebar() {
                 pinnedItems={pinnedItems}
                 recentItems={recentItems}
                 onPin={() => {
-                  setPeekOpen(false);
+                  peek.hide();
                   toggleSidebar(true);
                 }}
-                onClose={() => setPeekOpen(false)}
+                onClose={peek.hide}
               />
             </div>
           )}

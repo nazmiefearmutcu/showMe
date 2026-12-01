@@ -202,18 +202,16 @@ describe("ANR pane — A3 consensus score meter", () => {
 });
 
 describe("ANR pane — A4 RefreshButton aria-busy", () => {
-  it("flags the main RefreshButton aria-busy while a refresh is in flight", () => {
+  it("keeps manual refresh absent while an automatic update is in flight", () => {
     setMockFn({ state: "refreshing", ...okPayload() });
     render(<ANRPane code="ANR" symbol="AMZN" />);
-    const refresh = screen.getByRole("button", { name: /Refresh analyst recommendations/i });
-    expect(refresh).toHaveAttribute("aria-busy", "true");
+    expect(screen.queryByRole("button", { name: /Refresh analyst recommendations/i })).toBeNull();
   });
 
-  it("does NOT flag aria-busy in the steady ok state", () => {
+  it("keeps manual refresh absent in the steady ok state", () => {
     setMockFn({ state: "ok", ...okPayload() });
     render(<ANRPane code="ANR" symbol="AMZN" />);
-    const refresh = screen.getByRole("button", { name: /Refresh analyst recommendations/i });
-    expect(refresh).not.toHaveAttribute("aria-busy", "true");
+    expect(screen.queryByRole("button", { name: /Refresh analyst recommendations/i })).toBeNull();
   });
 });
 

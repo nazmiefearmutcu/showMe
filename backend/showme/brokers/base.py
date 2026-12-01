@@ -90,6 +90,23 @@ class NotSupported(BrokerError):
     """Raised when the adapter does not implement a feature."""
 
 
+class NotConfigured(BrokerError):
+    """No usable credential, session or gateway for this adapter yet.
+
+    Adapters raise this instead of returning empty positions or zero balances,
+    so an unconfigured broker can never look like a funded, flat account.
+    """
+
+    state = "not_configured"
+
+
+class BrokerBlocked(BrokerError):
+    """The adapter exists but cannot be used without access the project lacks
+    (for example a paid developer subscription)."""
+
+    state = "blocked"
+
+
 class BaseBroker(abc.ABC):
     """Cross-vendor broker contract.
 
@@ -100,6 +117,12 @@ class BaseBroker(abc.ABC):
 
     name: str = "abstract"
     """Stable identifier (used by ``get_broker(name)``)."""
+
+    PRODUCT_TYPES: tuple[str, ...] = ("delivery",)
+    """Equity product types this adapter actually places (``delivery``, ``intraday``,
+    ``margin``). The order route refuses any other product type for the venue, so a
+    recorded product type always matches what was sent. Adapters override this from
+    the product code their request builder sends."""
 
     @abc.abstractmethod
     async def account(self) -> dict[str, Any]:
@@ -150,6 +173,32 @@ class BaseBroker(abc.ABC):
         Returns the closing :class:`Order`. Raises :class:`BrokerError`
         when no such position exists.
         """
+
+    async def instrument_meta(self, symbol: str) -> dict[str, Any]:
+        """Instrument record for lot-size checks: ``lot_size`` and ``min_order_size``.
+
+        The default raises ``NotSupported``: the venue publishes no increment for the
+        symbol, so the order gate cannot check a lot size and says so instead of
+        guessing one. An adapter that reads an instrument record overrides this.
+        """
+        raise NotSupported(f"{self.name} does not publish lot sizes for {symbol}")
+
+    async def get_order(self, order_id: str) -> Order | None:
+        """Current state of one order: the broker's own record for ``order_id``, or
+        ``None`` when neither the open nor the closed listing has that id.
+
+        The default looks the id up in the broker's own order listings (open, then
+        closed) and matches it exactly. Nothing is inferred: an id the broker does not
+        list is ``None``, and a listing error propagates. Adapters with a direct
+        by-id endpoint override this."""
+        wanted = str(order_id or "").strip()
+        if not wanted:
+            raise BrokerError("an order id is required to look an order up")
+        for status in ("open", "closed"):
+            for order in await self.list_orders(status=status, limit=500):
+                if str(order.id) == wanted:
+                    return order
+        return None
 
     # ── Helpers used by adapters ──────────────────────────────────────────
     @staticmethod

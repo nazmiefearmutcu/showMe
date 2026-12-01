@@ -338,9 +338,9 @@ def test_alrt_unknown_action_returns_input_error() -> None:
 
 
 def test_alrt_list_response_includes_evaluator_status() -> None:
-    """Bug-hunt S01: list response now advertises that the background
-    evaluator is not wired, so the UI can show a clear banner instead of
-    pretending the DSL examples will fire."""
+    """Bug-hunt S01: the list response says whether the background evaluator
+    runs. In a bare test process (no server lifespan) it is not running, and
+    the response must say so instead of pretending rules will fire."""
     fn = ALRTFunction()
     fn.deps = FunctionDeps()
     result = _run(fn.execute(instrument=None))  # default action=list
@@ -447,3 +447,18 @@ def test_appl_emits_warning_when_yfinance_missing() -> None:
     # warnings reach the function result envelope
     assert result.warnings
     assert any("yfinance" in w.lower() for w in result.warnings)
+
+
+# quant-slippage-walk-book: a live submit reads the book touch for TCA metadata. These
+# tests never reach the quote network, so the touch reader is pinned to "no touch".
+import pytest as _touch_pytest  # noqa: E402
+
+
+@_touch_pytest.fixture(autouse=True)
+def _no_network_touch_price(monkeypatch):
+    from showme.trading_safety import guard as _guard
+
+    async def _no_touch(symbol, side):
+        return None
+
+    monkeypatch.setattr(_guard, "fetch_touch_price", _no_touch)

@@ -506,7 +506,7 @@ def _clean_input(params: dict[str, Any]) -> dict[str, Any]:
 
 
 _OBSERVATION_KEYS = ("as_of", "asOf", "observation_date", "last_observation", "last_updated", "lastUpdated")
-_ROW_OBSERVATION_KEYS = ("as_of", "asOf", "observation_date", "date", "timestamp", "time")
+_ROW_OBSERVATION_KEYS = ("as_of", "asOf", "observation_date", "date", "timestamp", "time", "published_at")
 
 
 def _parse_observation(value: Any) -> datetime | None:

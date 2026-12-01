@@ -9,26 +9,30 @@
  * TOP never shows low-quality news: the quality floor offers premium or standard only.
  *
  * Params sent: hours, limit, min_quality, topics, asset_classes, countries, q.
+ * The feed chrome (sort, auto-refresh, new-story counter, held filter, critical banner,
+ * headline ticker, feed summary, incremental loading) works on the loaded rows only.
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { Pane, PaneBody, PaneHeader } from "@/design-system";
 import { useFunction } from "@/lib/useFunction";
-import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { NewsFrame } from "./awareness/NewsFrame";
+import { NewsSidePanels } from "./awareness/NewsSidePanels";
 import { floorOption, hourOption } from "./awareness/format";
 import type { NewsPayload, NewsRow } from "./awareness/news-types";
-import {
-  LoadStatePill,
-  RefreshButton,
-  SegmentedControl,
-  FunctionControlGroup,
-} from "./function-controls";
+import { useFeedChrome } from "./awareness/FeedChrome";
+import { SignalList } from "./awareness/SignalList";
+import type { OpenRequest } from "./awareness/StoryList";
+import { TickerStrip, useCriticalTicker } from "./awareness/TickerStrip";
+import { useFeedRefresh, useFeedState } from "./awareness/useFeedState";
+import { useProgressivePage } from "./awareness/useProgressivePage";
+import { LoadStatePill, SegmentedControl, FunctionControlGroup } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 import "@/styles/awareness-corpact.css";
 
-const REFRESH_MS = 60_000;
 const HOUR_OPTIONS: readonly number[] = [6, 24, 72, 168];
+// Stories: one row per story (default). Wire: the raw wire, one row per article.
+const TOP_VIEWS: readonly ("stories" | "wire")[] = ["stories", "wire"];
 // Premium or standard only. Low-quality news is never shown on TOP (the backend clamps a low request).
 const FLOOR_OPTIONS: readonly string[] = ["premium", "standard"];
 // Asset-class tags exactly as the awareness taxonomy and the TOP seed spell them.
@@ -175,40 +179,72 @@ export function TOPPane({ code }: FunctionPaneProps) {
     ASSET_OPTIONS,
     "all",
   );
+  const [view, setView] = usePersistentOption("aw.top.view", TOP_VIEWS, "stories");
+  const [openReq, setOpenReq] = useState<OpenRequest | null>(null);
+  const openStory = useCallback(
+    (row: NewsRow) => setOpenReq({ id: row.id, nonce: Date.now() + Math.random() }),
+    [],
+  );
   const [topic, setTopic] = useState("");
   const [country, setCountry] = useState("");
   const [qDraft, setQDraft] = useState("");
   const [q, setQ] = useState("");
 
+  const resetKey = `${hours}|${floor}|${assetClass}|${topic}|${country}|${q}|${view}`;
+  const feed = useFeedState("aw.top", resetKey);
+
   const params = useMemo(() => {
-    const p: Record<string, unknown> = { hours, limit: 50, min_quality: floor };
+    const p: Record<string, unknown> = { hours, limit: feed.limit, min_quality: floor };
+    // The default stories view is sent implicitly; only the wire view names itself.
+    if (view === "wire") p.view = view;
     if (topic) p.topics = topic;
     if (assetClass !== "all") p.asset_classes = assetClass;
     if (country) p.countries = country;
     if (q) p.q = q;
     return p;
-  }, [hours, floor, assetClass, topic, country, q]);
+  }, [hours, floor, assetClass, topic, country, q, feed.limit, view]);
 
-  const { state, data, error, refetch } = useFunction<NewsPayload>({ code, params });
+  // Ticker first: its request must not displace the pane request in the render order.
+  const ticker = useCriticalTicker();
+  const live = useFunction<NewsPayload>({ code, params });
+  const { refetch } = live;
+  // Load more keeps the rows on screen while the larger page loads (no skeleton, scroll kept).
+  const { state, data, error, loadingMore } = useProgressivePage<NewsPayload>({
+    state: live.state,
+    data: live.data,
+    error: live.error,
+    resetKey,
+    limit: feed.limit,
+  });
   const gate = (data?.data as { gate?: QualityGate } | undefined)?.gate;
 
-  // Refresh every 60 s while visible. The tick is a trigger only and never enters params.
-  const tick = useVisibilityTick(REFRESH_MS);
-  const refetchRef = useRef(refetch);
-  useEffect(() => {
-    refetchRef.current = refetch;
-  });
-  useEffect(() => {
-    if (tick > 0) refetchRef.current();
-  }, [tick]);
+  // Auto-refresh at the chosen interval while visible. The tick never enters params.
+  useFeedRefresh(refetch, feed.refreshPeriodMs);
 
   const rows = useMemo<NewsRow[]>(() => data?.data?.rows ?? [], [data]);
+  const headlines = useMemo(() => rows.map((r) => r.title).filter(Boolean), [rows]);
   const topics = useMemo(() => {
     const set = new Set<string>();
     for (const r of rows) for (const t of r.topics) set.add(t);
     if (topic) set.add(topic);
     return Array.from(set).sort();
   }, [rows, topic]);
+
+  const status = data?.data?.status ?? data?.status;
+  const available = status !== "provider_unavailable" && state !== "error";
+  const chrome = useFeedChrome({
+    rawRows: rows,
+    data,
+    feed,
+    resetKey,
+    windowLabel: `${hours}h`,
+    available,
+    limit: feed.limit,
+    loadingMore,
+    onOpenStory: openStory,
+  });
+  const signals = data?.data?.signals ?? [];
+  const signalsMeta = data?.data?.signals_meta;
 
   const clearFilters = () => {
     setTopic("");
@@ -219,84 +255,102 @@ export function TOPPane({ code }: FunctionPaneProps) {
   };
 
   const toolbar = (
-    <div className="aw-toolbar" role="toolbar" aria-label="TOP news filters">
-      <div className="aw-toolbar__row">
-        <label className="aw-field">
-          <span className="aw-field__label">Topic</span>
-          <select
-            className="aw-select"
-            value={topic}
-            onChange={(e) => setTopic(e.target.value)}
-            aria-label="Topic"
-          >
-            <option value="">All topics</option>
-            {topics.map((t) => (
-              <option key={t} value={t}>
-                {t.replace(/_/g, " ")}
-              </option>
-            ))}
-          </select>
-        </label>
-        <form
-          className="aw-field"
-          onSubmit={(e) => {
-            e.preventDefault();
-            setQ(qDraft.trim());
-          }}
-        >
-          <label className="aw-field__label" htmlFor={`${code}-q`}>
-            Search
+    <>
+      <div className="aw-toolbar" role="toolbar" aria-label="TOP news filters">
+        <div className="aw-toolbar__row">
+          <label className="aw-field">
+            <span className="aw-field__label">Topic</span>
+            <select
+              className="aw-select"
+              value={topic}
+              onChange={(e) => setTopic(e.target.value)}
+              aria-label="Topic"
+            >
+              <option value="">All topics</option>
+              {topics.map((t) => (
+                <option key={t} value={t}>
+                  {t.replace(/_/g, " ")}
+                </option>
+              ))}
+            </select>
           </label>
-          <input
-            id={`${code}-q`}
-            className="aw-input"
-            placeholder="Search headlines"
-            value={qDraft}
-            onChange={(e) => setQDraft(e.target.value)}
-            onBlur={() => setQ(qDraft.trim())}
-          />
-        </form>
-        {country ? (
-          <button
-            type="button"
-            className="aw-chip aw-chip--filter"
-            aria-label={`Remove country filter ${country}`}
-            onClick={() => setCountry("")}
+          <form
+            className="aw-field"
+            onSubmit={(e) => {
+              e.preventDefault();
+              setQ(qDraft.trim());
+            }}
           >
-            Country {country} {"×"}
-          </button>
-        ) : null}
-        <span className="aw-toolbar__spacer" />
-        <FunctionControlGroup>
-          <LoadStatePill state={state} status={data?.data?.status ?? data?.status} />
-          <RefreshButton
-            loading={state === "loading"}
-            onClick={refetch}
-            title="Refresh news"
+            <label className="aw-field__label" htmlFor={`${code}-q`}>
+              Search
+            </label>
+            <input
+              id={`${code}-q`}
+              className="aw-input"
+              placeholder="Search headlines"
+              value={qDraft}
+              onChange={(e) => setQDraft(e.target.value)}
+              onBlur={() => setQ(qDraft.trim())}
+            />
+          </form>
+          {country ? (
+            <button
+              type="button"
+              className="aw-chip aw-chip--filter"
+              aria-label={`Remove country filter ${country}`}
+              onClick={() => setCountry("")}
+            >
+              Country {country} {"×"}
+            </button>
+          ) : null}
+          <span className="aw-toolbar__spacer" />
+          <FunctionControlGroup>
+            <LoadStatePill state={state} status={data?.data?.status ?? data?.status} />
+          </FunctionControlGroup>
+        </div>
+        <div className="aw-toolbar__row">
+          <SegmentedControl
+            label="Asset class"
+            value={assetClass}
+            options={ASSET_OPTIONS.map((v) => ({ value: v, label: ASSET_LABEL[v] ?? v }))}
+            onChange={setAssetClass}
           />
-        </FunctionControlGroup>
+          <SegmentedControl
+            label="Quality floor"
+            value={floor}
+            options={FLOOR_OPTIONS.map(floorOption)}
+            onChange={setFloor}
+          />
+          <SegmentedControl
+            label="Window"
+            value={hours}
+            options={HOUR_OPTIONS.map(hourOption)}
+            onChange={setHours}
+          />
+          <SegmentedControl
+            label="View"
+            value={view}
+            options={TOP_VIEWS.map((v) => ({ value: v, label: v === "wire" ? "Wire" : "Stories" }))}
+            onChange={setView}
+          />
+        </div>
       </div>
-      <div className="aw-toolbar__row">
-        <SegmentedControl
-          label="Asset class"
-          value={assetClass}
-          options={ASSET_OPTIONS.map((v) => ({ value: v, label: ASSET_LABEL[v] ?? v }))}
-          onChange={setAssetClass}
-        />
-        <SegmentedControl
-          label="Quality floor"
-          value={floor}
-          options={FLOOR_OPTIONS.map(floorOption)}
-          onChange={setFloor}
-        />
-        <SegmentedControl
-          label="Window"
-          value={hours}
-          options={HOUR_OPTIONS.map(hourOption)}
-          onChange={setHours}
-        />
-      </div>
-    </div>
+      {chrome.controls}
+      {chrome.banner}
+      {available ? (
+        <>
+          <SignalList
+            signals={signals}
+            meta={signalsMeta}
+            rows={rows}
+            onOpen={openStory}
+            loadedCount={rows.length}
+          />
+          {chrome.geo}
+          {chrome.summary}
+        </>
+      ) : null}
+    </>
   );
 
   return (
@@ -304,6 +358,7 @@ export function TOPPane({ code }: FunctionPaneProps) {
       <Pane>
         <PaneHeader code={code} title="Top news" subtitle="Awareness news, story-first" />
         <PaneBody>
+          <TickerStrip {...ticker} />
           <div className="aw-top-split">
             <div className="aw-top-split__main">
               <NewsFrame
@@ -311,7 +366,7 @@ export function TOPPane({ code }: FunctionPaneProps) {
                 subject="news"
                 state={state}
                 error={error}
-                data={data}
+                data={chrome.viewData}
                 datasets={data?.data?.dataset_freshness}
                 onRetry={refetch}
                 toolbar={toolbar}
@@ -322,7 +377,9 @@ export function TOPPane({ code }: FunctionPaneProps) {
                     {topic ? `, topic ${topic.replace(/_/g, " ")}` : ""}
                     {assetClass !== "all" ? `, asset class ${assetClass}` : ""}
                     {country ? `, country ${country}` : ""}
-                    {q ? `, search "${q}"` : ""}.
+                    {q ? `, search "${q}"` : ""}
+                    {feed.heldOn ? ", held symbols only" : ""}
+                    {feed.entity ? `, entity ${feed.entity.name}` : ""}.
                   </>
                 }
                 emptyAction={
@@ -346,11 +403,19 @@ export function TOPPane({ code }: FunctionPaneProps) {
                   if (kind === "topic") setTopic(value);
                   if (kind === "country") setCountry(value);
                 }}
-                summary={`${rows.length} stories in ${hours}h, quality ${FLOOR_LABEL[floor] ?? floor}`}
+                summary={`${chrome.summaryText}, quality ${FLOOR_LABEL[floor] ?? floor}`}
+                footerExtra={chrome.footer}
+                openRequest={openReq}
+                bookmarks={chrome.bookmarks}
               />
             </div>
             <QualityGatePanel gate={gate} hours={hours} />
           </div>
+          <NewsSidePanels
+            headlines={headlines}
+            feedRows={view === "stories" ? (data?.data?.source_rows ?? null) : undefined}
+            onSourcesChanged={refetch}
+          />
         </PaneBody>
       </Pane>
     </div>

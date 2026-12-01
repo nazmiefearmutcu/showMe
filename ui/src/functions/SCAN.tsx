@@ -2,7 +2,7 @@
  * SCAN — Scanner Agent (Phase A + Phase B + Phase C/D enrichers).
  *
  * Bloomberg-grade redesign: filter rail with criteria chips, dense result
- * table with in-cell mini sparklines + volume hints, KPI summary strip,
+ * table with in-cell score magnitude bars + volume hints, KPI summary strip,
  * and a contextual analysis drawer with phase decomposition.
  *
  * Lets the trader phrase a coarse intent ("crypto opportunities", "energy
@@ -33,8 +33,8 @@ import {
   PaneHeader,
   Pill,
   Skeleton,
-  Sparkline,
   StatCard,
+  Tabs,
 } from "@/design-system";
 import {
   listUniverses,
@@ -45,6 +45,10 @@ import {
 } from "@/lib/scanner";
 import { useAbortableFetch } from "@/lib/useAbortableFetch";
 import { navigate } from "@/lib/router";
+import { useDailyTrends } from "@/lib/useDailyTrend";
+import { ScreenerTrendCell } from "./ScreenerTrendCell";
+import { ScanRulePanel } from "./SCAN.rules";
+import { addSymbol, useIsWatched } from "@/lib/watchlist";
 import { useWorkspace } from "@/lib/workspace";
 import {
   FunctionControlGroup,
@@ -77,6 +81,7 @@ const PRESET_SCREENS: Array<{
 ];
 
 type SortKey = "score" | "confidence" | "change_pct";
+type ScanMode = "intent" | "rules";
 
 function sortableHeader(
   label: string,
@@ -98,53 +103,36 @@ function sortableHeader(
   );
 }
 
-function deterministicTrend(seed: string, n = 22): number[] {
-  let h = 0;
-  for (let i = 0; i < seed.length; i++) h = (h * 31 + seed.charCodeAt(i)) >>> 0;
-  const out: number[] = [];
-  let v = 50;
-  for (let i = 0; i < n; i++) {
-    h = (h * 1664525 + 1013904223) >>> 0;
-    const x = ((h & 0xff) / 255 - 0.5) * 14;
-    v = Math.max(15, Math.min(85, v + x));
-    out.push(v);
-  }
-  return out;
-}
-
-const SYNTH_SPARK_TITLE = "Illustrative trend — no real history available";
-
 /**
- * P2 honesty: the scanner payload carries ranked rows only — no history
- * series — so KPI "trend" lines are procedural. They render de-emphasized,
- * tagged SYNTH and marked data-synthetic with an explanatory title so they
- * can never masquerade as real history (WEI pattern).
+ * KPI sparklines were removed: the scanner payload carries ranked rows only,
+ * with no history series, so any drawn trend would be invented. The Score
+ * column shows a magnitude bar (one value, no time axis) rather than a line.
  */
-function SyntheticTrendSpark({
-  seed,
-  tone,
-}: {
-  seed: string;
-  tone: "neutral" | "positive" | "negative";
-}) {
-  return (
-    <span
-      className="scan-synth-spark"
-      data-synthetic="true"
-      title={SYNTH_SPARK_TITLE}
-      style={synthSparkStyle}
-    >
-      <span aria-hidden style={synthTagStyle}>
-        SYNTH
+/** Symbols whose 30-day daily-close trend is fetched per scan (bounded cost). */
+const TREND_SYMBOL_CAP = 100;
+
+/** Per-row "add to watchlist" control; duplicate-safe and reflects watch state. */
+function WatchAddButton({ symbol }: { symbol: string }) {
+  const watched = useIsWatched(symbol);
+  if (watched) {
+    return (
+      <span className="u-text-10 u-text-mute" aria-label={`${symbol} is on the watchlist`}>
+        Watched
       </span>
-      <Sparkline
-        values={deterministicTrend(seed)}
-        width={44}
-        height={16}
-        tone={tone}
-        ariaLabel="Illustrative trend — no real history available"
-      />
-    </span>
+    );
+  }
+  return (
+    <button
+      type="button"
+      className="btn btn--ghost u-btn-mini"
+      aria-label={`Add ${symbol} to watchlist`}
+      onClick={(e) => {
+        e.stopPropagation();
+        void addSymbol(symbol).catch(() => undefined);
+      }}
+    >
+      + Watch
+    </button>
   );
 }
 
@@ -153,6 +141,8 @@ function buildColumns(
   setSortKey: (k: SortKey) => void,
   activeSymbol: string | null,
   onJumpDES: (sym: string) => void,
+  trends: Record<string, number[]>,
+  trendsLoaded: boolean,
   maxScore: number,
 ): DataGridColumn<ScanRow>[] {
   return [
@@ -172,6 +162,7 @@ function buildColumns(
       render: (r) => {
         const isActive = activeSymbol === r.symbol;
         return (
+          <span className="u-inline-flex u-gap-6 u-items-center">
           <button
             type="button"
             onDoubleClick={(e) => {
@@ -196,6 +187,8 @@ function buildColumns(
           >
             {r.symbol}
           </button>
+          {r.symbol && <WatchAddButton symbol={r.symbol} />}
+          </span>
         );
       },
     },
@@ -250,21 +243,50 @@ function buildColumns(
       numeric: true,
       width: 96,
       render: (r) => {
-        const v = r.score ?? 0;
+        // A missing score is a gap: no bar and a dash, never a zero-magnitude bar.
+        if (r.score === null || r.score === undefined || !Number.isFinite(r.score)) {
+          return <span className="u-text-mute">—</span>;
+        }
+        const v = r.score;
         const ratio = maxScore > 0 ? Math.min(1, Math.abs(v) / maxScore) : 0;
         const tone = v > 0 ? "positive" : v < 0 ? "negative" : "neutral";
         return (
           <span className="u-inline-flex u-items-center u-gap-6">
-            <Sparkline
-              values={[0, ratio * (v >= 0 ? 1 : -1), ratio * (v >= 0 ? 1.4 : -1.4), ratio * (v >= 0 ? 1 : -1)]}
-              width={28}
-              height={14}
-              tone={tone}
-            />
+            <span
+              role="img"
+              aria-label={`Score magnitude ${(ratio * 100).toFixed(0)}% of the largest score in this scan`}
+              title="Score magnitude relative to the largest score in this scan (not a time series)"
+              className="scan-score-bar"
+              data-tone={tone}
+              style={{ width: 28, height: 6, display: "inline-block", position: "relative", borderRadius: 3, background: "var(--surface-2)", overflow: "hidden" }}
+            >
+              <span
+                style={{
+                  position: "absolute",
+                  top: 0,
+                  bottom: 0,
+                  left: 0,
+                  width: `${Math.round(ratio * 100)}%`,
+                  background: tone === "negative" ? "var(--negative)" : tone === "positive" ? "var(--positive)" : "var(--text-mute)",
+                }}
+              />
+            </span>
             <ChangeText value={v} digits={3} />
           </span>
         );
       },
+    },
+    {
+      key: "trend30d",
+      header: "30d",
+      width: 88,
+      render: (r) => (
+        <ScreenerTrendCell
+          symbol={r.symbol}
+          closes={trends[r.symbol.toUpperCase()]}
+          loaded={trendsLoaded}
+        />
+      ),
     },
     {
       key: "change_pct",
@@ -341,6 +363,8 @@ export function SCANPane({ code }: FunctionPaneProps) {
   const [error, setError] = useState<string | null>(null);
   const [openSymbol, setOpenSymbol] = useState<string | null>(null);
   const [sortKey, setSortKey] = useState<SortKey>("score");
+  // "intent" is the ZAK phrase scan; "rules" is the editable rule scan over a universe.
+  const [mode, setMode] = useState<ScanMode>("intent");
   const setFocusedTarget = useWorkspace((s) => s.setFocusedTarget);
   // Bundle D / ABORT-01. Outer guard so a navigation away mid-scan aborts
   // the in-flight `runScan()` instead of resolving into a setState-after-
@@ -372,28 +396,42 @@ export function SCANPane({ code }: FunctionPaneProps) {
       ),
     [sortedRows],
   );
-  // UA-HIGH-12 / UA-HIGH-18: stack-safe; sortedRows can be 3000+ on full-universe scan.
-  const maxScore = useMemo(
-    () => {
-      let m = 0;
-      for (const r of sortedRows) {
-        const v = Math.abs(r.score ?? 0);
-        if (v > m) m = v;
-      }
-      return m;
-    },
-    [sortedRows],
-  );
   const universeSize = useMemo(() => {
     const u = universes.find((x) => x.key === result?.universe_key);
     return u?.size ?? null;
   }, [universes, result?.universe_key]);
 
+  // UA-HIGH-12 / UA-HIGH-18: stack-safe; sortedRows can be 3000+ on full-universe scan.
+  const maxScore = useMemo(() => {
+    let m = 0;
+    for (const r of sortedRows) {
+      const v = Math.abs(r.score ?? 0);
+      if (v > m) m = v;
+    }
+    return m;
+  }, [sortedRows]);
+  const trendSymbols = useMemo(
+    () =>
+      sortedRows
+        .filter((r) => !r.skipped && r.symbol)
+        .slice(0, TREND_SYMBOL_CAP)
+        .map((r) => r.symbol),
+    [sortedRows],
+  );
+  const trends = useDailyTrends(trendSymbols, { enabled: trendSymbols.length > 0 });
   const cols = useMemo(
     () =>
-      buildColumns(sortKey, setSortKey, openSymbol, (sym) => jumpToDES(sym), maxScore),
+      buildColumns(
+        sortKey,
+        setSortKey,
+        openSymbol,
+        (sym) => jumpToDES(sym),
+        trends,
+        trendSymbols.length > 0,
+        maxScore,
+      ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [sortKey, openSymbol, maxScore],
+    [sortKey, openSymbol, trends, trendSymbols.length, maxScore],
   );
 
   // Drawer keyboard navigation: ←/→ between rows, ⌘↩ Open DES, Esc close.
@@ -547,20 +585,35 @@ export function SCANPane({ code }: FunctionPaneProps) {
                 disabled={running}
               />
               <LoadStatePill state={running ? "loading" : error ? "error" : result ? "ok" : "idle"} />
-              <button
-                type="button"
-                className="btn btn--accent u-btn-24"
-                onClick={() => run()}
-                disabled={running || !intent.trim()}
-                aria-label="Run scan with current filters"
-              >
-                {running ? "Scanning..." : "Run scan"}
-              </button>
+              {mode === "intent" && (
+                <button
+                  type="button"
+                  className="btn btn--accent u-btn-24"
+                  onClick={() => run()}
+                  disabled={running || !intent.trim()}
+                  aria-label="Run scan with current filters"
+                >
+                  {running ? "Scanning..." : "Run scan"}
+                </button>
+              )}
             </FunctionControlGroup>
           }
         />
         <PaneBody>
           <div className="u-flex u-flex-col u-gap-14">
+            <Tabs
+              variant="segmented"
+              ariaLabel="Scanner mode"
+              active={mode}
+              onChange={(id) => setMode(id as ScanMode)}
+              items={[
+                { id: "intent", label: "Intent scan" },
+                { id: "rules", label: "Rule scan" },
+              ]}
+            />
+            {mode === "rules" && <ScanRulePanel universes={universes} />}
+            {mode === "intent" && (
+            <>
             <Card variant="elev-2">
               <CardHeader
                 trailing={
@@ -738,26 +791,18 @@ export function SCANPane({ code }: FunctionPaneProps) {
                     label="Matched / Universe"
                     value={`${matchedTotal} / ${universeTotal}`}
                     caption={`UNIVERSE ${result.universe_key}`}
-                    rightSlot={<SyntheticTrendSpark seed={`m-${result.universe_key}-${matchedTotal}`} tone="neutral" />}
                     tone="neutral"
                   />
                   <StatCard
                     label="Median confidence"
                     value={medianConfidence != null ? `${medianConfidence.toFixed(1)}%` : "—"}
                     caption={`SORT ${sortKey.toUpperCase()}`}
-                    rightSlot={<SyntheticTrendSpark seed={`c-${sortKey}-${matchedTotal}`} tone="neutral" />}
                     tone="neutral"
                   />
                   <StatCard
                     label="Median Δ today"
                     value={medianChange != null ? `${medianChange >= 0 ? "+" : ""}${medianChange.toFixed(2)}%` : "—"}
                     caption={`PHASES ${phasesLabel}`}
-                    rightSlot={
-                      <SyntheticTrendSpark
-                        seed={`d-${matchedTotal}-${phasesLabel}`}
-                        tone={medianChange == null ? "neutral" : medianChange >= 0 ? "positive" : "negative"}
-                      />
-                    }
                     tone={medianChange == null ? "neutral" : medianChange >= 0 ? "positive" : "negative"}
                   />
                   <StatCard
@@ -770,12 +815,11 @@ export function SCANPane({ code }: FunctionPaneProps) {
                       </span>
                     }
                     caption={`ELAPSED ${Math.round(result.elapsed_ms)}MS`}
-                    rightSlot={<SyntheticTrendSpark seed={`ls-${longs}-${shorts}`} tone="neutral" />}
                     tone="neutral"
                   />
                 </div>
                 <p className="u-text-mute u-text-10" data-testid="scan-kpi-synth-note">
-                  SYNTH sparklines are illustrative — this scanner payload carries no history series.
+                  KPI tiles show returned values only; no history series is drawn.
                 </p>
 
                 <Card>
@@ -845,6 +889,10 @@ export function SCANPane({ code }: FunctionPaneProps) {
                         rows={sortedRows}
                         rowKey={(r) => r.symbol}
                         density="compact"
+                        filterable
+                        columnsMenu
+                        persistKey="scan-results"
+                        pageSize={50}
                         onRowClick={onRowClick}
                         onRowDoubleClick={(r) => {
                           if (!r.skipped && r.symbol) jumpToDES(r.symbol);
@@ -868,6 +916,8 @@ export function SCANPane({ code }: FunctionPaneProps) {
                   />
                 )}
               </>
+            )}
+            </>
             )}
           </div>
         </PaneBody>
@@ -1238,19 +1288,3 @@ const kpiStripStyle: CSSProperties = {
   gap: 10,
 };
 
-// P2 honesty — procedural KPI sparklines are de-emphasized and carry a
-// visible SYNTH tag so they read as illustrative, never as real history.
-const synthSparkStyle: CSSProperties = {
-  display: "inline-flex",
-  alignItems: "center",
-  gap: 4,
-  opacity: 0.45,
-  filter: "saturate(0.6)",
-};
-
-const synthTagStyle: CSSProperties = {
-  fontFamily: "JetBrains Mono, monospace",
-  fontSize: "var(--font-size-2xs)",
-  letterSpacing: "0.08em",
-  color: "var(--text-mute)",
-};

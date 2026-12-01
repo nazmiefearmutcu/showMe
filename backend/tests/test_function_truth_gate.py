@@ -60,6 +60,13 @@ def test_no_new_offline_truth_findings(current_counts):
     )
 
 
+def test_map_filters_are_checked_in_the_delegated_implementations(registry):
+    sources, _ = registry
+    entry = next(e for e in gate.catalog_entries() if e["code"] == "MAP")
+    findings = gate.offline_findings_for(entry, sources["MAP"], truth.load_config())
+    assert not [f for f in findings if f.rule in {"manifest_input_maybe_ignored", "pane_param_maybe_ignored"}]
+
+
 # ── ratchet mechanics ─────────────────────────────────────────────────────
 
 

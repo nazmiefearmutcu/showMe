@@ -7,6 +7,7 @@ from typing import Any
 from showme.engine.agents.llm_router import LLMRequest, LLMRouter
 from showme.engine.core.base_agent import AgentResult, AgentTask, BaseAgent
 from showme.engine.core.broker import BrokerOrder, OrderSide, OrderType, TimeInForce
+from showme.engine.services import order_touch
 
 
 class ExecutionAgent(BaseAgent):
@@ -49,9 +50,28 @@ class ExecutionAgent(BaseAgent):
             time_in_force=TimeInForce(spec.get("tif", "GTC")),
             leverage=spec.get("leverage"),
         )
+        # Book touch at submit, so the placed order can be measured on the touch basis.
+        touch_price = await order_touch.touch_at_submit(instrument.symbol, order.side)
         try:
             order_id = await b.place_order(order)
-            return AgentResult(agent=self.name, task=task,
-                                output={"status": "placed", "order_id": order_id, "broker": broker})
         except Exception as e:
             return AgentResult(agent=self.name, task=task, error=str(e))
+        output: dict[str, Any] = {"status": "placed", "order_id": order_id, "broker": broker}
+        try:
+            order_touch.record_submitted_order(
+                broker_name=str(getattr(b, "name", "") or broker),
+                order_id=str(order_id),
+                symbol=instrument.symbol,
+                asset_class=instrument.asset_class.value,
+                side=order.side.value,
+                quantity=order.quantity,
+                price=order.price,
+                order_type=order.order_type.value,
+                tif=order.time_in_force.value,
+                leverage=order.leverage,
+                touch_price=touch_price,
+                metadata={"client_order_id": order.client_order_id},
+            )
+        except Exception as exc:  # noqa: BLE001 - the order is live; surface the missing row
+            output["record_error"] = str(exc)
+        return AgentResult(agent=self.name, task=task, output=output)

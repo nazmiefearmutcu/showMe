@@ -22,13 +22,16 @@ import { refreshAutoTimezone } from "./lib/timezone";
 import { setLocale, locale } from "./i18n";
 import { useRoute, navigate, parseRoute, type Route } from "./lib/router";
 import { toast } from "./lib/toast";
-import { useWorkspace } from "./lib/workspace";
+import { refreshAllPanes } from "./lib/refresh-all";
+import { registerStatusProbe } from "./lib/refresh-registry";
+import { canCloseFocusedPane, useWorkspace } from "./lib/workspace";
 import { normalizeSymbolInput } from "./lib/symbols";
 import { mergeNativeFunctionIndex } from "./functions/registry";
 import { STATIC_FUNCTION_INDEX } from "./functions/static-index";
 import { restoreWorkspace, startWorkspaceAutosave } from "./lib/workspace-persist";
 import { recordRecentCode } from "./lib/palette-recents";
 import { useCommandLineHotkey } from "./shell/CommandLine";
+import { matchAction, useKeymap } from "./lib/keybindings";
 
 function staticFunctionIndex() {
   return mergeNativeFunctionIndex(STATIC_FUNCTION_INDEX);
@@ -37,10 +40,15 @@ function staticFunctionIndex() {
 async function refreshFunctionIndex() {
   try {
     const idx = await fetchFunctionIndex();
-    useAppStore.getState().setFunctionIndex(mergeNativeFunctionIndex(idx));
+    useAppStore.getState().setFunctionIndex(mergeNativeFunctionIndex(idx), {
+      source: "engine",
+      asOf: new Date().toISOString(),
+    });
   } catch (err) {
     console.warn("function-index fetch failed", err);
-    useAppStore.getState().setFunctionIndex(staticFunctionIndex());
+    useAppStore
+      .getState()
+      .setFunctionIndex(staticFunctionIndex(), { source: "bundled", asOf: null });
   }
 }
 
@@ -269,6 +277,12 @@ export default function App() {
   //   ⌘W        close pane
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // F5 (no modifiers) refreshes every active live pane instead of reloading the webview.
+      if (e.key === "F5" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+        e.preventDefault();
+        refreshAllPanes();
+        return;
+      }
       if (!(e.metaKey || e.ctrlKey)) return;
       // HIGH #5: never intercept these shortcuts while the user is
       // typing into a text input / textarea / contenteditable. cmd+W in
@@ -276,14 +290,15 @@ export default function App() {
       // edit; cmd+B inside the strategy editor toggled the sidebar
       // away from the workspace they were watching.
       if (isEditableTarget(e)) return;
-      const key = e.key.toLowerCase();
-      if (e.key === "\\") {
+      // The bindings are the user's own (Preferences > Keys), defaults otherwise.
+      const action = matchAction(e, useKeymap.getState().bindings)?.id;
+      if (action === "split-horizontal" || action === "split-vertical") {
         e.preventDefault();
-        splitFocused(e.shiftKey ? "v" : "h");
-      } else if (key === "b") {
+        splitFocused(action === "split-vertical" ? "v" : "h");
+      } else if (action === "toggle-sidebar") {
         e.preventDefault();
         useAppStore.getState().toggleSidebar();
-      } else if (key === "k") {
+      } else if (action === "command-palette") {
         // HIGH #6: structural lock keyed on the post-toggle paletteOpen
         // value (see `recordPaletteShortcutFire` above). Removes the
         // 50 ms timing window that intermittently double-flipped the
@@ -292,13 +307,14 @@ export default function App() {
         const willOpen = !useAppStore.getState().paletteOpen;
         recordPaletteShortcutFire(willOpen);
         togglePalette();
-      } else if (key === "j") {
+      } else if (action === "open-agent") {
         e.preventDefault();
         navigate("/fn/AGENT");
-      } else if (key === "w") {
+      } else if (action === "close-pane") {
         // Allow native close-window when no split exists.
+        // Grid-aware: a single-tile grid is also the only pane (see canCloseFocusedPane).
         const tree = useWorkspace.getState().tree;
-        if (tree.kind !== "leaf") {
+        if (canCloseFocusedPane(tree)) {
           e.preventDefault();
           closeFocused();
         }
@@ -325,7 +341,9 @@ export default function App() {
 
     const boot = async () => {
       setBackendIndexReady(false);
-      useAppStore.getState().setFunctionIndex(staticFunctionIndex());
+      useAppStore
+        .getState()
+        .setFunctionIndex(staticFunctionIndex(), { source: "bundled", asOf: null });
       await bootstrapSidecarPort();
       if (unmount) return;
       await refreshHealth();
@@ -339,6 +357,12 @@ export default function App() {
           .then(markBackendReadyIfLoaded);
       });
       unsubscribe.push(offPort);
+      // Global refresh (F5, palette "Refresh all panes") also re-checks the sidecar status lamp.
+      unsubscribe.push(
+        registerStatusProbe(() => {
+          void refreshHealth();
+        }),
+      );
 
       // UI-ROBUSTNESS F8: if the sidecar is healthy but `engine_root` never
       // shows up (engine optional / slow / broken), this interval used to

@@ -743,6 +743,50 @@ class BOILFunction(BaseFunction):
 BGAS_CONTRACT = "NG=F"
 _BGAS_UNIT = "USD/MMBtu"
 _BGAS_RANGE_DAYS: dict[str, int] = {"1M": 30, "3M": 91, "6M": 182, "1Y": 365}
+_BASIS_VIEW = "basis"
+_BASIS_METHOD = (
+    "Basis = NG=F front-month daily close minus EIA Henry Hub spot (USD/MMBtu), on dates "
+    "both series observe. A date missing from either series is dropped; no value is "
+    "zero-filled or carried forward. Positive basis: futures above spot."
+)
+_EIA_KEY_REASON = (
+    "EIA_API_KEY is not set. The basis needs the EIA Henry Hub spot series, which takes a "
+    "free EIA key. The Spot tab still shows the NG=F quote."
+)
+_EIA_KEY_NEXT_ACTION = "Set EIA_API_KEY (free key at eia.gov/opendata), then reopen the basis tab."
+
+
+def _eia_key_present(eia: Any) -> bool:
+    """True only when an EIA adapter is wired and carries a non-empty key."""
+    if eia is None:
+        return False
+    try:
+        return bool(str(getattr(eia, "api_key", "") or "").strip())
+    except Exception:  # noqa: BLE001 - a key lookup that fails is an absent key
+        return False
+
+
+def _basis_points(futures: list[dict[str, Any]], spot: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Futures minus spot on each date both series observe, ascending by date."""
+    futures_by_day: dict[str, float] = {}
+    for item in futures:
+        close = _finite(item.get("close"))
+        if close is not None:
+            futures_by_day[str(item.get("date", ""))[:10]] = close
+    points: list[dict[str, Any]] = []
+    for item in sorted(spot, key=lambda p: str(p.get("date", ""))[:10]):
+        day = str(item.get("date", ""))[:10]
+        spot_close = _finite(item.get("close"))
+        futures_close = futures_by_day.get(day)
+        if spot_close is None or futures_close is None:
+            continue
+        points.append({
+            "date": day,
+            "futures": round(futures_close, 4),
+            "spot": round(spot_close, 4),
+            "basis": round(futures_close - spot_close, 4),
+        })
+    return points
 _BGAS_INTERVALS: tuple[str, ...] = ("1d",)
 # Sanctioned data_mode values (tests/test_data_mode_vocabulary.py): EIA is an
 # official live publisher, the model row is a computed state.
@@ -949,6 +993,96 @@ class BGASFunction(BaseFunction):
             warnings=[reason],
         )
 
+    async def _basis(self, days: int, timeout: float) -> FunctionResult:
+        """NG=F front-month minus EIA Henry Hub spot, on the dates both series observe.
+
+        Without an EIA key nothing is fetched and the state says so. With a key the EIA
+        spot series and the NG=F daily closes are read; a date missing from either side
+        is dropped, never filled with a zero or a carried value.
+        """
+        timeout = max(1.0, min(float(timeout), 12.0))
+        if not _eia_key_present(self.deps.eia):
+            return self._basis_result(
+                status="needs_eia_key",
+                reason=_EIA_KEY_REASON,
+                points=[],
+                sources=[],
+                errors=[],
+            )
+        errors: list[str] = []
+        spot_history: list[dict[str, Any]] = []
+        try:
+            spot_df = await self.deps.eia.fetch(DataRequest(
+                kind=DataKind.ECON_SERIES, symbols=["HENRYHUB"]))
+            _rows, spot_history = _eia_spot_rows(spot_df, "HENRYHUB")
+            if not spot_history:
+                errors.append("eia: no usable Henry Hub rows in the series response")
+        except Exception as exc:  # noqa: BLE001 - reported as a named state
+            errors.append(f"eia: {str(exc) or type(exc).__name__}")
+        futures_history: list[dict[str, Any]] = []
+        if self.deps.yfinance:
+            _row, futures_history, snapshot_errors = await _contract_snapshot(
+                self.deps.yfinance,
+                BGAS_CONTRACT,
+                days=days,
+                timeout=timeout,
+                include_history=True,
+            )
+            errors.extend(snapshot_errors)
+        else:
+            errors.append("yfinance: no futures source is configured")
+        cutoff = (datetime.now(timezone.utc).date() - timedelta(days=days)).isoformat()
+        spot_history = [p for p in spot_history if str(p.get("date", ""))[:10] >= cutoff]
+        futures_history = [p for p in futures_history if str(p.get("date", ""))[:10] >= cutoff]
+        points = _basis_points(futures_history, spot_history)
+        sources = [name for name, present in (("yfinance", bool(futures_history)), ("eia", bool(spot_history))) if present]
+        if points:
+            return self._basis_result(status="ok", reason=None, points=points, sources=sources, errors=errors,
+                                      spot_as_of=spot_history[-1]["date"],
+                                      futures_as_of=futures_history[-1]["date"])
+        status = "provider_unavailable" if errors else "empty"
+        reason = "; ".join(errors) if errors else "no date is observed by both NG=F and the EIA Henry Hub spot series in this window"
+        return self._basis_result(status=status, reason=reason, points=[], sources=sources, errors=errors)
+
+    def _basis_result(
+        self,
+        *,
+        status: str,
+        reason: str | None,
+        points: list[dict[str, Any]],
+        sources: list[str],
+        errors: list[str],
+        spot_as_of: str | None = None,
+        futures_as_of: str | None = None,
+    ) -> FunctionResult:
+        data = {
+            "status": status,
+            "view": _BASIS_VIEW,
+            "contract": BGAS_CONTRACT,
+            "symbol": BGAS_CONTRACT,
+            "contract_unit": _BGAS_UNIT,
+            "source_mode": "live_basis" if status == "ok" else status,
+            "reason": reason,
+            "basis_rows": points,
+            "basis_as_of": points[-1]["date"] if points else None,
+            "spot_as_of": spot_as_of,
+            "futures_as_of": futures_as_of,
+            "eia_key_required": True,
+            "rows": [],
+            "history": [],
+            "candles": [],
+            "methodology": _BASIS_METHOD,
+            "field_dictionary": _commodity_field_dictionary(),
+            "next_actions": [] if status == "ok" else [_EIA_KEY_NEXT_ACTION if status == "needs_eia_key" else "Retry once the providers recover."],
+        }
+        return FunctionResult(
+            code=self.code,
+            instrument=None,
+            data=data,
+            sources=sources,
+            warnings=[*errors] if errors else ([reason] if reason and status != "ok" else []),
+        )
+
     async def execute(self, instrument: Instrument | None = None, **params: Any) -> FunctionResult:
         live = _truthy(params.get("live", True) or params.get("live_screen"))
         contract = str(params.get("contract") or (instrument.symbol if instrument else "") or BGAS_CONTRACT).strip().upper()
@@ -980,6 +1114,10 @@ class BGASFunction(BaseFunction):
             days = _int_param(params, "days", 365, 20, 1095)
         else:
             days = _BGAS_RANGE_DAYS["1Y"]
+        if str(params.get("view") or "spot").strip().lower() == _BASIS_VIEW:
+            # The basis view is its own envelope (NG=F minus EIA Henry Hub spot). It reads
+            # the EIA key itself and never falls back to the spot rows.
+            return await self._basis(days, float(params.get("quote_timeout", 8)))
         quote_timeout = max(1.0, min(float(params.get("quote_timeout", params.get("yfinance_timeout", 4))), 8.0))
         as_of_day = datetime.now(timezone.utc).date()
         symbol = BGAS_CONTRACT

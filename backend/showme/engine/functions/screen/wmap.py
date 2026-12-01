@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+from asyncio import gather as _gather
 from typing import Any
 
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
@@ -126,6 +127,12 @@ class MAPFunction(BaseFunction):
     description = "MSCI single-country ETF day-change heatmap (25+ countries)."
 
     async def execute(self, instrument: Instrument | None = None, **params: Any) -> FunctionResult:
+        # Explicit views opt in to the additive normalized contract. Legacy
+        # callers (including model mode) retain their existing payload shape.
+        if params.get("view") is not None:
+            from showme.engine.functions.screen.market_map import execute_market_map
+
+            return await execute_market_map(self.deps, _COUNTRY_ETFS, **params)
         live = _truthy(params.get("live_screen")) or _truthy(params.get("live"))
         if not live:
             return FunctionResult(code=self.code, instrument=None,
@@ -200,6 +207,8 @@ class MAPFunction(BaseFunction):
             task.cancel()
             country, etf = task_meta[task]
             rows.append(_unavailable_row(country, etf))
+        if pending:
+            await _gather(*pending, return_exceptions=True)
 
         live_rows = [row for row in rows if row.get("last") is not None]
         if not live_rows:

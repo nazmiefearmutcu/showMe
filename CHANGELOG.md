@@ -5,6 +5,106 @@ All notable changes to showMe are documented here. This project follows
 
 ## [Unreleased]
 
+### Added
+- **Fincept parity programme:** every gap found in a screen-by-screen audit of Fincept
+  Terminal that can be built without a paid feed, a signed account or a new dependency is
+  built (411 of 430; 16 blocked, 3 out of scope). A shared chart kit, 63 new functions and
+  keyless live sources; see `docs/audit/fincept-parity-report.md`.
+- **Chart engine — drawing tools:** twelve new tools next to the horizontal
+  line, trend segment and Fibonacci retracement: vertical line, ray, extended
+  line, horizontal ray and segment, price channel (with midline), parallel
+  lines, rectangle, circle, triangle, note and price tag. A drawing in
+  progress is previewed under the cursor; a click selects a drawing, a drag
+  moves it or reshapes it by an anchor, and Delete or the right-click menu
+  removes it.
+- **Chart engine — studies:** KDJ, DMI (with ADXR), Awesome Oscillator, TRIX,
+  DMA, Momentum, BIAS, PSY, BRAR, CR, Volume Ratio, Ease of Movement, Price
+  Volume Trend, DEMA, TEMA, Hull MA, BBI, Average Price and automatic support /
+  resistance (44 studies, up from 25). VWAP gains a session / week / month
+  anchor and σ bands; pivot points gain Fibonacci, Camarilla and Woodie types.
+- **Chart engine — view:** hollow and hollow-up candle styles, a last-price
+  line with an axis tag, high / low marks for the visible window, scroll-to-
+  latest and zoom buttons, a right-click chart menu, and locked position
+  lines plus buy / sell-at-price hooks for panes that host a ticket.
+- **Chart — history:** scrolling back to the oldest loaded bar loads the
+  previous page (`GET /api/bars` takes a new `before` cursor), so the past is
+  no longer cut off at the 300 newest bars.
+
+- **Symbol search by company name.** Every function's symbol box now
+  searches listed companies by ticker and by name ("apple" → AAPL, "bank of
+  america" → BAC) and shows the name and exchange next to each suggestion;
+  known coins are offered alongside. The list is the SEC's public directory
+  of about ten thousand US-listed issuers, downloaded once and cached for a
+  week (`GET /api/symbol/search`; `/api/symbol/resolve` now reports `known`,
+  `name` and `suggestions`). A ticker or company name with no US listing is
+  no longer opened silently: the bar says so, offers the nearest companies
+  and an explicit "open anyway". Symbols outside the directory's scope
+  (crypto, FX, futures, indices, venue-suffixed tickers such as `THYAO.IS`)
+  are never flagged.
+
+### Changed
+- **Chart:** clicking a drawing selects it instead of deleting it.
+- **Chart:** pivot points are built from the previous completed period (prior
+  day on intraday bars, prior month on daily bars) instead of the forming bar.
+- **Chart — live edge:** the chart can be dragged toward the future and keeps
+  that right margin; a refresh no longer snaps the newest candle back to the
+  right edge. When a new bar arrives the view advances with it, and a view
+  parked in history stays where it is.
+- **Chart:** the price scale follows the bars in view while scrolling and
+  zooming sideways; it is handed to the user only after a deliberate vertical
+  drag or a zoom on the price axis (Fit hands it back).
+- **Chart size:** every price chart (GP, HP, DES, CHGS, TECH and the WEI chart
+  dialog) sits in a resizable frame — drag the bottom edge, the right edge or
+  the corner grip; double-click the grip to reset. Each function remembers
+  the size it was last given. Until a frame is dragged its height is a share
+  of the window and follows window resizes; a height-only drag keeps the
+  chart spanning its column instead of freezing its width. The DES chart was
+  a 170 px strip.
+- **Symbol box:** suggestions follow what is typed (exact ticker, then prefix
+  matches from recents and the S&P 500 catalog) instead of one fixed list.
+- **Home:** panels are sized to their content and the page scrolls instead of
+  clipping (quick functions showed 94 of 259 px). The market-mood card has the
+  same header as every other panel, the first-run options sit side by side,
+  and the masthead is one row: the duplicate command field and runtime pills
+  are gone.
+- **Shell:** the titlebar shows the runtime pill only when the runtime needs
+  attention; the status bar no longer prints the function count or the engine
+  folder path (Preferences → Data still shows it).
+- **Functions panel:** the collapsed panel opens only after the pointer rests
+  on the window edge, slides in, waits briefly before closing when the
+  pointer leaves, and stays open while its search box has focus.
+
+### Fixed
+- **Chart:** indicator lines are drawn in their own colors (theme color
+  variables were passed to the canvas unresolved and ignored).
+- **Chart:** pivot levels are drawn on the price pane (they were computed but
+  never painted).
+- **Chart:** candles no longer run through open indicator panes; the price
+  scale now maps into the price pane only.
+- **Chart:** in resizable frames the crosshair, the price under the pointer
+  and every drawing line up with the cursor (the canvas was sized from a
+  taller box and squeezed).
+- **Chart:** the last-price label stays on the newest bar when the view is
+  scrolled back, and the MACD histogram is colored by sign.
+- **Symbol search:** a ticker typed in lower case is the same ticker. `meta`,
+  `nvda`, `aapl` used to open `METAUSDT`, `NVDAUSDT`, `AAPLUSDT`: lower-case
+  input was treated as a coin name and matched against Binance's equity
+  perpetuals. Applies to every function's symbol box and to routed commands.
+  Known coins (`btc`, `bitcoin`, `pepe`) and explicit pairs still resolve.
+  A listed company is also decided before coin-name discovery, so a company
+  name ("tesla") can no longer come back as an exchange's equity perpetual.
+- **Chart:** a pair that trades only as a Binance USD-M perpetual now loads
+  bars from the futures klines instead of showing "No bars".
+- **Chart frame:** a remembered width is no longer overwritten when the pane
+  is hidden or the window is temporarily narrower.
+- **Chart drawings stay on their candles.** A drawing was remembered by bar
+  position, so it slid a few candles every time the chart was reopened (the
+  loaded window had moved on) and landed on unrelated candles after a
+  timeframe change. Each anchor now remembers the moment in time it sits on
+  and is re-placed from that whenever the bars change — reload, older
+  history paging in, another timeframe. Drawings saved before this keep
+  their position and adopt a time on first load.
+
 ## [0.4.0] - 2026-11-29
 
 ### Added

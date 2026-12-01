@@ -520,13 +520,12 @@ describe("PORTX toolbar discoverability (U1)", () => {
 });
 
 describe("PORTX REBA live book + order CSV (G3)", () => {
-  it("defaults to the model book and toggles live_portfolio", () => {
+  it("defaults to the current book and can explicitly select model data", () => {
     mockOk({ status: "ok", rows: [{ symbol: "SPY", action: "BUY", target_weight_pct: 100 }] });
     render(<PortfolioAnalyticsPane code="REBA" symbol="" />);
-    // Untouched default: the model path (explicit false, not omitted).
-    expect(mockArgs.current?.params?.live_portfolio).toBe(false);
-    fireEvent.click(screen.getByRole("button", { name: "MODEL" }));
     expect(mockArgs.current?.params?.live_portfolio).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "LIVE" }));
+    expect(mockArgs.current?.params?.live_portfolio).toBe(false);
     // The existing capital + zero-target contract is untouched.
     expect(mockArgs.current?.params?.max_notional).toBe(100000);
   });

@@ -195,11 +195,10 @@ describe("DEBT pane — load states (scoped live region)", () => {
     expect(grid?.closest('[role="status"]')).toBeNull();
   });
 
-  it("flags the RefreshButton aria-busy while loading", () => {
+  it("has no manual refresh control while loading", () => {
     setMockFn({ state: "loading", data: undefined });
     render(<DEBTPane code="DEBT" />);
-    const refresh = screen.getByRole("button", { name: /refresh/i });
-    expect(refresh).toHaveAttribute("aria-busy", "true");
+    expect(screen.queryByRole("button", { name: /refresh/i })).toBeNull();
   });
 });
 

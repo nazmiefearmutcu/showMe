@@ -1205,11 +1205,25 @@ def _install_middlewares(app: FastAPI) -> None:
                     },
                 )
             cl = request.headers.get("content-length")
-            request_limit = (
-                2_100_000
-                if request.method == "POST" and request.url.path.rstrip("/").upper() == "/API/FN/VCAP"
-                else max_body_size_bytes
-            )
+            # SHEET: an XLSX import (10 MB file, base64 ~13.4 MB), an XLSX export (JSON
+            # of up to 1M cells) and an autosaved workspace (6 MB) need more than the
+            # generic 256 KB limit. Only these SHEET paths get a higher cap.
+            sheet_path = request.url.path.rstrip("/").upper()
+            # The export body carries every sheet as JSON (up to 1M cells), so it gets the same cap.
+            if sheet_path in ("/API/SHEET/XLSX/IMPORT", "/API/SHEET/XLSX/EXPORT"):
+                request_limit = 14_000_000
+            elif sheet_path == "/API/SHEET/WORKSPACE":
+                request_limit = 7_000_000
+            elif sheet_path == "/API/VOICE/TRANSCRIBE":
+                # A recorded dictation clip (WAV at 16 kHz) passes 256 KB after about 8 seconds.
+                # Same cap as server_routes/voice.py MAX_AUDIO_BYTES (8 MiB), which that route enforces.
+                request_limit = 8 * 1024 * 1024
+            else:
+                request_limit = (
+                    2_100_000
+                    if request.method == "POST" and sheet_path == "/API/FN/VCAP"
+                    else max_body_size_bytes
+                )
             if cl and cl.isdigit() and int(cl) > request_limit:
                 return JSONResponse(
                     status_code=413,
@@ -1298,6 +1312,10 @@ def _make_stream_hub_provider() -> Callable[[], Any]:
     # shutdown branch can introspect "is a hub instance live?" without forcing
     # construction.
     get_stream_hub._state = state  # type: ignore[attr-defined]
+    # CONX inspector: expose the hub only if it already exists (never constructs it).
+    from showme.engine.data_sources.connector_state import set_hub_probe
+
+    set_hub_probe(lambda: state.get("hub"))
     return get_stream_hub
 
 
@@ -1555,6 +1573,13 @@ def build_app(engine_root: Path | None) -> FastAPI:
 
         asyncio.create_task(_warm_finbert())
 
+        # MCP autostart at launch: servers marked auto_start start with the
+        # app instead of on the first server listing. Fire-and-forget; a failed
+        # start is latched on that server's runtime, so boot never waits on it.
+        from showme.mcp.manager import autostart_at_launch
+
+        asyncio.create_task(asyncio.to_thread(autostart_at_launch))
+
         # Whisper large-v3 warmup — mirrors the FinBERT pattern. Cold load
         # is heavy (~3 GB weights, multi-minute first download outside the
         # .app bundle). Fire-and-forget so the rest of lifespan keeps
@@ -1604,6 +1629,58 @@ def build_app(engine_root: Path | None) -> FastAPI:
                 await bot_startup()
             except Exception as exc:  # noqa: BLE001 — non-fatal; log + continue
                 LOG.warning("bot runner startup skipped: %s", exc)
+        # Background alert evaluator: ALRT rules fire while the app runs.
+        # Same opt-out as the bots (audit and smoke sidecars stay inert).
+        alert_engine = None
+        disabled = {"1", "true", "yes"}
+        if (
+            os.environ.get("SHOWME_DISABLE_BOTS", "").strip().lower() in disabled
+            or os.environ.get("SHOWME_DISABLE_ALERTS", "").strip().lower() in disabled
+        ):
+            LOG.info("alert evaluator disabled by environment")
+        else:
+            try:
+                from showme.engine.services.alert_engine import AlertEngine
+                from showme.engine.services.function_factory import get_factory
+
+                # news_scan: the background evaluator also scans the news window for keyword
+                # monitors, critical stories and volume spikes (throttled to once a minute).
+                # Outbound channels (Slack, Discord, Telegram, PagerDuty) are used only when their
+                # environment variables are set; with none set the alerts stay in the fire log
+                # and the NALRT alert list.
+                from showme.engine.services import notifiers as outbound_notifiers
+
+                alert_engine = AlertEngine(
+                    deps=getattr(get_factory(), "deps", None),
+                    notifiers=outbound_notifiers.all_configured_notifiers(),
+                    news_scan=True,
+                )
+                # Optional channels (email, webhook) are attached only when configured;
+                # the ALRT history is always written, so this adds delivery, never replaces it.
+                from showme.engine.services.alert_engine import attach_configured_notifiers
+
+                attach_configured_notifiers(alert_engine)
+                alert_engine.start(interval_seconds=30)
+            except Exception as exc:  # noqa: BLE001 — non-fatal
+                LOG.warning("alert evaluator startup skipped: %s", exc)
+        # Agent schedules run in the backend, not in the Agents pane, so they
+        # fire whether or not that pane is open. Same opt-out as the alerts.
+        studio_scheduler = None
+        if (
+            os.environ.get("SHOWME_DISABLE_BOTS", "").strip().lower() in disabled
+            or os.environ.get("SHOWME_DISABLE_ALERTS", "").strip().lower() in disabled
+        ):
+            LOG.info("agent scheduler disabled by environment")
+        else:
+            try:
+                from showme.agents.scheduler import get_scheduler
+                from showme.server_routes.agent_studio import _studio_executor
+
+                studio_scheduler = get_scheduler()
+                studio_scheduler.bind_executor(_studio_executor)
+                studio_scheduler.start()
+            except Exception as exc:  # noqa: BLE001 — non-fatal
+                LOG.warning("agent scheduler startup skipped: %s", exc)
         try:
             yield
         finally:
@@ -1616,6 +1693,16 @@ def build_app(engine_root: Path | None) -> FastAPI:
                 await bot_shutdown()
             except Exception:  # noqa: BLE001
                 LOG.exception("bot runner shutdown failed")
+            if alert_engine is not None:
+                try:
+                    await alert_engine.stop()
+                except Exception:  # noqa: BLE001
+                    LOG.exception("alert evaluator shutdown failed")
+            if studio_scheduler is not None:
+                try:
+                    await studio_scheduler.stop()
+                except Exception:  # noqa: BLE001
+                    LOG.exception("agent scheduler shutdown failed")
             await _shutdown_cleanup(get_stream_hub, app)
 
     app = FastAPI(
@@ -2069,6 +2156,19 @@ def _payload_empty(value: Any) -> bool:
     return False
 
 
+def _fallback_data_mode(code: str) -> str:
+    """Failure mode for a fallback envelope: provider_unavailable for live feeds only."""
+    try:
+        from showme.engine.core.base_function import FunctionRegistry
+
+        handler = FunctionRegistry.get(str(code or "").upper())
+    except Exception:  # noqa: BLE001 - a broken registry must not break the envelope
+        handler = None
+    if handler is not None and getattr(handler, "DATA_MODE", None):
+        return "unavailable"
+    return "provider_unavailable"
+
+
 def fallback_function_payload(
     code: str,
     params: dict[str, Any],
@@ -2097,6 +2197,12 @@ def fallback_function_payload(
         "metadata": {
             "fallback": True,
             "degraded": True,
+            # modesweep: a timed-out or crashed call never reaches the handler's
+            # own result, so the honest failure mode is stamped here. Only a live
+            # feed can be "provider down"; a calculator or local store that timed
+            # out is "unavailable" (its failure is not a provider's).
+            "data_mode": _fallback_data_mode(code),
+            "live": False,
             "exception_type_original": exception_type,
             "provider_errors": [reason] if reason else [],
         },

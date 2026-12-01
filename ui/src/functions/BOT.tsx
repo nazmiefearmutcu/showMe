@@ -7,7 +7,7 @@
  */
 import { useEffect, useRef, useState } from "react";
 import {
-  useBotStore, type BotRecord, type SignalEntry,
+  parseRiskCap, useBotStore, type BotRecord, type SignalEntry,
 } from "@/lib/bot-store";
 import { useStrategyStore } from "@/lib/strategy-store";
 import { useExchangeStore } from "@/lib/exchange-store";
@@ -41,6 +41,14 @@ const FALLBACK_EQUITY_SOURCE = "fallback_10k";
 // The signal log renders the newest SIGNAL_LOG_WINDOW entries; the CSV export
 // always covers the FULL `signal_log` array (the wire payload is not windowed).
 const SIGNAL_LOG_WINDOW = 20;
+
+/** Local calendar day as YYYY-MM-DD, the same day boundary the backend uses
+ *  for the daily loss latch (`risk_halt_date`). */
+function localDayIso(now: Date = new Date()): string {
+  const month = String(now.getMonth() + 1).padStart(2, "0");
+  const day = String(now.getDate()).padStart(2, "0");
+  return `${now.getFullYear()}-${month}-${day}`;
+}
 
 // F1 — map a bot's (enabled, mode) state to a design-system Pill tone and
 // an accessible status label.
@@ -193,6 +201,11 @@ export function BOTPane() {
   // C-UI-3 — keep the raw input string for tick interval so the user can
   // delete digits without immediately resetting to 60.
   const [tickInputRaw, setTickInputRaw] = useState<string>("");
+  // Per-bot risk caps: raw text while editing, committed to the draft on blur
+  // or save. Empty means no cap.
+  const [dailyLossRaw, setDailyLossRaw] = useState<string>("");
+  const [orderValueRaw, setOrderValueRaw] = useState<string>("");
+  const [riskCapError, setRiskCapError] = useState<string | null>(null);
   // C-UI-2 — local input mirror so we don't clobber a half-typed symbol.
   const [symbolRaw, setSymbolRaw] = useState<string>("");
   // Track the loaded record id separately so we can re-capture originalMode
@@ -229,13 +242,23 @@ export function BOTPane() {
           : "",
       );
       setSymbolRaw(draft?.symbol ?? "");
+      setDailyLossRaw(draft?.max_daily_loss != null ? String(draft.max_daily_loss) : "");
+      setOrderValueRaw(draft?.max_order_value != null ? String(draft.max_order_value) : "");
+      setRiskCapError(null);
       if (did) {
         setOriginalMode((draft?.mode as "shadow" | "live") ?? "shadow");
       } else {
         setOriginalMode(null);
       }
     }
-  }, [draft?.id, draft?.tick_interval_seconds, draft?.symbol, draft?.mode]);
+  }, [
+    draft?.id,
+    draft?.tick_interval_seconds,
+    draft?.symbol,
+    draft?.mode,
+    draft?.max_daily_loss,
+    draft?.max_order_value,
+  ]);
 
   // When the persisted draft mode shifts AND the draft is not dirty, the
   // backend has acknowledged the new mode (post-save) — re-capture so a
@@ -334,10 +357,30 @@ export function BOTPane() {
     setTickInputRaw(String(clamped));
   };
 
+  // Risk caps: an invalid entry is never written to the draft (it keeps the
+  // last valid value) and the error is shown instead. Returns false on error.
+  const commitRiskCaps = (): boolean => {
+    const daily = parseRiskCap(dailyLossRaw);
+    const order = parseRiskCap(orderValueRaw);
+    if (!daily.ok || !order.ok) {
+      setRiskCapError("Risk caps must be positive numbers, or empty for no cap.");
+      return false;
+    }
+    setRiskCapError(null);
+    if (daily.value !== (draft?.max_daily_loss ?? null)) {
+      setField("max_daily_loss", daily.value);
+    }
+    if (order.value !== (draft?.max_order_value ?? null)) {
+      setField("max_order_value", order.value);
+    }
+    return true;
+  };
+
   // H-UI-1 — wrap save so confirmLabel is cleared on success.
   const handleSave = async () => {
     // C-UI-3 — make sure tick is committed before save.
     commitTickInterval();
+    if (!commitRiskCaps()) return;
     let saved: BotRecord | null;
     if (transitioningToLive) {
       saved = await save(confirmLabel);
@@ -576,6 +619,36 @@ export function BOTPane() {
                      onChange={(e) => setTickInputRaw(e.target.value)}
                      onBlur={commitTickInterval} />
             </label>
+            <label htmlFor="bot-max-daily-loss">
+              Max daily loss (realised, quote currency; empty = no cap)
+              <input id="bot-max-daily-loss" type="number" min={0} step="any"
+                     data-testid="bot-max-daily-loss"
+                     value={dailyLossRaw}
+                     aria-invalid={riskCapError ? true : undefined}
+                     onChange={(e) => setDailyLossRaw(e.target.value)}
+                     onBlur={() => commitRiskCaps()} />
+            </label>
+            <label htmlFor="bot-max-order-value">
+              Max order value (quote currency; empty = no cap)
+              <input id="bot-max-order-value" type="number" min={0} step="any"
+                     data-testid="bot-max-order-value"
+                     value={orderValueRaw}
+                     aria-invalid={riskCapError ? true : undefined}
+                     onChange={(e) => setOrderValueRaw(e.target.value)}
+                     onBlur={() => commitRiskCaps()} />
+            </label>
+            {riskCapError && (
+              <div role="alert" data-testid="bot-risk-cap-error"
+                   className="u-text-negative" style={{ fontSize: "var(--font-size-sm)" }}>
+                {riskCapError}
+              </div>
+            )}
+            {draft.risk_halt_date && draft.risk_halt_date === localDayIso() && (
+              <div data-testid="bot-risk-halt" className="u-text-negative"
+                   style={{ fontSize: "var(--font-size-sm)" }}>
+                Daily loss cap reached today: new entries are halted until the next local day.
+              </div>
+            )}
 
             <fieldset style={{ borderColor: "var(--border-card)", padding: 8 }}>
               <legend>Mode</legend>

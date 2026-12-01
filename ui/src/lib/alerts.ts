@@ -2,13 +2,12 @@
  * Local alerts store — symbol + threshold + direction. Persists via
  * the preset filesystem on Tauri, localStorage on browser dev.
  *
- * Round 23 keeps it client-side only — the sidecar's ShowMe alert engine
- * stays untouched. Round 24+ may duplex against `/api/fn/ALRT` so a
- * single alert lives in both worlds.
- *
- * Current state (ALRT#1): these rows are NOT sent to `/api/fn/ALRT`. The
- * sidecar keeps its own `alerts.json` store, which no evaluator reads in
- * this build, so a rule saved here is never armed on the backend.
+ * The browser/Tauri store is the pane's working copy. Each rule is also written
+ * to the sidecar's `alerts.json` through `/api/fn/ALRT` (see
+ * `lib/alerts-server.ts`); the sidecar's background AlertEngine evaluates that
+ * copy while showMe runs. `server_id` links the two. Every direction is sent to the
+ * server: cross_up / cross_down become the server's stateful cross_above / cross_below.
+ * A rule the server cannot store is reported as client-only with its reason.
  */
 import { invoke, isInTauri } from "./tauri";
 import { safeReadLocal, safeWriteLocal } from "./safe-storage";
@@ -26,6 +25,42 @@ export interface AlertRow {
   fired_count: number;
   last_fired_at?: string;
   active: boolean;
+  /** Id of the same rule in the sidecar's alerts.json (set after the server
+   *  accepted it). Absent for client-only rows. */
+  server_id?: string;
+  /** Minimum minutes between two fires of this alert. Absent on rows saved
+   *  before the setting existed; those keep the 5 minute default. */
+  cooldown_minutes?: number;
+  /** Indicator condition, for example "BTC.RSI(1h) < 30". When set, the row is
+   *  a monitor the server checks; price fields above are then ignored. */
+  condition?: string;
+  /** How often the server checks a monitor, in seconds (30 minimum). */
+  interval_seconds?: number;
+}
+
+/** Cooldown used when a row carries no (or an invalid) setting. */
+export const DEFAULT_ALERT_COOLDOWN_MINUTES = 5;
+/** Accepted range for the cooldown setting, in whole minutes. */
+export const ALERT_COOLDOWN_MINUTES_RANGE = { min: 1, max: 1440 } as const;
+
+/** True when `value` is a whole number of minutes inside the accepted range. */
+export function isValidCooldownMinutes(value: number): boolean {
+  return (
+    Number.isInteger(value) &&
+    value >= ALERT_COOLDOWN_MINUTES_RANGE.min &&
+    value <= ALERT_COOLDOWN_MINUTES_RANGE.max
+  );
+}
+
+/** The cooldown window for a row, in milliseconds. Invalid or missing values
+ *  fall back to the default rather than disabling the gate. */
+export function alertCooldownMs(row: Pick<AlertRow, "cooldown_minutes">): number {
+  const minutes = row.cooldown_minutes;
+  const effective =
+    typeof minutes === "number" && isValidCooldownMinutes(minutes)
+      ? minutes
+      : DEFAULT_ALERT_COOLDOWN_MINUTES;
+  return effective * 60_000;
 }
 
 const KEY = "showme.alerts";
@@ -166,6 +201,16 @@ export async function toggleAlert(id: string, active: boolean): Promise<AlertRow
   } finally {
     _togglingAlerts.delete(id);
   }
+}
+
+/** Stores the sidecar id of a rule after the server accepted it. */
+export async function setAlertServerId(id: string, serverId: string): Promise<AlertRow[]> {
+  return enqueue(async () => {
+    const rows = await loadAlerts();
+    const next = rows.map((r) => (r.id === id ? { ...r, server_id: serverId } : r));
+    await saveAlerts(next);
+    return next;
+  });
 }
 
 export async function recordFire(id: string): Promise<AlertRow[]> {

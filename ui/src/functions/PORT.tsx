@@ -5,7 +5,7 @@
  * position table with DeltaChip P&L pills, accent symbol links, weight
  * progress fills, and ghost action buttons. All colors token-driven.
  */
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   ChangeText,
   DataGrid,
@@ -27,7 +27,8 @@ import { navigate } from "@/lib/router";
 import { sidecarFetch } from "@/lib/sidecar";
 import { confirmAction } from "@/lib/confirm";
 import {
-  formatCurrency,
+  formatCompactNumber,
+  formatDeclaredAmount,
   formatMissing,
   formatNumber,
   formatPercent,
@@ -41,10 +42,28 @@ import {
   useTradingStore,
   type LastResult,
 } from "@/lib/trading-store";
-import { toast } from "@/lib/toast";
+import { toastFor } from "@/lib/toast";
+import { downloadCsv, fileSlug } from "@/viz";
+import {
+  activeSectorFilter,
+  POSITIONS_CSV_HEADER,
+  positionsCsvRows,
+  sectorKey,
+  sectorOptions,
+} from "./PORT.holdings";
+import { describeCloseLedger, type CloseLedger } from "./PORT.close-ledger";
+import { HoldingsPanel } from "./PORT.holdings-panel";
+import { PortIncomeCard, PortRiskRibbon, SparkCell } from "./PORT.risk-view";
+import { OpenInMenu } from "./PORT.open-menu";
+import type { PortIncome, PortRisk, SparkBlock } from "./PORT.risk";
 import { OrderTicket, ConfirmModal as TradingConfirmModal } from "./OrderTicket";
-import { FunctionControlGroup, LoadStatePill, RefreshButton } from "./function-controls";
+import { FunctionControlGroup, LoadStatePill } from "./function-controls";
+import { NamedPortfolioPanel } from "./PORT.named-portfolios";
+import { QuoteCoverageNote } from "./PORT.quote-coverage";
+import { readActivePortfolio, writeActivePortfolio } from "./PORT.named-portfolios-model";
 import type { FunctionPaneProps } from "./registry-types";
+
+const fillToast = toastFor("fills");
 
 interface Position {
   symbol: string;
@@ -59,10 +78,24 @@ interface Position {
   entry_price?: number | null;
   last?: number | null;
   current_price?: number | null;
-  market_value?: number;
+  /** null when the row has no live price, so it has no market value (never a cost or a zero). */
+  market_value?: number | null;
   unrealized_pnl?: number | null;
   weight?: number;
   currency?: string;
+  /**
+   * The unit of market_value and unrealized_pnl when it is not the row's own currency: the local
+   * book's rows keep their native currency but are valued in the book's base currency (fx_rate).
+   */
+  value_ccy?: string | null;
+  /** Units of value_ccy per one unit of currency (the backend FX rate); null when unknown. */
+  fx_rate?: number | null;
+  /** Previous-close based day change in percent; absent when no previous close. */
+  day_change_pct?: number | null;
+  /** Sector from the instrument profile; absent or null means unclassified. */
+  sector?: string | null;
+  /** One-year daily closes for this holding (backend, cached); values null with a reason when missing. */
+  spark_1y?: SparkBlock | null;
   [key: string]: unknown;
 }
 
@@ -88,6 +121,8 @@ function positionCurrentPrice(p: PriceFields): number | undefined {
 interface CloseRecord {
   symbol: string;
   asset_class?: string;
+  /** ISO code (or stablecoin code) of the closed position; absent on older records. */
+  currency?: string | null;
   quantity?: number;
   avg_cost?: number;
   exit_price?: number;
@@ -102,6 +137,7 @@ interface CloseResponse {
   ok: boolean;
   dry_run: boolean;
   record: CloseRecord;
+  ledger?: CloseLedger | null;
   remaining_positions: number;
   closed_symbols: string[];
 }
@@ -128,14 +164,80 @@ interface PortData {
     /** Positions with no valued market value (no quote, no rate). */
     n_unpriced?: number;
   };
+  /** Currency every local-book total is expressed in (the function's base ccy; USD when absent). */
+  ccy?: string;
   by_asset_class?: Record<string, number>;
   by_currency?: Record<string, number>;
+  /** Risk KPIs over the past year of closes, current weights (back-cast). */
+  risk?: PortRisk | null;
+  /** Trailing-12-month dividend income for the book. */
+  income?: PortIncome | null;
   [key: string]: unknown;
 }
 
-// Compact, sign-correct USD formatter. Sign comes BEFORE the symbol so
-// negatives render as "-$1.50B" not "$-1.50B". See ui/src/lib/format.ts.
-const fmt$ = (n?: number) => formatCurrency(n, { compact: true });
+/**
+ * A total in the currency it is expressed in. `ccy` null means the totals mix currencies or
+ * have no verified unit: the amount is then a plain number, never converted or labelled as USD.
+ */
+const fmtTotalMoney = (n: number | null | undefined, ccy: string | null) =>
+  formatDeclaredAmount(n, ccy, { compact: true });
+
+/**
+ * A position's amount in the row's own currency (never converted). A row with no declared code
+ * is an unverified unit: it is shown as a plain number, never assumed to be dollars.
+ */
+const fmtPositionMoney = (n: number | null | undefined, ccy: string | null | undefined) =>
+  formatDeclaredAmount(n, ccy, { compact: true });
+
+/**
+ * The currency a row's market_value and unrealized_pnl are expressed in: the backend's value_ccy
+ * when it sends one (a local-book row is valued in the base currency), else the row's own
+ * currency. Null when neither is declared, so the amount shows as a plain number.
+ */
+function valueCurrencyOf(p: { currency?: string | null; value_ccy?: string | null }): string | null {
+  const value = (p.value_ccy ?? "").trim();
+  if (value !== "") return value;
+  const own = (p.currency ?? "").trim();
+  return own === "" ? null : own;
+}
+
+/**
+ * Units of the value currency per one unit of the row's own currency: 1 when they are the same
+ * code, the backend's fx_rate when they differ, and null when the rate is unknown.
+ */
+function valueFxOf(p: { currency?: string | null; value_ccy?: string | null; fx_rate?: number | null }): number | null {
+  const value = valueCurrencyOf(p);
+  const own = (p.currency ?? "").trim();
+  if (value == null || own === "" || value.toUpperCase() === own.toUpperCase()) return 1;
+  return typeof p.fx_rate === "number" && Number.isFinite(p.fx_rate) && p.fx_rate > 0 ? p.fx_rate : null;
+}
+
+/** The local book's base currency (the function's ccy; USD when the payload omits it). */
+function localBookCurrency(ccy: string | undefined): string {
+  const clean = (ccy ?? "").trim();
+  return clean === "" ? "USD" : clean;
+}
+
+/**
+ * The ChangeText affixes that name a currency: "$" for USD, the code after the number for any
+ * other currency, and no symbol when the currency is unverified (null).
+ */
+function currencyAffixes(ccy: string | null | undefined): { prefix: string; suffix: string } {
+  const code = (ccy ?? "").trim();
+  if (code === "") return { prefix: "", suffix: "" };
+  return code.toUpperCase() === "USD" ? { prefix: "$", suffix: "" } : { prefix: "", suffix: ` ${code}` };
+}
+
+/**
+ * The one declared currency every row is in, or null when the rows mix currencies or any row has
+ * no declared code (an unverified unit is never assumed to be USD).
+ */
+function singleCurrencyOf(rows: Position[]): string | null {
+  const codes = new Set(rows.map((r) => (r.currency ?? "").trim()));
+  if (codes.size !== 1) return null;
+  const [only] = [...codes];
+  return only === "" ? null : only;
+}
 
 function PortfolioExchangeDeck({ hasAnyCredential }: { hasAnyCredential: boolean }) {
   const groups = usePortfolioStore((s) => s.groups);
@@ -192,12 +294,25 @@ function PortfolioOnboarding() {
 function PortfolioCommandBar() {
   const totals = usePortfolioStore((s) => s.totals);
   const lastFetched = usePortfolioStore((s) => s.lastFetchedAt);
-  const load = usePortfolioStore((s) => s.loadPortfolio);
   const loading = usePortfolioStore((s) => s.loading);
   const groups = usePortfolioStore((s) => s.groups);
   const credentials = useExchangeStore((s) => s.credentials);
   const errors = groups.filter((g) => g.error).length;
   const accountEquity = groups.reduce((sum, g) => sum + (g.account?.equity ?? 0), 0);
+  // Broker equity is summed in each account's own currency. One currency is shown
+  // in that currency (never converted as if it were USD); mixed currencies are not
+  // added together, so the total shows as a plain number with a "mixed" note.
+  // An account with no declared currency is an unverified unit (null), never assumed to be USD.
+  const equityCurrencies = Array.from(
+    new Set(groups.map((g) => (g.account?.currency ?? "").trim() || null)),
+  );
+  // No connection means no equity to show: a gap, not a zero.
+  const brokerEquityText =
+    groups.length === 0
+      ? formatMissing
+      : equityCurrencies.length <= 1
+        ? formatDeclaredAmount(accountEquity, equityCurrencies[0] ?? null, { compact: true })
+        : `${formatCompactNumber(accountEquity)} mixed`;
   const positions = groups.reduce((sum, g) => sum + g.positions.length, 0);
   const orders = groups.reduce((sum, g) => sum + g.orders.length, 0);
   const currencies = Object.keys(totals.equity_by_currency ?? {});
@@ -206,7 +321,11 @@ function PortfolioCommandBar() {
     <div className="port-command-bar">
       <div className="port-command-bar__hero">
         <span className="port-label">Net liquidation</span>
-        <strong>{formatCurrency(totals.stable_usd_equivalent ?? 0, { compact: true })}</strong>
+        <strong>
+          {totals.stable_usd_equivalent == null
+            ? formatMissing
+            : formatDeclaredAmount(totals.stable_usd_equivalent, "USD", { compact: true })}
+        </strong>
         <span className="port-subtle">
           {currencies.length ? currencies.join(" / ") : "USD stable eq."}
         </span>
@@ -215,7 +334,7 @@ function PortfolioCommandBar() {
         <AccountStat label="Connections" value={`${groups.length}/${credentials.length}`} />
         <AccountStat label="Positions" value={formatNumber(positions)} />
         <AccountStat label="Open orders" value={formatNumber(orders)} />
-        <AccountStat label="Broker equity" value={formatCurrency(accountEquity, { compact: true })} />
+        <AccountStat label="Broker equity" value={brokerEquityText} />
         <AccountStat
           label="Status"
           value={errors ? `${errors} error` : loading ? "syncing" : "ready"}
@@ -228,9 +347,7 @@ function PortfolioCommandBar() {
             ? `Last ${formatTime(lastFetched, { seconds: true })}`
             : "Not fetched"}
         </span>
-        <button className="btn btn--ghost port-icon-btn" type="button" onClick={() => load()} disabled={loading} title="Refresh portfolio">
-          {loading ? "..." : "↻"}
-        </button>
+
       </div>
     </div>
   );
@@ -331,11 +448,11 @@ function useTradingResultToasts() {
           r.kind === "close"
             ? `Position closed${r.symbol ? `: ${r.symbol}` : ""}`
             : `Order cancelled${r.symbol ? `: ${r.symbol}` : r.orderId ? ` (${r.orderId})` : ""}`;
-        toast.success(title);
+        fillToast.success(title);
       } else {
         const title =
           r.kind === "close" ? "Failed to close position" : "Failed to cancel order";
-        toast.error(title, r.error ?? "Unknown error");
+        fillToast.error(title, r.error ?? "Unknown error");
       }
     };
     // Fire immediately for any pre-existing state, then subscribe.
@@ -454,14 +571,19 @@ function CredentialGroup({ g }: { g: PortfolioGroup }) {
                 <td align="right" className="terminal-grid-numeric">
                   {current != null ? formatPrice(current) : formatMissing}
                 </td>
-                <td align="right" className="terminal-grid-numeric">{formatCurrency(notional, { compact: true })}</td>
+                <td align="right" className="terminal-grid-numeric">{formatDeclaredAmount(notional, g.account?.currency, { compact: true })}</td>
                 <td
                   align="right"
                   className="terminal-grid-numeric"
                   data-testid={`port-broker-pnl-${p.symbol}`}
                 >
                   {typeof p.unrealized_pnl === "number" && Number.isFinite(p.unrealized_pnl) ? (
-                    <DeltaChip value={p.unrealized_pnl} format="currency" fractionDigits={2} />
+                    <DeltaChip
+                      value={p.unrealized_pnl}
+                      format="currency"
+                      fractionDigits={2}
+                      currency={g.account?.currency ?? null}
+                    />
                   ) : (
                     formatMissing
                   )}
@@ -575,11 +697,15 @@ export function overlayLivePositions(
   const overlaid = positions.map((p) => {
     const tick = live[p.symbol];
     if (!tick) return p;
+    // The live price is in the row's own currency; the row's value is in value_ccy. Convert it
+    // with the row's FX rate, and keep the snapshot when no rate is known (never mix units).
+    const fx = valueFxOf(p);
+    if (fx == null) return p;
     const last = tick.price;
     const qty = Number(p.quantity) || 0;
     const cost = positionEntryPrice(p) ?? 0;
-    const market_value = qty * last;
-    const unrealized_pnl = market_value - qty * cost;
+    const market_value = qty * last * fx;
+    const unrealized_pnl = market_value - qty * cost * fx;
     return {
       ...p,
       last,
@@ -665,7 +791,15 @@ export function PORTPane({ code }: FunctionPaneProps) {
 
   const hasAnyCredential = credentialsCount > 0;
 
-  const { state, data, error, refetch } = useFunction<PortData>({ code });
+  // The switcher scopes the pane: no id values the default broker book, an id
+  // values that named portfolio (PORT reads it from the local store).
+  const [namedId, setNamedIdState] = useState<string | null>(() => readActivePortfolio());
+  const setNamedId = useCallback((id: string | null) => {
+    writeActivePortfolio(id);
+    setNamedIdState(id);
+  }, []);
+  const portParams = useMemo(() => (namedId ? { portfolio_id: namedId } : undefined), [namedId]);
+  const { state, data, error, refetch } = useFunction<PortData>({ code, params: portParams });
   const positions = useMemo(() => data?.data?.positions ?? [], [data?.data?.positions]);
   const totals = data?.data?.totals;
   const payloadStatus = data?.status ?? data?.data?.status;
@@ -741,8 +875,9 @@ export function PORTPane({ code }: FunctionPaneProps) {
         const entry = positionEntryPrice(bp);
         const current = positionCurrentPrice(bp);
         const qty = Number(bp.quantity) || 0;
-        const mark = current ?? entry ?? 0;
-        const market_value = qty * mark;
+        // A row with no live price has no market value. The mark is never the entry price or 0,
+        // so an unpriced row cannot show a cost-as-value or a zero that the totals then sum.
+        const market_value = current !== undefined ? qty * current : null;
         // Use the broker-reported asset class when present (e.g. Alpaca tags
         // equities via raw.asset_class) instead of mislabelling every position
         // as CRYPTO. Tolerant accessor — PortfolioPosition has no typed field,
@@ -769,36 +904,70 @@ export function PORTPane({ code }: FunctionPaneProps) {
           unrealized_pnl:
             typeof bp.unrealized_pnl === "number"
               ? bp.unrealized_pnl
-              : (mark - (entry ?? mark)) * qty,
+              : current !== undefined && entry !== undefined
+                ? (current - entry) * qty
+                : null,
           currency: g.account?.currency,
           _broker: `${g.exchange_id}:${g.account_label}`,
         });
       }
     }
+    // A weight is a share of one currency's total. Rows in several currencies have no common
+    // total, and a row with no market value leaves the total incomplete: both withhold weights
+    // rather than dividing by a mixed-currency or partial sum.
+    const weightsKnown =
+      singleCurrencyOf(rows) != null && rows.every((p) => typeof p.market_value === "number");
     const totalMv = rows.reduce((s, p) => s + (Number(p.market_value) || 0), 0);
     return rows.map((p) => ({
       ...p,
-      weight: weightOf(p.market_value, totalMv),
+      weight: weightsKnown ? weightOf(p.market_value, totalMv) : undefined,
     }));
   }, [enriched.length, portfolioGroups]);
 
   // The view shows local positions when present, else surfaced broker rows.
   const viewPositions = enriched.length > 0 ? enriched : brokerPositions;
   const brokerSurfaced = enriched.length === 0 && brokerPositions.length > 0;
+  // Every total in the view is in one currency: the local book's base ccy, or the single
+  // currency all surfaced broker rows share. Rows in several currencies are never added up:
+  // their money totals are withheld (undefined, so the view shows the missing mark) and the
+  // class breakdown is hidden, instead of a mixed-currency sum shown as a bare number.
+  const brokerCurrency = brokerSurfaced ? singleCurrencyOf(brokerPositions) : null;
+  // A sum is also withheld when any surfaced row lacks its live price, entry price or P&L: a
+  // partial sum would read as the full total.
+  const brokerSumsKnown =
+    brokerSurfaced &&
+    brokerCurrency != null &&
+    brokerPositions.every(
+      (p) =>
+        typeof p.market_value === "number" &&
+        typeof p.unrealized_pnl === "number" &&
+        positionEntryPrice(p) !== undefined,
+    );
   const viewTotals = brokerSurfaced
     ? {
-        market_value: brokerPositions.reduce((s, p) => s + (Number(p.market_value) || 0), 0),
-        cost_basis: brokerPositions.reduce(
-          (s, p) => s + (Number(p.quantity) || 0) * (positionEntryPrice(p) ?? 0),
-          0,
-        ),
-        unrealized_pnl: brokerPositions.reduce((s, p) => s + (Number(p.unrealized_pnl) || 0), 0),
+        market_value: brokerSumsKnown
+          ? brokerPositions.reduce((s, p) => s + (Number(p.market_value) || 0), 0)
+          : undefined,
+        cost_basis: brokerSumsKnown
+          ? brokerPositions.reduce(
+              (s, p) => s + (Number(p.quantity) || 0) * (positionEntryPrice(p) ?? 0),
+              0,
+            )
+          : undefined,
+        unrealized_pnl: brokerSumsKnown
+          ? brokerPositions.reduce((s, p) => s + (Number(p.unrealized_pnl) || 0), 0)
+          : undefined,
         n_positions: brokerPositions.length,
       }
     : liveTotals;
   const viewClassBreakdown = brokerSurfaced
-    ? aggregateByClass(brokerPositions)
+    ? brokerSumsKnown
+      ? aggregateByClass(brokerPositions)
+      : {}
     : classBreakdown;
+  const viewTotalsCurrency = brokerSurfaced
+    ? brokerCurrency
+    : localBookCurrency(data?.data?.ccy);
 
   async function previewClose(position: Position) {
     setBusySymbol(position.symbol);
@@ -904,12 +1073,20 @@ export function PORTPane({ code }: FunctionPaneProps) {
             positions yet). These mirror the account cards above; close actions
             for them live in those cards. Use <em>Open What-If</em> to add paper
             positions.
+            {brokerCurrency == null ? (
+              <>
+                {" "}
+                These positions span several currencies, so totals and weights are withheld
+                rather than added together.
+              </>
+            ) : null}
           </div>
         ) : null}
         <PORTView
           positions={viewPositions}
           totals={viewTotals}
           byClass={viewClassBreakdown}
+          totalsCurrency={viewTotalsCurrency}
           closePreview={closePreview}
           closeError={closeError}
           busySymbol={busySymbol}
@@ -917,6 +1094,8 @@ export function PORTPane({ code }: FunctionPaneProps) {
           pnlTone={pnlTone}
           pnlPct={pnlPct}
           brokerReadOnly={brokerSurfaced}
+          risk={brokerSurfaced ? null : data?.data?.risk}
+          income={brokerSurfaced ? null : data?.data?.income}
           onPreviewClose={previewClose}
           onClosePosition={closePosition}
         />
@@ -930,6 +1109,7 @@ export function PORTPane({ code }: FunctionPaneProps) {
   // — so the modal needs a host at the PORT level.
   const orphanedConfirm =
     pendingConfirm &&
+    pendingConfirm.origin !== "chart" &&
     (pendingConfirm.kind === "cancel" || pendingConfirm.kind === "close");
 
   return (
@@ -959,11 +1139,13 @@ export function PORTPane({ code }: FunctionPaneProps) {
                 {liveCount > 0 ? `LIVE · ${liveCount}` : "OFFLINE"}
               </Pill>
               <LoadStatePill state={state} status={payloadStatus} />
-              <RefreshButton loading={state === "loading"} onClick={refetch} />
+
             </FunctionControlGroup>
           }
         />
         <PaneBody className="port-pane-body">
+          <NamedPortfolioPanel activeId={namedId} onSelect={setNamedId} onBookChanged={refetch} />
+          <QuoteCoverageNote data={data} />
           <PortfolioExchangeDeck hasAnyCredential={hasAnyCredential} />
           {body}
         </PaneBody>
@@ -988,6 +1170,7 @@ function PORTView({
   positions,
   totals,
   byClass,
+  totalsCurrency,
   closePreview,
   closeError,
   busySymbol,
@@ -995,12 +1178,18 @@ function PORTView({
   pnlTone,
   pnlPct,
   brokerReadOnly = false,
+  risk,
+  income,
   onPreviewClose,
   onClosePosition,
 }: {
   positions: Position[];
   totals?: PortData["totals"];
   byClass?: Record<string, number>;
+  /** Currency of every total in this view; null when the totals mix currencies. */
+  totalsCurrency: string | null;
+  risk?: PortRisk | null;
+  income?: PortIncome | null;
   closePreview: CloseResponse | null;
   closeError: string | null;
   busySymbol: string | null;
@@ -1012,9 +1201,17 @@ function PORTView({
   onClosePosition: (position: Position) => void;
 }) {
   const cardClasses = byClass ?? aggregateByClass(positions);
-  const totalMV = totals?.market_value ?? positions.reduce(
-    (s, p) => s + (p.market_value ?? 0), 0,
-  );
+  // The fallback sum is only meaningful when every position shares the view's currency; with
+  // no shared currency the total is withheld (null) rather than a mixed-currency sum.
+  // A supplied totals object is authoritative: a total it withholds stays null, and the
+  // positions sum is never used to fill a gap (it would add the unpriced rows as zero).
+  const totalMV: number | null = totals
+    ? typeof totals.market_value === "number" && Number.isFinite(totals.market_value)
+      ? totals.market_value
+      : null
+    : totalsCurrency != null
+      ? positions.reduce((s, p) => s + (p.market_value ?? 0), 0)
+      : null;
   // Only positions with a reported weight can be "largest": a missing weight
   // is not a 0% weight.
   const maxPosition = positions.reduce<Position | null>(
@@ -1073,6 +1270,33 @@ function PORTView({
     });
   }, [positions, sortBy, sortDir]);
 
+  // Sector filter and tile selection are shared by the holdings panel and the
+  // blotter: a donut slice filters the table, a tile highlights its row.
+  const [sectorFilter, setSectorFilter] = useState<string | null>(null);
+  const [selectedSymbol, setSelectedSymbol] = useState<string | null>(null);
+  const sectors = useMemo(() => sectorOptions(positions), [positions]);
+  // A selection whose sector left the book is dropped, so the table never goes
+  // silently empty behind a filter the user cannot see.
+  const activeSector = activeSectorFilter(sectorFilter, sectors);
+  const visiblePositions = useMemo(
+    () => (activeSector ? sortedPositions.filter((p) => sectorKey(p) === activeSector) : sortedPositions),
+    [sortedPositions, activeSector],
+  );
+  const onSelectSector = (sector: string) =>
+    setSectorFilter((current) => (current === sector ? null : sector));
+  const exportPositionsCsv = () => {
+    downloadCsv(
+      fileSlug("port", "positions", activeSector ?? "all"),
+      POSITIONS_CSV_HEADER,
+      positionsCsvRows(visiblePositions),
+      {
+        source: "PORT · local book; marks as shown in the table",
+        asOf: utcNow,
+        note: activeSector ? `sector filter: ${activeSector}` : "no sector filter",
+      },
+    );
+  };
+
   const cols = useMemo(
     () => positionColumns({ busySymbol, brokerReadOnly, onPreviewClose, onClosePosition }),
     [busySymbol, brokerReadOnly, onPreviewClose, onClosePosition],
@@ -1102,7 +1326,7 @@ function PORTView({
           <strong
             className={`terminal-grid-numeric${tickFlashClass(equityFlash) ? ` ${tickFlashClass(equityFlash)}` : ""}`}
           >
-            {fmt$(headlineValue)}
+            {fmtTotalMoney(headlineValue, totalsCurrency)}
           </strong>
           <span
             className={`port-terminal-summary__pnl port-terminal-summary__pnl--${pnlTone}${tickFlashClass(pnlFlash) ? ` ${tickFlashClass(pnlFlash)}` : ""}`}
@@ -1113,15 +1337,15 @@ function PORTView({
                   ? totals.unrealized_pnl
                   : null
               }
-              prefix="$"
+              {...currencyAffixes(totalsCurrency)}
               digits={0}
             />
             {pnlPct != null ? <em>{formatPercent(pnlPct, { signed: true })}</em> : null}
           </span>
         </div>
         <div className="port-terminal-summary__tiles">
-          <PortfolioMetric label="Cost basis" value={fmt$(totals?.cost_basis)} />
-          <PortfolioMetric label="Cash" value={fmt$(totals?.cash)} />
+          <PortfolioMetric label="Cost basis" value={fmtTotalMoney(totals?.cost_basis, totalsCurrency)} />
+          <PortfolioMetric label="Cash" value={fmtTotalMoney(totals?.cash, totalsCurrency)} />
           <PortfolioMetric label="Positions" value={formatNumber(positions.length)} />
           <PortfolioMetric
             label="Largest"
@@ -1143,6 +1367,8 @@ function PORTView({
         </div>
       </section>
 
+      {brokerReadOnly ? null : <PortRiskRibbon risk={risk} />}
+
       <div className="port-workbench">
         <section className="port-positions-panel">
           <header className="port-section-head">
@@ -1154,10 +1380,38 @@ function PORTView({
               {Object.keys(cardClasses).length} classes
             </Pill>
           </header>
+          <div className="port-blotter-tools">
+            <label className="port-blotter-tools__sector">
+              <span className="port-label">Sector</span>
+              <select
+                value={activeSector ?? ""}
+                onChange={(e) => setSectorFilter(e.target.value || null)}
+                aria-label="Filter positions by sector"
+              >
+                <option value="">All sectors</option>
+                {sectors.map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <span className="port-blotter-tools__count terminal-grid-numeric">
+              {visiblePositions.length} of {positions.length} shown
+            </span>
+            <button
+              type="button"
+              className="btn btn--ghost"
+              onClick={exportPositionsCsv}
+              disabled={visiblePositions.length === 0}
+            >
+              Export CSV
+            </button>
+          </div>
           <DataGrid
             className="showme-port__grid showme-motion-grid port-main-grid"
             columns={cols}
-            rows={sortedPositions}
+            rows={visiblePositions}
             rowKey={(p, idx) => `${p.symbol}-${idx}`}
             rowClassName={(p, idx) =>
               [
@@ -1165,10 +1419,13 @@ function PORTView({
                 "showme-row-reveal",
                 `showme-motion-grid__row--${Math.min(idx, 10)}`,
                 p._live_ts ? "showme-motion-grid__row--live" : "",
+                p.symbol === selectedSymbol ? "port-row--selected" : "",
               ].filter(Boolean).join(" ")
             }
             density="compact"
             ariaLabel="Portfolio positions"
+            columnsMenu
+            persistKey="port-positions"
             sortBy={sortBy ?? undefined}
             sortDir={sortBy ? sortDir : "none"}
             onSort={onSort}
@@ -1177,12 +1434,29 @@ function PORTView({
 
         <aside className="port-risk-rail" aria-label="Portfolio risk and allocation">
           <section className="port-rail-panel">
+            <HoldingsPanel
+              positions={positions}
+              selectedSymbol={selectedSymbol}
+              selectedSector={activeSector}
+              onSelectSymbol={setSelectedSymbol}
+              onSelectSector={onSelectSector}
+              asOf={utcNow}
+            />
+          </section>
+
+          <section className="port-rail-panel">
             <header className="port-section-head port-section-head--compact">
               <h3>Allocation</h3>
             </header>
             <div className="port-allocation-stack">
               {Object.entries(cardClasses).map(([cls, mv]) => (
-                <AssetClassCard key={cls} cls={cls} mv={mv} totalMV={totalMV} />
+                <AssetClassCard
+                  key={cls}
+                  cls={cls}
+                  mv={mv}
+                  totalMV={totalMV ?? 0}
+                  currency={totalsCurrency}
+                />
               ))}
             </div>
           </section>
@@ -1200,6 +1474,12 @@ function PORTView({
               ))}
             </div>
           </section>
+
+          {brokerReadOnly ? null : (
+            <section className="port-rail-panel">
+              <PortIncomeCard income={income} />
+            </section>
+          )}
 
           {closePreview || closeError ? (
             <ClosePreviewPanel preview={closePreview} error={closeError} />
@@ -1223,10 +1503,12 @@ function AssetClassCard({
   cls,
   mv,
   totalMV,
+  currency,
 }: {
   cls: string;
   mv: number;
   totalMV: number;
+  currency: string | null;
 }) {
   const share = totalMV > 0 ? Math.max(0, Math.min(1, mv / totalMV)) : 0;
   const pct = share * 100;
@@ -1243,7 +1525,7 @@ function AssetClassCard({
           key={`${cls}-mv-${mv}`}
           className={`${liveCellClass("neutral")} terminal-grid-numeric`}
         >
-          {fmt$(mv)}
+          {fmtTotalMoney(mv, currency)}
         </span>
       </div>
       {totalMV > 0 && (
@@ -1342,6 +1624,12 @@ function positionColumns({
       },
     },
     {
+      key: "spark_1y",
+      header: "1Y",
+      width: 98,
+      render: (p) => <SparkCell spark={p.spark_1y} />,
+    },
+    {
       key: "market_value",
       header: "MV",
       numeric: true,
@@ -1352,7 +1640,7 @@ function positionColumns({
           key={liveMotionKey(p, "market_value")}
           className={`${liveCellClass("neutral")} terminal-grid-numeric`}
         >
-          {fmt$(p.market_value)}
+          {fmtPositionMoney(p.market_value, valueCurrencyOf(p))}
         </span>
       ),
     },
@@ -1368,7 +1656,7 @@ function positionColumns({
           return <span className="u-text-mute terminal-grid-numeric">—</span>;
         return (
           <span key={liveMotionKey(p, "unrealized_pnl")} className="terminal-grid-numeric">
-            <DeltaChip value={v} format="currency" fractionDigits={0} />
+            <DeltaChip value={v} format="currency" fractionDigits={0} currency={valueCurrencyOf(p)} />
           </span>
         );
       },
@@ -1380,6 +1668,12 @@ function positionColumns({
       sortable: true,
       width: 88,
       render: (p) => <WeightFill pct={p.weight != null ? p.weight * 100 : null} />,
+    },
+    {
+      key: "open_in",
+      header: "Open",
+      width: 96,
+      render: (p) => <OpenInMenu symbol={p.symbol} />,
     },
     {
       key: "actions",
@@ -1447,7 +1741,7 @@ function WeightFill({ pct }: { pct: number | null }) {
   );
 }
 
-function ClosePreviewPanel({
+export function ClosePreviewPanel({
   preview,
   error,
 }: {
@@ -1486,11 +1780,15 @@ function ClosePreviewPanel({
           numeric
           value={
             r.exit_price != null && Number.isFinite(r.exit_price)
-              ? `$${formatPrice(r.exit_price)}`
+              ? `${currencyAffixes(r.currency).prefix}${formatPrice(r.exit_price)}${currencyAffixes(r.currency).suffix}`
               : formatMissing
           }
         />
-        <Kpi label="Notional" numeric value={fmt$(r.market_value)} />
+        <Kpi
+          label="Notional"
+          numeric
+          value={formatDeclaredAmount(r.market_value, r.currency, { compact: true })}
+        />
         <Kpi
           label="Realized P&L"
           numeric
@@ -1501,12 +1799,17 @@ function ClosePreviewPanel({
                   ? r.realized_pnl
                   : null
               }
-              prefix="$"
+              {...currencyAffixes(r.currency)}
               digits={0}
             />
           }
         />
       </div>
+      {describeCloseLedger(preview.ledger) ? (
+        <span className="port-close-panel__hint" data-testid="close-ledger-status">
+          {describeCloseLedger(preview.ledger)}
+        </span>
+      ) : null}
       {preview.dry_run ? (
         <span className="port-close-panel__hint">
           Preview is non-destructive. Close requires a confirmation dialog and writes a legacy skip marker.

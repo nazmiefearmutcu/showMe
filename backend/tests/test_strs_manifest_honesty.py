@@ -67,6 +67,22 @@ def test_scenarios_options_are_engine_scenario_keys():
 
 def test_scenarios_options_offer_no_historical_names_the_engine_lacks():
     opts = {o.lower() for o in (_input(_strs(), "scenarios").options or [])}
-    for historical in ("black_monday_1987", "asia_1997", "russia_ltcm_1998", "dotcom_2000",
+    for historical in ("black_monday_1987", "asia_1997", "russia_ltcm_1998",
                        "lehman_2008", "eurozone_2011", "rates_2022"):
         assert historical not in opts, historical
+
+
+def test_manifest_scenario_options_cover_every_engine_scenario():
+    """quant06: the manifest offers all nine standard scenarios and nothing more."""
+    from showme.engine.services import stress_scenarios as stress
+
+    opts = {o.upper() for o in (_input(_strs(), "scenarios").options or [])}
+    assert opts == set(stress.SCENARIOS), opts ^ set(stress.SCENARIOS)
+    for key in ("DOTCOM_2000", "STAGFLATION", "RISK_OFF", "EM_CRISIS", "MILD_RECESSION", "STRONG_RALLY"):
+        assert key in opts, key
+
+
+def test_dotcom_2000_is_an_engine_scenario_now():
+    """quant06: dot-com 2000-2002 is a hand-set engine scenario, so it may be offered."""
+    opts = {o.lower() for o in (_input(_strs(), "scenarios").options or [])}
+    assert "dotcom_2000" in opts

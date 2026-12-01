@@ -31,12 +31,7 @@ import {
   StatusSection,
 } from "@/design-system";
 import { useFunction } from "@/lib/useFunction";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-  SegmentedControl,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 
@@ -396,11 +391,7 @@ export function FXFCPane({ code, symbol }: FunctionPaneProps) {
                 onChange={setPair}
               />
               <LoadStatePill state={state} status={payload ? "ok" : null} />
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                title="Refresh forecasts"
-              />
+
             </FunctionControlGroup>
           }
         />

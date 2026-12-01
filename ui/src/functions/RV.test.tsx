@@ -144,7 +144,7 @@ describe("RV pane — load states", () => {
   it("renders an honest provider-unavailable state listing the resolved peers", () => {
     setMockFn({ state: "ok", ...providerDownPayload() });
     render(<RVPane code="RV" symbol="AAPL" />);
-    expect(screen.getByText(/Provider unavailable/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/Provider unavailable/i).length).toBeGreaterThan(0);
     expect(screen.getByText(/MSFT, GOOGL, NVDA/)).toBeInTheDocument();
   });
 });
@@ -196,12 +196,12 @@ describe("RV pane — dividend yield units (RV#1)", () => {
 });
 
 describe("RV pane — interaction", () => {
-  it("triggers a refetch when the refresh button is clicked", () => {
+  it("leaves updates to the shared live lifecycle without a manual refresh button", () => {
     const refetch = vi.fn();
     setMockFn({ state: "ok", ...okPayload(), refetch });
     render(<RVPane code="RV" symbol="AAPL" />);
-    fireEvent.click(screen.getByTitle(/Refresh comp table/i));
-    expect(refetch).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTitle(/Refresh comp table/i)).toBeNull();
+    expect(refetch).not.toHaveBeenCalled();
   });
 });
 

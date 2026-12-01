@@ -23,7 +23,10 @@ from showme.engine.functions.calendar.cacs import CACSFunction  # noqa: E402
 from showme.engine.functions.calendar._common import relied_market_providers  # noqa: E402
 from showme.manifest.seeds.cacs_seed import cacs as cacs_manifest  # noqa: E402
 
-OK_ZACKS = {"provider": "corp.zacks_actions", "status": "ok", "last_ok_at": "2026-11-29T11:00:00+00:00",
+# A healthy provider answered an hour ago (relative to the test run, so the 36 h staleness rule
+# never turns this fixture stale as the calendar moves on).
+OK_ZACKS = {"provider": "corp.zacks_actions", "status": "ok",
+            "last_ok_at": (datetime.now(UTC) - timedelta(hours=1)).isoformat(),
             "last_error": None}
 YAHOO_DOWN = {"provider": "corp.yahoo", "status": "down", "last_ok_at": None, "last_error": "Yahoo blocked"}
 

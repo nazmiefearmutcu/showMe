@@ -151,9 +151,17 @@ describe("SentimentChip", () => {
         label="Positive"
       />,
     );
-    expect(screen.getByLabelText(/ProsusAI\/finbert/)).toHaveAttribute(
-      "title",
-      "Positive +0.71, ProsusAI/finbert, confidence 0.93",
+    const title = screen.getByLabelText(/ProsusAI\/finbert/).getAttribute("title") ?? "";
+    expect(title).toBe(
+      "Positive +0.71 on a −1 to +1 scale (neutral band ±0.15), scored by ProsusAI/finbert, confidence 0.93",
+    );
+  });
+
+  it("calls a score inside the neutral band Neutral when no label is given", () => {
+    const { container } = render(<SentimentChip score={0.05} />);
+    const chip = container.querySelector(".aw-sent--neu") as HTMLElement;
+    expect(chip.getAttribute("title")).toBe(
+      "Neutral +0.05 on a −1 to +1 scale (neutral band ±0.15), scored by unknown model",
     );
   });
 

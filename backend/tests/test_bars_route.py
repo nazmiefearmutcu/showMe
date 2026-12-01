@@ -229,3 +229,99 @@ def test_yahoo_provider_exception_returns_empty_with_reason(client, monkeypatch)
     assert body["bars"] == []
     assert "yahoo fetch failed" in body["reason"]
     assert "yahoo down" in body["reason"]
+
+
+# ── history paging (`before`) ─────────────────────────────────────────────
+
+
+def test_before_pages_binance_history_with_end_time(client, monkeypatch):
+    calls: list[tuple[Any, ...]] = []
+
+    async def fake_fetch(symbol: str, interval: str, limit: int, end_time_ms: int | None = None):
+        calls.append((symbol, interval, limit, end_time_ms))
+        # Binance can still return the kline that opens AT the boundary.
+        return [_bar(1_000, 10.0), _bar(2_000, 11.0), _bar(3_000, 12.0)]
+
+    monkeypatch.setattr(bars_mod, "fetch_binance_bars", fake_fetch)
+    r = client.get("/api/bars?symbol=BTCUSDT&interval=1m&limit=2&before=3000")
+    assert r.status_code == 200
+    body = r.json()
+    assert calls == [("BTCUSDT", "1m", 2, 2_999)]
+    assert [b["t"] for b in body["bars"]] == [1_000, 2_000]
+    assert "reason" not in body
+
+
+def test_before_filters_the_yahoo_range_and_keeps_the_latest_page(client, monkeypatch):
+    async def fake_fetch(symbol: str, interval: str, yahoo_range: str):
+        return [_bar(t, 100.0 + t) for t in (1_000, 2_000, 3_000, 4_000, 5_000)]
+
+    monkeypatch.setattr(bars_mod, "fetch_yahoo_bars", fake_fetch)
+    r = client.get("/api/bars?symbol=AAPL&interval=1d&limit=2&before=4000")
+    assert [b["t"] for b in r.json()["bars"]] == [2_000, 3_000]
+
+
+def test_before_past_the_first_bar_is_an_honest_empty(client, monkeypatch):
+    async def fake_fetch(symbol: str, interval: str, yahoo_range: str):
+        return [_bar(5_000, 100.0)]
+
+    monkeypatch.setattr(bars_mod, "fetch_yahoo_bars", fake_fetch)
+    body = client.get("/api/bars?symbol=AAPL&interval=1d&limit=50&before=5000").json()
+    assert body["bars"] == []
+    assert body["reason"] == "no earlier 1d bars from yahoo"
+
+
+def test_paged_and_live_requests_do_not_share_a_cache_entry(client, monkeypatch):
+    async def fake_fetch(symbol: str, interval: str, yahoo_range: str):
+        return [_bar(1_000, 1.0), _bar(2_000, 2.0), _bar(3_000, 3.0)]
+
+    monkeypatch.setattr(bars_mod, "fetch_yahoo_bars", fake_fetch)
+    live = client.get("/api/bars?symbol=AAPL&interval=1d&limit=5").json()
+    paged = client.get("/api/bars?symbol=AAPL&interval=1d&limit=5&before=3000").json()
+    assert len(live["bars"]) == 3
+    assert [b["t"] for b in paged["bars"]] == [1_000, 2_000]
+
+
+# ── perpetual-only pairs ──────────────────────────────────────────────────
+
+
+def test_binance_falls_back_to_futures_klines_when_spot_does_not_list_the_pair(monkeypatch):
+    import asyncio
+
+    urls: list[str] = []
+
+    class _Resp:
+        def __init__(self, status: int, payload: Any) -> None:
+            self.status_code = status
+            self._payload = payload
+
+        def raise_for_status(self) -> None:
+            if self.status_code >= 400:
+                raise RuntimeError(f"HTTP {self.status_code}")
+
+        def json(self) -> Any:
+            return self._payload
+
+    def fake_get(url: str, **_kwargs: Any) -> _Resp:
+        urls.append(url)
+        if url == bars_mod.BINANCE_KLINES_URL:
+            return _Resp(400, {"code": -1121, "msg": "Invalid symbol."})
+        return _Resp(200, [[1_000, "10", "12", "9", "11", "5"]])
+
+    monkeypatch.setattr(bars_mod.requests, "get", fake_get)
+    bars = asyncio.run(bars_mod.fetch_binance_bars("NVDAUSDT", "1d", 3))
+    assert urls == [bars_mod.BINANCE_KLINES_URL, bars_mod.BINANCE_FUTURES_KLINES_URL]
+    assert bars == [{"t": 1_000, "o": 10.0, "h": 12.0, "l": 9.0, "c": 11.0, "v": 5.0}]
+
+
+def test_binance_symbol_unknown_to_spot_and_futures_still_raises(monkeypatch):
+    import asyncio
+
+    class _Resp:
+        status_code = 400
+
+        def raise_for_status(self) -> None:
+            raise RuntimeError("HTTP 400")
+
+    monkeypatch.setattr(bars_mod.requests, "get", lambda url, **_kw: _Resp())
+    with pytest.raises(RuntimeError):
+        asyncio.run(bars_mod.fetch_binance_bars("NOPEUSDT", "1d", 3))

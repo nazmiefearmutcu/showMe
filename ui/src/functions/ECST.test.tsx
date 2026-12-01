@@ -191,14 +191,13 @@ describe("ECST pane — compare_with control", () => {
     expect(screen.getByTestId("ecst-compare-pill").textContent).toContain(
       "vs US real GDP",
     );
-    // Legend names both series and discloses the 100-rebasing.
+    // Legend names both series; the chart (TimeSeriesChart) discloses the 100-rebasing.
     expect(screen.getAllByText(/US real GDP/).length).toBeGreaterThan(0);
-    expect(screen.getByText(/both indexed to 100 at 2026-04-01/)).toBeInTheDocument();
-    const svg = screen.getByRole("img", {
-      name: /versus US real GDP/i,
-    });
-    // Two series → two paths.
-    expect(svg.querySelectorAll("path").length).toBe(2);
+    // One compare series on the right axis keeps levels (exact tooltips); rebasing is the
+    // default only when two or more series share the right axis (review fix).
+    expect(screen.queryByText(/index 100 = first value of each series in view/)).toBeNull();
+    // Both series are shown on the kit chart (replaces the hand-drawn SVG overlay).
+    expect(screen.getByLabelText(/2 of 2 series shown/)).toBeInTheDocument();
   });
 
   it("labels a baseline compare series honestly (warn pill + baseline note)", () => {
@@ -207,5 +206,38 @@ describe("ECST pane — compare_with control", () => {
     const pill = screen.getByTestId("ecst-compare-pill");
     expect(pill.textContent).toContain("baseline");
     expect(screen.getByText(/labelled baseline \(not live\)/)).toBeInTheDocument();
+  });
+});
+
+describe("ECST pane — overlay series (shared helper)", () => {
+  it("toggles overlays on and off through compare_series and excludes the main and compare series", () => {
+    setMockFn({ state: "ok", ...seriesPayload("fred") });
+    render(<ECSTPane code="ECST" />);
+    const overlayGroup = screen.getByRole("group", { name: "Overlay series" });
+    // Main series is CPI, so it is never offered as an overlay.
+    expect(within(overlayGroup).queryByRole("button", { name: "CPI" })).toBeNull();
+
+    fireEvent.click(within(overlayGroup).getByRole("button", { name: "UNRATE" }));
+    fireEvent.click(within(overlayGroup).getByRole("button", { name: "10Y" }));
+    expect(lastFnArgs?.params).toEqual({
+      series_id: "CPIAUCSL",
+      compare_series: "UNRATE,DGS10",
+    });
+
+    fireEvent.click(within(overlayGroup).getByRole("button", { name: "UNRATE" }));
+    expect(lastFnArgs?.params).toEqual({
+      series_id: "CPIAUCSL",
+      compare_series: "DGS10",
+    });
+  });
+
+  it("drops the compare series from the overlay choices so each id is plotted once", () => {
+    setMockFn({ state: "ok", ...seriesPayload("fred") });
+    render(<ECSTPane code="ECST" />);
+    const compareGroup = screen.getByLabelText("Compare with another series");
+    fireEvent.click(within(compareGroup).getByRole("button", { name: "GDP" }));
+    const overlayGroup = screen.getByRole("group", { name: "Overlay series" });
+    expect(within(overlayGroup).queryByRole("button", { name: "GDP" })).toBeNull();
+    expect(within(overlayGroup).getByRole("button", { name: "UNRATE" })).toBeInTheDocument();
   });
 });

@@ -45,6 +45,7 @@ from typing import Any
 from showme.bots.ohlcv import BotRunnerError, bar_close_time, fetch_ohlcv
 from showme.bots.record import BotRecord, ClosedTrade, SignalEntry
 from showme.bots.store import BotStore, UnknownBot
+from showme.trading_safety.guard import OrderQueued, guarded_submit
 from showme.strategies.sizing import (
     Side,
     SizingKind,
@@ -339,6 +340,41 @@ async def _resolve_quantity_async(
         raise BotRunnerError(f"sizing rejected: {str(exc) or type(exc).__name__}") from exc
 
 
+def _local_day_of(timestamp: str) -> Any:
+    """Local calendar date of an ISO timestamp, or None when unparseable.
+
+    Naive timestamps are read as UTC (the bot store writes aware UTC values);
+    the day boundary that matters for the daily loss cap is the operator's
+    local midnight, so the result is converted with ``astimezone()``.
+    """
+    from datetime import datetime, timezone
+
+    try:
+        parsed = datetime.fromisoformat(str(timestamp))
+    except (TypeError, ValueError):
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone().date()
+
+
+def daily_realized_net_pnl(rec: BotRecord, local_day: Any) -> float:
+    """Sum of net PnL over the bot's closed trades that exited on ``local_day``.
+
+    ``net_pnl`` is used when the trade carries it; otherwise it is derived as
+    gross PnL minus commission and funding, so legacy rows still count.
+    """
+    total = 0.0
+    for trade in rec.closed_trades_log:
+        if _local_day_of(trade.exit_timestamp) != local_day:
+            continue
+        if trade.net_pnl is not None:
+            total += float(trade.net_pnl)
+        else:
+            total += float(trade.pnl) - float(trade.commission_paid) - float(trade.funding_paid)
+    return total
+
+
 def _has_trade_perm(credential_id: str) -> bool:
     """Return True if the credential exists AND has the ``trade`` perm.
 
@@ -455,14 +491,19 @@ class BotRunner:
         async with self._get_lock(bot_id):
             rec = store.get(bot_id)
             if not rec.enabled:
-                rec = rec.model_copy(update={"enabled": True})
+                rec = rec.model_copy(update={"enabled": True, "halt_reason": None})
                 rec = store.save(rec)
         if not self.is_running(bot_id):
             self._spawn(bot_id, store)
         return rec
 
-    async def disable(self, bot_id: str, store: BotStore) -> BotRecord:
+    async def disable(
+        self, bot_id: str, store: BotStore, halt_reason: str | None = None
+    ) -> BotRecord:
         """Disable a bot and cancel its loop.
+
+        ``halt_reason`` (kill switch or operator) is stored on the bot even when it
+        is already disabled, so the record always says why it is stopped.
 
         H-RT-2 fix: cancel the asyncio task BEFORE acquiring the per-bot
         lock so a tick that's mid-flight (and holding the lock) doesn't
@@ -482,9 +523,13 @@ class BotRunner:
             except UnknownBot:
                 # Bot was deleted concurrently — nothing to disable.
                 raise
+            updates: dict[str, Any] = {}
             if rec.enabled:
-                rec = rec.model_copy(update={"enabled": False})
-                rec = store.save(rec)
+                updates["enabled"] = False
+            if halt_reason is not None:
+                updates["halt_reason"] = halt_reason.strip()[:200] or None
+            if updates:
+                rec = store.save(rec.model_copy(update=updates))
         return rec
 
     async def aclose(self) -> None:
@@ -593,7 +638,8 @@ class BotRunner:
                 from showme.indicators.catalog.loader import load_indicator_catalog
                 cat_path = Path(__file__).resolve().parents[1] / "indicators" / "catalog" / "indicators.yml"
                 cat = load_indicator_catalog(cat_path)
-                cat_ids = {e.id for e in cat.entries}
+                from showme.strategies.compute import computable_indicator_ids
+                cat_ids = {e.id for e in cat.entries} | set(computable_indicator_ids())
                 spec.validate_against_catalog(cat_ids)
             except Exception as exc:  # noqa: BLE001
                 LOG.warning("bot %s strategy validation failed: %s", bot_id, exc)
@@ -715,6 +761,31 @@ class BotRunner:
                     and (rec.last_processed_event.action != "skipped"
                          or last_event.kind == "entry")):
                 return None
+
+            # Per-bot risk caps (max_daily_loss, max_order_value). Checked only
+            # for entries: exits must always be able to close a position.
+            if last_event.kind == "entry":
+                guard_reason = await self._entry_risk_guard(
+                    bot_id=bot_id, store=store, rec=rec, spec=spec,
+                    df=df, broker=broker, last_event=last_event,
+                )
+                if guard_reason is not None:
+                    try:
+                        fresh_g = store.get(bot_id)
+                    except UnknownBot:
+                        return None
+                    blocked = SignalEntry(
+                        bar_index=last_event.bar_index,
+                        bar_time=last_event.bar_time,
+                        kind="entry",
+                        price=last_event.price,
+                        action="skipped",
+                        error=guard_reason,
+                        bar_close_time=bar_close_time(last_event.bar_time, rec.timeframe),
+                        reason=getattr(last_event, "reason", None),
+                    )
+                    store.save(fresh_g.append_signal(blocked))
+                    return blocked
 
             # Route.
             action = "shadow"
@@ -918,6 +989,58 @@ class BotRunner:
             store.save(new_rec)
             return entry
 
+    async def _entry_risk_guard(
+        self, *, bot_id: str, store: BotStore, rec: BotRecord, spec: Any,
+        df: Any, broker: Any, last_event: Any,
+    ) -> str | None:
+        """Return a refusal reason for a new entry, or None when it may proceed.
+
+        * ``max_daily_loss``: realised net PnL of today's (local day) exits at or
+          below -cap latches ``risk_halt_date`` to today; entries stay refused
+          until the local date rolls over. The latch is persisted so a restart
+          mid-day keeps the halt.
+        * ``max_order_value``: the entry's notional (qty * price) must not exceed
+          the cap. A size that cannot be resolved refuses the entry, because an
+          unverifiable order must not bypass the cap.
+        """
+        from datetime import datetime
+
+        if rec.max_daily_loss is not None:
+            today = datetime.now().astimezone().date()
+            today_iso = today.isoformat()
+            if rec.risk_halt_date == today_iso:
+                return (
+                    f"daily loss cap reached (max_daily_loss {rec.max_daily_loss:.2f}): "
+                    "entries halted until the next local day"
+                )
+            pnl_today = daily_realized_net_pnl(rec, today)
+            if pnl_today <= -float(rec.max_daily_loss):
+                try:
+                    fresh = store.get(bot_id)
+                except UnknownBot:
+                    return "bot no longer exists"
+                store.save(fresh.model_copy(update={"risk_halt_date": today_iso}))
+                return (
+                    f"daily loss cap reached: realised {pnl_today:.2f} today, "
+                    f"limit -{float(rec.max_daily_loss):.2f}; entries halted until the next local day"
+                )
+        if rec.max_order_value is not None:
+            try:
+                qty = await _resolve_quantity_async(
+                    spec, df, broker, leverage=float(rec.leverage), symbol=rec.symbol,
+                )
+            except Exception as exc:  # noqa: BLE001 - refusal, reported below
+                return f"max_order_value cannot be verified: order size unavailable ({exc})"
+            notional = float(qty) * float(last_event.price)
+            if not (notional == notional) or notional <= 0:  # NaN or non-positive
+                return "max_order_value cannot be verified: order notional is not a positive number"
+            if notional > float(rec.max_order_value):
+                return (
+                    f"order notional {notional:.2f} exceeds max_order_value "
+                    f"{float(rec.max_order_value):.2f}"
+                )
+        return None
+
     async def _submit_live_and_audit(
         self,
         *,
@@ -1017,6 +1140,10 @@ class BotRunner:
                     action = "placed"
             else:
                 action = "placed"
+        except OrderQueued as queued:
+            # Held for human approval: nothing was sent, so no position exists yet.
+            action = "skipped"
+            error = f"queued for approval (id={queued.item.get('id')})"
         except Exception as exc:  # noqa: BLE001
             action = "skipped"
             error = f"submit failed: {str(exc) or type(exc).__name__}"
@@ -1543,13 +1670,19 @@ class BotRunner:
                     equity_override=equity_override, symbol=rec.symbol,
                 )
             qty = await _round_qty_to_precision(broker, rec.symbol, qty)
-            return await broker.submit_order(
+            # Position-reducing: the safety funnel exempts it from size and
+            # loss limits and does not queue it for approval.
+            return await guarded_submit(
+                broker,
+                origin="bot",
+                reduce_only=True,
                 symbol=rec.symbol,
                 side=opposite_side,
                 quantity=qty,
                 order_type=OrderType.MARKET,
                 time_in_force=TimeInForce.IOC,
                 notes=f"bot:{bot_id}:close_fallback",
+                reference_price=float(df.iloc[-1]["close"]),
             )
 
         # Entry: open a new position in the strategy's declared direction.
@@ -1572,7 +1705,9 @@ class BotRunner:
             else:
                 limit_px = last_close * (1.0 + offset_pct / 100.0)
             limit_px = await _round_price_to_precision(broker, rec.symbol, limit_px)
-            return await broker.submit_order(
+            return await guarded_submit(
+                broker,
+                origin="bot",
                 symbol=rec.symbol,
                 side=side,
                 quantity=qty,
@@ -1581,13 +1716,16 @@ class BotRunner:
                 limit_price=limit_px,
                 notes=f"bot:{bot_id}",
             )
-        return await broker.submit_order(
+        return await guarded_submit(
+            broker,
+            origin="bot",
             symbol=rec.symbol,
             side=side,
             quantity=qty,
             order_type=OrderType.MARKET,
             time_in_force=TimeInForce.IOC,
             notes=f"bot:{bot_id}",
+            reference_price=last_close,
         )
 
 

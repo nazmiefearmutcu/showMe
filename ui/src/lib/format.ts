@@ -12,8 +12,103 @@
  * panes with subtly different behaviour. This module replaces them.
  */
 
+import { displayAmount } from "./display-currency";
+
 /** Em-dash sentinel for missing / not-applicable values. */
 export const formatMissing = "—";
+
+/** A three-letter ISO 4217 code. Other codes (e.g. "USDT") cannot go to Intl.NumberFormat. */
+const ISO_4217 = /^[A-Z]{3}$/;
+
+/**
+ * The value as an ISO 4217 code, or undefined. Use it to pass a payload's own currency
+ * to formatCurrency: undefined keeps the USD-and-display-currency default.
+ */
+export function isoCurrency(value: unknown): string | undefined {
+  return typeof value === "string" && ISO_4217.test(value) ? value : undefined;
+}
+
+/**
+ * An amount in its row's own currency. A non-USD ISO code is shown in that code and never
+ * converted. USD, or no code, is a USD amount and follows the display currency.
+ */
+export function formatRowCurrency(
+  input: number | null | undefined,
+  ccy: string | null | undefined,
+  opts: FormatCurrencyOptions = {},
+): string {
+  const raw = (ccy ?? "").trim();
+  if (raw === "") return formatCurrency(input, opts);
+  const upper = raw.toUpperCase();
+  if (upper === "USD") return formatCurrency(input, opts);
+  // A code is used as written when it is a clean ISO code in one case. A mixed-case code such as
+  // the pence quote "GBp" is not GBP: it stays as written, so it is shown as a number with that
+  // code after it and is never converted or re-labelled as pounds.
+  const clean = raw === upper || raw === raw.toLowerCase();
+  const code = clean ? upper : raw;
+  return formatCurrency(input, { ...opts, currency: code });
+}
+
+/**
+ * The quote currency of a "BASE/QUOTE" symbol ("BTC/USDT" gives "USDT"), or null when the
+ * symbol does not name one. A bot or pair P&L is in its quote currency; a bare ticker such
+ * as "AAPL" names no currency, so it returns null and the amount stays unlabelled.
+ */
+export function quoteCurrencyOf(symbol: string | null | undefined): string | null {
+  if (typeof symbol !== "string") return null;
+  const parts = symbol.trim().toUpperCase().split("/");
+  if (parts.length !== 2) return null;
+  const quote = parts[1].trim();
+  return /^[A-Z]{2,6}$/.test(quote) ? quote : null;
+}
+
+/** Options for {@link formatDeclaredAmount}: the currency formatting options plus a sign flag. */
+export interface FormatDeclaredAmountOptions extends Omit<FormatCurrencyOptions, "currency"> {
+  /** Prefix a positive amount with "+" (negatives always carry "-"). */
+  signed?: boolean;
+}
+
+/**
+ * An amount in its declared currency; the one entry point for a value whose unit is known.
+ *
+ * - A non-empty code is the amount's own currency. It is shown in that code and never converted
+ *   (a mixed-case code such as "GBp" is kept as written; see {@link formatRowCurrency}).
+ * - USD follows the display currency, as every USD amount in the app does.
+ * - A null or blank code means the unit is NOT verified. The amount is shown as a plain number
+ *   with no symbol and is never converted, so an unknown currency can never look like dollars.
+ *
+ * Missing or non-finite values render as the {@link formatMissing} sentinel.
+ */
+export function formatDeclaredAmount(
+  input: number | null | undefined,
+  ccy: string | null | undefined,
+  opts: FormatDeclaredAmountOptions = {},
+): string {
+  if (!isFiniteNumber(input)) return formatMissing;
+  const { signed = false, ...money } = opts;
+  const raw = (ccy ?? "").trim();
+  const magnitude = Math.abs(input);
+  const body =
+    raw === ""
+      ? formatUnlabelledAmount(magnitude, money)
+      : formatRowCurrency(magnitude, raw, money);
+  if (input < 0) return `-${body}`;
+  if (signed && input > 0) return `+${body}`;
+  return body;
+}
+
+/** A number with no currency symbol, using the same digit rules as {@link formatCurrency}. */
+function formatUnlabelledAmount(
+  n: number,
+  opts: Omit<FormatCurrencyOptions, "currency">,
+): string {
+  const { compact = false, fractionDigits } = opts;
+  return new Intl.NumberFormat("en-US", {
+    notation: compact ? "compact" : "standard",
+    maximumFractionDigits: fractionDigits ?? (compact ? 2 : 0),
+    minimumFractionDigits: fractionDigits != null && !compact ? fractionDigits : 0,
+  }).format(n);
+}
 
 const isFiniteNumber = (n: unknown): n is number =>
   typeof n === "number" && Number.isFinite(n);
@@ -34,21 +129,40 @@ export interface FormatCurrencyOptions {
  * null / undefined render as the {@link formatMissing} em-dash.
  */
 export function formatCurrency(
-  n: number | null | undefined,
+  input: number | null | undefined,
   opts: FormatCurrencyOptions = {},
 ): string {
-  if (!isFiniteNumber(n)) return formatMissing;
-  const { compact = false, fractionDigits, currency = "USD" } = opts;
+  if (!isFiniteNumber(input)) return formatMissing;
+  const { compact = false, fractionDigits } = opts;
+  // Amounts are USD unless a currency is passed. Without one, the user's
+  // display currency applies, and an unusable rate falls back to USD.
+  const shown =
+    opts.currency === undefined
+      ? displayAmount(input)
+      : { value: input, currency: opts.currency };
+  const n = shown.value;
+  const currency = shown.currency;
   const digits = fractionDigits ?? (compact ? 2 : 0);
   // An explicitly-passed fractionDigits on the non-compact path is also the
   // MINIMUM, so 2dp shows trailing zeros ("$302.50", not "$302.5"). When
   // fractionDigits is omitted we keep the legacy min-0 behaviour. Compact
   // notation is left untouched so "$1.2B" never grows unwanted min digits.
   const minDigits = fractionDigits != null && !compact ? fractionDigits : 0;
+  const notation = compact ? "compact" : "standard";
+  if (!ISO_4217.test(currency)) {
+    // Not an ISO 4217 code (for example the stablecoin "USDT"): Intl would throw, so
+    // show the number with the code written after it. The amount is never converted.
+    const body = new Intl.NumberFormat("en-US", {
+      notation,
+      maximumFractionDigits: digits,
+      minimumFractionDigits: minDigits,
+    }).format(Math.abs(n));
+    return `${n < 0 ? "-" : ""}${body} ${currency}`;
+  }
   const fmt = new Intl.NumberFormat("en-US", {
     style: "currency",
     currency,
-    notation: compact ? "compact" : "standard",
+    notation,
     maximumFractionDigits: digits,
     minimumFractionDigits: minDigits,
   });

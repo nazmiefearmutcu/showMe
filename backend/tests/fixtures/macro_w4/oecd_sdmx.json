@@ -1,0 +1,39 @@
+{
+  "structure": {
+    "name": "Quarterly national accounts",
+    "dimensions": {
+      "observation": [
+        {
+          "id": "TIME_PERIOD",
+          "values": [
+            {"id": "2023-Q1"},
+            {"id": "2023-Q2"},
+            {"id": "2023-Q3"}
+          ]
+        }
+      ],
+      "series": [
+        {"id": "FREQ", "values": [{"id": "Q", "name": "Quarterly"}]},
+        {"id": "REF_AREA", "values": [{"id": "USA"}, {"id": "GBR"}]}
+      ]
+    },
+    "attributes": {
+      "series": [
+        {
+          "id": "UNIT_MEASURE",
+          "values": [{"id": "USD", "name": "US dollar"}]
+        }
+      ]
+    }
+  },
+  "dataSets": [
+    {
+      "series": {
+        "0:0": {
+          "attributes": [0],
+          "observations": {"0": [100.5], "1": [null], "2": [101.2]}
+        }
+      }
+    }
+  ]
+}

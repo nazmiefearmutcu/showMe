@@ -32,6 +32,7 @@ import * as agent from "@/lib/agent";
 import * as router from "@/lib/router";
 import type {
   AgentCandidateResult,
+  AgentEvidenceModes,
   AgentFunctionEvidence,
   BestSymbolAgentResult,
 } from "@/lib/agent";
@@ -187,36 +188,49 @@ describe("AGENT pane — honest confidence relabel (H2)", () => {
 });
 
 describe("AGENT pane — live/probe mode toggle (H3)", () => {
-  it("passes execute_functions:false by default", async () => {
-    const spy = vi
-      .spyOn(agent, "runBestSymbolAgent")
-      .mockResolvedValue(makeResult());
-    render(<AGENTPane code="AGENT" />);
-    fireEvent.click(screen.getByRole("button", { name: /run ranking/i }));
-    await waitFor(() => expect(spy).toHaveBeenCalled());
-    expect(spy).toHaveBeenLastCalledWith(
-      expect.objectContaining({ execute_functions: false }),
-      expect.anything(),
-    );
-  });
-
-  it("threads execute_functions:true once the live toggle is enabled", async () => {
+  it("passes execute_functions:true by default (live execution is the default)", async () => {
     const spy = vi
       .spyOn(agent, "runBestSymbolAgent")
       .mockResolvedValue(
         makeResult({ method: "all_function_symbol_agent_v1_live" }),
       );
     render(<AGENTPane code="AGENT" />);
-    const toggle = screen.getByRole("checkbox");
-    fireEvent.click(toggle);
     fireEvent.click(screen.getByRole("button", { name: /run ranking/i }));
     await waitFor(() => expect(spy).toHaveBeenCalled());
     expect(spy).toHaveBeenLastCalledWith(
       expect.objectContaining({ execute_functions: true }),
       expect.anything(),
     );
-    // The displayed mode reflects the live method.
     await screen.findByText(/live execution/i);
+  });
+
+  it("threads execute_functions:false once the synthetic dry run is chosen", async () => {
+    const spy = vi
+      .spyOn(agent, "runBestSymbolAgent")
+      .mockResolvedValue(makeResult());
+    render(<AGENTPane code="AGENT" />);
+    const toggle = screen.getByRole("checkbox");
+    expect(toggle).toBeChecked();
+    fireEvent.click(toggle);
+    fireEvent.click(screen.getByRole("button", { name: /run ranking/i }));
+    await waitFor(() => expect(spy).toHaveBeenCalled());
+    expect(spy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ execute_functions: false }),
+      expect.anything(),
+    );
+    await screen.findAllByText(/fast probe/i);
+  });
+});
+
+describe("AGENT pane — studio tab switch", () => {
+  it("switches between the ranker and the agent studio", () => {
+    const { container } = render(<AGENTPane code="AGENT" />);
+    const tabs = screen.getAllByRole("tab");
+    expect(tabs.map((t) => t.textContent)).toEqual(["Ranker", "Agents"]);
+    expect(container.querySelector("#agent-candidates")).not.toBeNull();
+    fireEvent.click(screen.getByRole("tab", { name: "Agents" }));
+    expect(container.querySelector("#agent-candidates")).toBeNull();
+    expect(screen.getByRole("region", { name: /agent studio/i })).toBeInTheDocument();
   });
 });
 
@@ -365,5 +379,145 @@ describe("AGENT pane — data honesty", () => {
     expect(within(grid).getAllByRole("button", { name: /in des/i })).toHaveLength(
       1,
     );
+  });
+});
+
+describe("AGENT pane — evidence counts by data mode", () => {
+  const modes = (overrides: Partial<AgentEvidenceModes> = {}): AgentEvidenceModes => ({
+    live: 4,
+    cached: 2,
+    failed: 1,
+    synthetic: 0,
+    unreported: 0,
+    data_mode_reported: true,
+    cached_as_of: "2026-06-07T09:00:00Z",
+    ...overrides,
+  });
+
+  it("shows live, cached and failed columns per candidate with the counts", async () => {
+    const first = makeCandidate({ symbol: "AAPL", modes: modes() });
+    const second = makeCandidate({ symbol: "MSFT", modes: modes({ live: 1, cached: 0, failed: 3 }) });
+    vi.spyOn(agent, "runBestSymbolAgent").mockResolvedValue(
+      makeResult({ best: first, ranked: [first, second] }),
+    );
+    render(<AGENTPane code="AGENT" />);
+    fireEvent.click(screen.getByRole("button", { name: /run ranking/i }));
+    const grid = await screen.findByRole("table", { name: /ranked candidates/i });
+    const headers = within(grid).getAllByRole("columnheader").map((h) => h.textContent?.trim());
+    expect(headers).toEqual(expect.arrayContaining(["live", "cached", "failed"]));
+    const msftRow = within(grid).getByRole("row", { name: /MSFT/ });
+    const cells = within(msftRow).getAllByRole("cell").map((c) => c.textContent?.trim());
+    expect(cells).toEqual(expect.arrayContaining(["1", "0", "3"]));
+  });
+
+  it("writes an em dash, not zero, when the backend did not report a split", async () => {
+    const candidate = makeCandidate({
+      symbol: "NVDA",
+      modes: modes({ live: null, cached: null, unreported: 4, data_mode_reported: false, cached_as_of: null }),
+    });
+    vi.spyOn(agent, "runBestSymbolAgent").mockResolvedValue(
+      makeResult({ best: candidate, ranked: [candidate] }),
+    );
+    render(<AGENTPane code="AGENT" />);
+    fireEvent.click(screen.getByRole("button", { name: /run ranking/i }));
+    const grid = await screen.findByRole("table", { name: /ranked candidates/i });
+    const row = within(grid).getByRole("row", { name: /NVDA/ });
+    const cells = within(row).getAllByRole("cell").map((c) => c.textContent?.trim());
+    // The last three cells are live, cached and failed: unreported split is a dash, failed is the real count.
+    expect(cells.slice(-3)).toEqual(["—", "—", "1"]);
+  });
+
+  it("labels each evidence row with its data mode and the time it was fetched", async () => {
+    const candidate = makeCandidate({
+      symbol: "AAPL",
+      top_evidence: [
+        makeEvidence({ code: "QUOT", data_mode: "live", as_of: "2026-11-30T10:00:00+00:00" }),
+        makeEvidence({ code: "DES", data_mode: "cached", as_of: "2026-11-30T09:30:00+00:00", from_cache: true }),
+        makeEvidence({ code: "FA", data_mode: null }),
+      ],
+    });
+    vi.spyOn(agent, "runBestSymbolAgent").mockResolvedValue(
+      makeResult({ best: candidate, ranked: [candidate] }),
+    );
+    render(<AGENTPane code="AGENT" />);
+    fireEvent.click(screen.getByRole("button", { name: /run ranking/i }));
+    const grid = await screen.findByRole("table", { name: /function evidence/i });
+    expect(within(grid).getByRole("row", { name: /QUOT/ })).toHaveTextContent(
+      "live · 2026-11-30 10:00 UTC",
+    );
+    expect(within(grid).getByRole("row", { name: /DES/ })).toHaveTextContent(
+      "cached · as of 2026-11-30 09:30 UTC",
+    );
+    expect(within(grid).getByRole("row", { name: /FA/ })).toHaveTextContent("no mode reported");
+  });
+
+  it("summarises the run's evidence by mode and names the oldest cached timestamp", async () => {
+    const first = makeCandidate({ symbol: "AAPL", modes: modes({ live: 2, cached: 1, failed: 0, synthetic: 1, cached_as_of: "2026-06-06T08:00:00Z" }) });
+    const second = makeCandidate({ symbol: "MSFT", modes: modes({ live: 3, cached: 0, failed: 2, synthetic: 0, cached_as_of: null }) });
+    vi.spyOn(agent, "runBestSymbolAgent").mockResolvedValue(
+      makeResult({ best: first, ranked: [first, second] }),
+    );
+    render(<AGENTPane code="AGENT" />);
+    fireEvent.click(screen.getByRole("button", { name: /run ranking/i }));
+    const summary = await screen.findByTestId("agent-evidence-summary");
+    expect(summary).toHaveTextContent("live 5");
+    expect(summary).toHaveTextContent("cached 1 (as of 2026-06-06T08:00:00Z)");
+    expect(summary).toHaveTextContent("failed 2");
+    expect(summary).toHaveTextContent("synthetic probe 1");
+  });
+
+  it("leaves a split as a dash in the summary when any candidate lacks it", async () => {
+    const first = makeCandidate({ symbol: "AAPL", modes: modes() });
+    const second = makeCandidate({ symbol: "MSFT", modes: modes({ live: null, cached: null, unreported: 2, data_mode_reported: false }) });
+    vi.spyOn(agent, "runBestSymbolAgent").mockResolvedValue(
+      makeResult({ best: first, ranked: [first, second] }),
+    );
+    render(<AGENTPane code="AGENT" />);
+    fireEvent.click(screen.getByRole("button", { name: /run ranking/i }));
+    const summary = await screen.findByTestId("agent-evidence-summary");
+    expect(summary).toHaveTextContent("live — · cached —");
+  });
+});
+
+describe("AGENT pane — live run honesty (wave 5)", () => {
+  it("shows an offset timestamp converted to UTC, not with a wrong UTC label", async () => {
+    const candidate = makeCandidate({
+      symbol: "AAPL",
+      top_evidence: [makeEvidence({ code: "QUOT", data_mode: "live", as_of: "2026-11-30T10:00:00+03:00" })],
+    });
+    vi.spyOn(agent, "runBestSymbolAgent").mockResolvedValue(
+      makeResult({ best: candidate, ranked: [candidate] }),
+    );
+    render(<AGENTPane code="AGENT" />);
+    fireEvent.click(screen.getByRole("button", { name: /run ranking/i }));
+    const grid = await screen.findByRole("table", { name: /function evidence/i });
+    expect(within(grid).getByRole("row", { name: /QUOT/ })).toHaveTextContent(
+      "live · 2026-11-30 07:00 UTC",
+    );
+  });
+
+  it("says when the time budget ended and rows were not started", async () => {
+    const candidate = makeCandidate({ symbol: "AAPL", top_evidence: [] });
+    vi.spyOn(agent, "runBestSymbolAgent").mockResolvedValue({
+      ...makeResult({ best: null, ranked: [candidate] }),
+      incomplete: true,
+      skipped_count: 7,
+    });
+    render(<AGENTPane code="AGENT" />);
+    fireEvent.click(screen.getByRole("button", { name: /run ranking/i }));
+    expect(await screen.findByTestId("agent-incomplete")).toHaveTextContent(
+      "Time budget reached: 7 function calls were not started",
+    );
+  });
+
+  it("shows no budget notice for a complete run", async () => {
+    const candidate = makeCandidate({ symbol: "AAPL", top_evidence: [] });
+    vi.spyOn(agent, "runBestSymbolAgent").mockResolvedValue(
+      makeResult({ best: null, ranked: [candidate] }),
+    );
+    render(<AGENTPane code="AGENT" />);
+    fireEvent.click(screen.getByRole("button", { name: /run ranking/i }));
+    await screen.findByTestId("agent-evidence-summary");
+    expect(screen.queryByTestId("agent-incomplete")).toBeNull();
   });
 });

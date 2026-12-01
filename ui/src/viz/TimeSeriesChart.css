@@ -1,0 +1,53 @@
+/* showMe viz kit — time-series stack: main pane, optional lower pane, empty overlay. */
+
+.ts-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.ts-stack {
+  position: relative;
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ts-pane {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+  cursor: crosshair;
+  user-select: none;
+}
+
+.ts-pane:active {
+  cursor: grabbing;
+}
+
+.ts-pane--lower {
+  flex: 0 0 auto;
+}
+
+.ts-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+/* Announces chart-type changes to screen readers without drawing anything. */
+.ts-live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

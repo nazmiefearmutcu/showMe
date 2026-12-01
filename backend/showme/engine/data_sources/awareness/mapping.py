@@ -56,6 +56,16 @@ def _display_summary(item: dict[str, Any], substance: str | None) -> tuple[str |
     return summary, publisher, url
 
 
+def _coord(value: Any, limit: float) -> float | None:
+    """A finite WGS84 coordinate within ``limit``, or None. Never a default or a guess."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    number = float(value)
+    if number != number or abs(number) > limit:
+        return None
+    return number
+
+
 def news_row(item: dict[str, Any]) -> dict[str, Any]:
     sentiment = item.get("sentiment") or {}
     publisher = item.get("publisher_name") or item.get("publisher_id") or ""
@@ -117,6 +127,9 @@ def news_row(item: dict[str, Any]) -> dict[str, Any]:
         "story_size": item.get("story_size") or 1,
         "story_corroboration": _int_or_none(item.get("story_corroboration")),
         "is_paywalled": bool(item.get("is_paywalled")),
+        # Coordinates pass through only when the awareness record carries them; absent is null.
+        "lat": _coord(item.get("lat"), 90.0),
+        "lon": _coord(item.get("lon"), 180.0),
     }
 
 

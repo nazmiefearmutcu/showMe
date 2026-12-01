@@ -26,6 +26,8 @@ import { useFunction } from "@/lib/useFunction";
 import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { useLiveQuotes, type QuoteView } from "@/lib/market-data";
 import { useWorkspace } from "@/lib/workspace";
+import { HomeGrid } from "./welcome-grid/HomeGrid";
+import { OnboardingTour } from "@/shell/OnboardingTour";
 import { BUILTIN_PRESETS, loadBuiltinPreset } from "@/lib/builtinPresets";
 import {
   isFirstRunDone,
@@ -40,6 +42,7 @@ import { useTickTrend } from "@/lib/useTickTrend";
 import {
   formatCompactNumber,
   formatCurrency,
+  isoCurrency,
   formatMissing,
   formatPrice,
   formatSignedCurrency,
@@ -70,6 +73,8 @@ interface PortfolioPosition {
 }
 
 interface PortfolioData {
+  /** Base currency the portfolio totals and asset-class values are expressed in. */
+  ccy?: string;
   positions?: PortfolioPosition[];
   totals?: {
     market_value?: number;
@@ -442,22 +447,6 @@ function loadQuickCodes(): string[] {
     return [...QUICK_CODES];
   }
 }
-/**
- * Demo-only movers shown when the `/api/fn/MOST` endpoint isn't registered
- * yet or returns nothing. Every row is rendered with a per-row DEMO pill so
- * users can't confuse the placeholder with live tape.
- */
-const DEMO_MOVERS: { symbol: string; price: string; change: number; demo: true }[] = [
-  { symbol: "NVDA", price: "—", change: 0, demo: true },
-  { symbol: "AMD", price: "—", change: 0, demo: true },
-  { symbol: "COIN", price: "—", change: 0, demo: true },
-  { symbol: "AAPL", price: "—", change: 0, demo: true },
-  { symbol: "TSLA", price: "—", change: 0, demo: true },
-  { symbol: "BTC", price: "—", change: 0, demo: true },
-  { symbol: "INTC", price: "—", change: 0, demo: true },
-  { symbol: "AMZN", price: "—", change: 0, demo: true },
-];
-
 interface MoverRowData {
   symbol: string;
   price: string;
@@ -481,12 +470,7 @@ interface MostMoverPayload {
 export function Welcome() {
   const status = useAppStore((s) => s.sidecarStatus);
   const engineRoot = useAppStore((s) => s.engineRoot);
-  const port = useAppStore((s) => s.sidecarPort);
   const index = useAppStore((s) => s.functionIndex);
-  // Command entry is the hero affordance of the landing pane: the global
-  // ⌘K palette already exists, so the masthead surfaces it as a clickable
-  // hairline field instead of building a second input to keep in sync.
-  const openPalette = useAppStore((s) => s.togglePalette);
   const nativeCodes = useMemo(() => new Set(index.map((e) => e.code)), [index]);
   const functionByCode = useMemo(
     () => new Map(index.map((entry) => [entry.code, entry])),
@@ -635,7 +619,12 @@ export function Welcome() {
   const [firstRunAnswered, setFirstRunAnswered] = useState(() => isFirstRunDone());
   const showFirstRunCard =
     !firstRunAnswered && isPristineHomeWorkspace(workspaceTree) && watchEmpty;
-  const onFirstRunAnswered = useCallback(() => setFirstRunAnswered(true), []);
+  // The guided tour is armed only by answering the first-run card in this session.
+  const [tourArmed, setTourArmed] = useState(false);
+  const onFirstRunAnswered = useCallback(() => {
+    setFirstRunAnswered(true);
+    setTourArmed(true);
+  }, []);
 
   // KPI strip: overlay live data where we have a quoteSymbol.
   const marketTiles = useMemo(
@@ -656,8 +645,8 @@ export function Welcome() {
     enabled: status === "healthy" && moversAvailable,
   });
   const liveMovers = useMemo(() => buildMovers(moversFn.data?.data), [moversFn.data]);
-  const moversRows: MoverRowData[] = liveMovers.length ? liveMovers : DEMO_MOVERS;
-  const moversAreDemo = liveMovers.length === 0;
+  // Never demo rows: with no live MOST rows the panel says so (see the banner).
+  const moversRows: MoverRowData[] = liveMovers;
   // Partition once per render instead of filtering four times in the JSX.
   const moverGainers = useMemo(() => moversRows.filter((m) => m.change > 0), [moversRows]);
   const moverLosers = useMemo(() => moversRows.filter((m) => m.change < 0), [moversRows]);
@@ -789,7 +778,10 @@ export function Welcome() {
   const dateStamp = formatDateStamp(now, tz);
   const localTime = formatTime(now, { tz });
   const tzLabel = tz.split("/").pop()?.replace(/_/g, " ") ?? tz;
-  const totalMarketValue = formatCurrency(totals?.market_value, { compact: true });
+  // PORT expresses totals in its base currency (data.ccy). Without a valid code the
+  // amount is treated as USD and follows the display currency.
+  const portfolioCcy = isoCurrency(portfolio.data?.data?.ccy);
+  const totalMarketValue = formatCurrency(totals?.market_value, { compact: true, currency: portfolioCcy });
 
   return (
     <main className="terminal-home showme-home">
@@ -799,29 +791,10 @@ export function Welcome() {
             OVERVIEW / {dateStamp} / {localTime} {tzLabel.toUpperCase()} /{" "}
             {session.toUpperCase()}
           </p>
-          <button
-            type="button"
-            className="terminal-command-entry"
-            aria-label="Open command palette"
-            title="Open the command palette (⌘K)"
-            onClick={() => openPalette(true)}
-          >
-            <span className="terminal-command-entry__glyph" aria-hidden>
-              &gt;_
-            </span>
-            <span className="terminal-command-entry__text">
-              Type a function code or company name…
-            </span>
-            <kbd className="terminal-command-entry__kbd">⌘K</kbd>
-          </button>
         </div>
+        {/* The command line lives in the titlebar and runtime health in the
+            status bar — repeating both here made three copies on one screen. */}
         <div className="terminal-home__runtime">
-          <Pill tone={status === "healthy" ? "positive" : "warn"} variant="soft">
-            {status}
-          </Pill>
-          <Pill tone="muted" variant="soft" withDot={false}>
-            {port ? `:${port}` : "sidecar pending"}
-          </Pill>
           <button
             type="button"
             className="terminal-action terminal-action--solid"
@@ -949,8 +922,8 @@ export function Welcome() {
           className="terminal-panel terminal-panel--sentiment aw-mood"
           data-testid="market-mood"
         >
-          <div className="aw-mood__head">
-            <span className="aw-mood__title">Market mood</span>
+          <div className="terminal-panel__header">
+            <h3>Market mood</h3>
             <button
               type="button"
               className="aw-link aw-mood__jump"
@@ -995,12 +968,14 @@ export function Welcome() {
           <div className="terminal-panel__header">
             <h3>Today's movers</h3>
             <span data-testid="movers-demo-banner">
-              {moversAreDemo ? (
+              {moversRows.length === 0 ? (
                 <>
                   <Pill tone="warn" variant="soft" withDot={false}>
-                    Demo data
+                    No live rows
                   </Pill>{" "}
-                  MOST endpoint unavailable
+                  {moversAvailable
+                    ? "MOST returned no live movers"
+                    : "MOST endpoint not registered"}
                 </>
               ) : (
                 <>
@@ -1018,16 +993,18 @@ export function Welcome() {
               {moverGainers.map((mover) => (
                 <MoverRow key={`g-${mover.symbol}`} mover={mover} />
               ))}
-              {moverGainers.length === 0 && moversAreDemo && (
-                <DemoMoverRows kind="gainer" />
-              )}
+              {moverGainers.length === 0 && moversRows.length > 0 ? (
+                <p className="terminal-panel__meta">None up in the live list</p>
+              ) : null}
             </div>
             <div>
               <span className="terminal-panel__meta">Losers</span>
               {moverLosers.map((mover) => (
                 <MoverRow key={`l-${mover.symbol}`} mover={mover} />
               ))}
-              {moverLosers.length === 0 && moversAreDemo && <DemoMoverRows kind="loser" />}
+              {moverLosers.length === 0 && moversRows.length > 0 ? (
+                <p className="terminal-panel__meta">None down in the live list</p>
+              ) : null}
             </div>
           </div>
         </div>
@@ -1310,6 +1287,7 @@ export function Welcome() {
                     key={label}
                     label={label}
                     value={value}
+                    currency={portfolioCcy}
                     total={totals?.market_value ?? 0}
                   />
                 ))}
@@ -1358,6 +1336,8 @@ export function Welcome() {
           </div>
         </aside>
       </section>
+      <HomeGrid />
+      <OnboardingTour enabled={tourArmed} />
     </main>
   );
 }
@@ -1589,23 +1569,6 @@ function MoverRow({ mover }: { mover: MoverRowData }) {
 }
 
 /**
- * Renders the demo gainers/losers slot when MOST isn't registered. Splits the
- * DEMO_MOVERS array so users see both sides of the panel. Demo rows keep
- * `change: 0` (no fabricated tick); MoverRow renders the missing sentinel for
- * the change column so the placeholder never looks like a real move.
- */
-function DemoMoverRows({ kind }: { kind: "gainer" | "loser" }) {
-  const slice = kind === "gainer" ? DEMO_MOVERS.slice(0, 4) : DEMO_MOVERS.slice(4);
-  return (
-    <>
-      {slice.map((m) => (
-        <MoverRow key={`demo-${kind}-${m.symbol}`} mover={m} />
-      ))}
-    </>
-  );
-}
-
-/**
  * Semantic asset-class key for the fixed exposure-bar palette (owner
  * 2026-09-16: bars must NOT change with the theme template - the class of
  * each row has to be readable in every theme). Synonyms fold to one key.
@@ -1636,10 +1599,12 @@ function ExposureLine({
   label,
   value,
   total,
+  currency,
 }: {
   label: string;
   value: number;
   total: number;
+  currency?: string;
 }) {
   const pct = total > 0 ? Math.max(0, Math.min(100, (value / total) * 100)) : 0;
   return (
@@ -1647,7 +1612,7 @@ function ExposureLine({
       <div>
         <strong>{assetLabel(label)}</strong>
         <span>
-          {formatCurrency(value, { compact: true })} / {pct.toFixed(1)}%
+          {formatCurrency(value, { compact: true, currency })} / {pct.toFixed(1)}%
         </span>
       </div>
       <span className="terminal-exposure__track" aria-hidden>

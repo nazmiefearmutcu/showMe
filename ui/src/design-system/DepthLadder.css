@@ -1,0 +1,119 @@
+/* DepthLadder — two-sided order-book ladder. Theme tokens only. */
+
+.depth-ladder {
+  min-width: 0;
+  color: var(--text-primary, inherit);
+  font-variant-numeric: tabular-nums;
+}
+
+.depth-ladder--empty {
+  padding: 16px 8px;
+  font-size: 12px;
+  color: var(--text-mute, inherit);
+  text-align: center;
+}
+
+.depth-ladder__table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.depth-ladder__caption {
+  caption-side: top;
+  text-align: left;
+  padding: 0 0 6px;
+  font-size: 11px;
+  color: var(--text-mute, inherit);
+}
+
+.depth-ladder__table th {
+  padding: 4px 8px;
+  font-weight: 500;
+  text-align: left;
+  color: var(--text-mute, inherit);
+  border-bottom: 1px solid var(--border-subtle, rgba(128, 128, 128, 0.2));
+}
+
+.depth-ladder__table .num {
+  text-align: right;
+}
+
+.depth-ladder__row td {
+  padding: 2px 8px;
+  height: 20px;
+  white-space: nowrap;
+}
+
+.depth-ladder__row--bid .depth-ladder__price {
+  color: var(--positive, #2fd480);
+}
+
+.depth-ladder__row--ask .depth-ladder__price {
+  color: var(--negative, #ff5874);
+}
+
+.depth-ladder__total {
+  position: relative;
+  min-width: 96px;
+}
+
+.depth-ladder__bar {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  right: 8px;
+  max-width: calc(100% - 16px);
+  border-radius: 2px;
+  opacity: 0.2;
+  pointer-events: none;
+}
+
+.depth-ladder__row--bid .depth-ladder__bar {
+  background: var(--positive, #2fd480);
+}
+
+.depth-ladder__row--ask .depth-ladder__bar {
+  background: var(--negative, #ff5874);
+}
+
+.depth-ladder__cum {
+  position: relative;
+}
+
+.depth-ladder__pick {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+
+.depth-ladder__pick:focus-visible {
+  outline: 2px solid var(--accent, #5b8cff);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+.depth-ladder__seam td {
+  padding: 6px 8px;
+  border-top: 1px solid var(--border-strong, rgba(128, 128, 128, 0.4));
+  border-bottom: 1px solid var(--border-strong, rgba(128, 128, 128, 0.4));
+  font-weight: 600;
+}
+
+.depth-ladder__tag {
+  margin-left: 6px;
+  font-size: 9px;
+  font-weight: 500;
+  text-transform: uppercase;
+  color: var(--text-mute, inherit);
+}
+
+.depth-ladder__spread {
+  color: var(--text-mute, inherit);
+  font-weight: 500;
+}

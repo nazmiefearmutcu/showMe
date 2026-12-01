@@ -201,6 +201,21 @@ class BotRecord(BaseModel):
     # Q4 audit C5 fix: per-bot leverage. Live runners apply this to risk_pct
     # sizing (notional = equity * pct * leverage). Defaults to 1× spot.
     leverage: float = Field(default=1.0, ge=1.0, le=125.0)
+    # Per-bot risk caps (quote currency). ``None`` = no cap. ``max_daily_loss``
+    # is the realised net-PnL loss, counted over the closed trades that exited
+    # on the current LOCAL calendar day, that halts new entries for the rest of
+    # that day. ``max_order_value`` refuses any entry whose notional
+    # (qty * price) exceeds it. Both are enforced by BotRunner before routing.
+    max_daily_loss: float | None = Field(default=None, gt=0.0, le=1e12)
+    max_order_value: float | None = Field(default=None, gt=0.0, le=1e12)
+    # Server-owned latch: the local date (YYYY-MM-DD) on which the daily loss
+    # cap tripped. Entries stay halted while it equals today; it expires by
+    # itself at the next local date rollover. Clients cannot set it (update_bot
+    # carries the stored value over).
+    risk_halt_date: str | None = None
+    # Server-owned: why the last kill switch (or other halt) stopped this bot. Set by
+    # BotRunner.disable(halt_reason=...), cleared when the bot is enabled again.
+    halt_reason: str | None = Field(default=None, max_length=200)
     # Q4 audit C4 fix: running funding-rate accrual (perp / futures only).
     # Updated each tick by ``runner._accrue_funding``; deducted from PnL
     # at close-time.

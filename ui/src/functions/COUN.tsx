@@ -35,12 +35,7 @@ import {
   type GridCsvColumn,
 } from "@/design-system/grid-csv";
 import { useFunction } from "@/lib/useFunction";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-  SegmentedControl,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 
@@ -52,6 +47,8 @@ interface COUNRow {
   unit?: string;
   as_of?: string | null;
   series_id?: string;
+  // Provider that serves the row (e.g. FRED, World Bank); null when no source is wired.
+  source?: string | null;
   source_mode?: string;
   // True when the latest provider observation is older than its series limit.
   // The value keeps its as-of date but is not live.
@@ -80,6 +77,9 @@ const COUNTRY_OPTIONS = [
   { value: "EU", label: "EU" },
   { value: "GB", label: "GB" },
   { value: "TR", label: "TR" },
+  { value: "CA", label: "CA" },
+  { value: "BR", label: "BR" },
+  { value: "CN", label: "CN" },
 ] as const;
 const COUNTRY_IDS = COUNTRY_OPTIONS.map((o) => o.value);
 
@@ -90,6 +90,14 @@ function isReferenceMode(mode?: string): boolean {
 
 // `provider_unavailable`: the backend found no live observation for this
 // metric. It is neither live nor reference, and carries no value.
+// Provider label for a row: the named source, else the mode, else an explicit
+// "no source wired" when the row has no route at all.
+function providerLabel(r: COUNRow): string {
+  if (r.source) return r.source;
+  if (!r.source_mode || isUnavailableMode(r.source_mode)) return "no source wired";
+  return r.source_mode;
+}
+
 function isUnavailableMode(mode?: string): boolean {
   return (mode ?? "").toLowerCase().includes("unavailable");
 }
@@ -162,9 +170,10 @@ export function COUNPane({ code }: FunctionPaneProps) {
         header: "Series ID",
         value: (r) => r.series_id ?? "",
       },
+      { key: "source", header: "Provider", value: (r) => providerLabel(r) },
       {
         key: "source_mode",
-        header: "Source",
+        header: "Mode",
         value: (r) => r.source_mode ?? "",
       },
     ],
@@ -225,29 +234,33 @@ export function COUNPane({ code }: FunctionPaneProps) {
         ),
       },
       {
-        key: "source_mode",
+        key: "source",
         header: "Source",
-        width: 210,
+        width: 230,
         sortable: true,
-        sortValue: (r) => r.source_mode ?? "",
-        render: (r) =>
-          r.source_mode ? (
-            <Pill
-              tone={
-                isUnavailableMode(r.source_mode) || r.stale
-                  ? "warn"
-                  : isReferenceMode(r.source_mode)
-                    ? "muted"
-                    : "accent"
-              }
-              variant="soft"
-              withDot={false}
-            >
-              {r.source_mode}
-            </Pill>
-          ) : (
-            <span className="u-text-mute">—</span>
-          ),
+        sortValue: (r) => providerLabel(r),
+        render: (r) => (
+          <span style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+            <span style={monoMutedStyle} data-testid="coun-source">
+              {providerLabel(r)}
+            </span>
+            {r.source_mode ? (
+              <Pill
+                tone={
+                  isUnavailableMode(r.source_mode) || r.stale
+                    ? "warn"
+                    : isReferenceMode(r.source_mode)
+                      ? "muted"
+                      : "accent"
+                }
+                variant="soft"
+                withDot={false}
+              >
+                {r.source_mode}
+              </Pill>
+            ) : null}
+          </span>
+        ),
       },
     ],
     [],
@@ -325,7 +338,7 @@ export function COUNPane({ code }: FunctionPaneProps) {
                 CSV
               </button>
               <LoadStatePill state={state} status={rows.length ? "ok" : null} />
-              <RefreshButton loading={state === "loading"} onClick={refetch} title="Refresh country guide" />
+
             </FunctionControlGroup>
           }
         />

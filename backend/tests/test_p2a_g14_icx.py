@@ -104,3 +104,26 @@ def test_missing_security_master_never_serves_partial_sector_as_full(monkeypatch
     assert "showme_gics_reference" in res.sources
     assert "showme_security_master_reference" not in res.sources
     assert len(data["rows"]) == len(icx_mod._SECTOR_CONSTITUENTS["Information Technology"])
+
+
+# ---- data_mode: membership is reference, attached quotes make it live ------
+
+class _BatchQuotes:
+    async def fetch_refdata_batch(self, symbols):
+        return {s: {"regularMarketPrice": 100.0, "regularMarketChangePercent": 1.0} for s in symbols}
+
+
+def test_membership_only_result_is_labelled_reference() -> None:
+    for params in ({"index": "DJIA"}, {"sector": "Energy"}):
+        res = _run(**params)
+        assert res.metadata["data_mode"] == "reference"
+        assert res.metadata["live"] is False
+
+
+def test_attached_quotes_label_the_table_live_yfinance() -> None:
+    deps = FunctionDeps()
+    deps.yfinance = _BatchQuotes()
+    for params in ({"index": "DJIA"}, {"sector": "Energy"}):
+        res = asyncio.run(ICXFunction(deps).execute(quotes="1", **params))
+        assert res.metadata["data_mode"] == "live_yfinance"
+        assert res.metadata["live"] is True

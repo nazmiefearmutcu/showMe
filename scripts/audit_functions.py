@@ -63,8 +63,6 @@ SYMBOL_FIRST_CODES = {
     "IVOL",
     "LITM",
     "MICRO",
-    "NALRT",
-    "NI",
     "OMON",
     "PIB",
     "RV",
@@ -74,6 +72,7 @@ SYMBOL_FIRST_CODES = {
     "TRAN",
     "WACC",
     "YAS",
+    "MLSIG",
     "BTFW",
     "BTUNE",
     "PORT_WHATIF",
@@ -161,6 +160,10 @@ def primary_assets(entry: dict[str, Any]) -> list[str | None]:
 
 
 _REQUIRED_INPUTS: dict[str, dict[str, Any]] = {
+    "NI": {"topic": "FED"},
+    "NALRT": {"hours": 24, "min_importance": 70},
+    "REGM": {"symbol": "SPY", "asset_class": "ETF", "days": 1095},
+    "MLSIG": {"days": 365, "live_ml": True},
     "BBGT": {"order_type": "LIMIT", "tif": "DAY"},
     "BRIEF": {"watchlist": ["AAPL", "MSFT", "NVDA"]},
     "DINE": {"location": "New York"},
@@ -292,11 +295,11 @@ def params_for(entry: dict[str, Any], asset: str | None) -> dict[str, Any]:
             # Faz 3 contract inputs: no-op values so the audit exercises the
             # new mode/tags/data_filter/symbols branches without narrowing
             # (symbols="" is the no-op: any ticker would fire the symbol feed).
-            params.update({"mode": "all", "tags": "", "data_filter": "all", "symbols": ""})
+            params.update({"mode": "all", "tags": "", "data_filter": "all", "symbols": "", "query": ""})
     elif code in {"BTFW", "BMTX", "MLSIG"}:
         params.update({"strategy": "buy_and_hold", "days": 90})
     elif code == "BTUNE":
-        params.update({"strategy": "sma_crossover", "days": 90})
+        params.update({"strategy": "sma_crossover", "days": 365})
     elif code == "MGN":
         params["refresh_prices"] = False
     elif code == "DCFS":

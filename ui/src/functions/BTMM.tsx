@@ -6,7 +6,7 @@
  * sparkline column, sectioned filter strip, hover-lift rows.
  */
 import { foldSearchText } from "@/lib/search-fold";
-import { useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import { useMemo, type CSSProperties, type ReactNode } from "react";
 import {
   DataGrid,
   type DataGridColumn,
@@ -25,17 +25,26 @@ import {
   StatusSection,
 } from "@/design-system";
 import { useFunction } from "@/lib/useFunction";
+import { isText, usePaneState } from "@/lib/workspace";
 import { useUtcStamp } from "@/lib/useUtcStamp";
+import { openFunctionTarget } from "@/lib/palette-actions";
+import { queueExplorerSeries } from "@/lib/explorer-handoff";
 import { maxOf, minOf } from "@/lib/maxOf";
 import { formatPercent, formatNumber, formatMissing } from "@/lib/format";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-  SegmentedControl,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
+import type { ObsPoint } from "./ECST-model";
+import {
+  ExportButtons,
+  LatestChangeCards,
+  OfflineBanner,
+  ProvenanceLine,
+  isCachedPayload,
+  useLastGood,
+  withCellSource,
+} from "./macro-panel-kit";
+import type { GridCsvColumn } from "@/design-system/grid-csv";
 
 interface BTMMRow {
   country_code?: string;
@@ -102,7 +111,77 @@ const REGIONS = [
 type RegionId = (typeof REGIONS)[number]["value"];
 const REGION_IDS = REGIONS.map((r) => r.value) as RegionId[];
 
-const COLS: DataGridColumn<BTMMRow>[] = [
+/**
+ * Currency picker: each currency maps to its central bank's row in the BIS CBPOL
+ * matrix (the BIS `country_code`). Each currency with a keyless FRED series also
+ * names it for the Data Explorer hand-off: USD the Fed effective funds rate (DFF,
+ * which ECST plots), GBP the SONIA overnight rate (tracks the Bank Rate, not the
+ * Bank Rate itself), JPY and TRY the OECD/IMF central-bank rates on FRED. EUR opens
+ * ECBS instead.
+ */
+const CURRENCIES = [
+  { value: "all", label: "All" },
+  { value: "USD", label: "USD" },
+  { value: "EUR", label: "EUR" },
+  { value: "GBP", label: "GBP" },
+  { value: "JPY", label: "JPY" },
+  { value: "TRY", label: "TRY" },
+] as const;
+type CurrencyId = (typeof CURRENCIES)[number]["value"];
+const CURRENCY_IDS = CURRENCIES.map((c) => c.value) as CurrencyId[];
+/** A keyless FRED series the Data Explorer can plot for a currency's central bank. */
+interface CentralBankSeries {
+  seriesId: string;
+  label: string;
+  unit: string;
+  /** Where else the series is shown, if anywhere (for the strip text). */
+  plottedIn?: string;
+}
+const CURRENCY_CENTRAL_BANK: Record<
+  Exclude<CurrencyId, "all">,
+  { countryCode: string; explorerSeries?: CentralBankSeries }
+> = {
+  USD: {
+    countryCode: "US",
+    explorerSeries: {
+      seriesId: "DFF",
+      label: "Effective federal funds rate",
+      unit: "%",
+      plottedIn: "ECST",
+    },
+  },
+  EUR: { countryCode: "EU" },
+  GBP: {
+    countryCode: "GB",
+    explorerSeries: {
+      seriesId: "IUDSOIA",
+      label: "SONIA overnight rate (tracks the Bank Rate)",
+      unit: "%",
+    },
+  },
+  JPY: {
+    countryCode: "JP",
+    explorerSeries: {
+      seriesId: "IRSTCB01JPM156N",
+      label: "Bank of Japan policy rate (OECD via FRED, monthly)",
+      unit: "%",
+    },
+  },
+  TRY: {
+    countryCode: "TR",
+    explorerSeries: {
+      seriesId: "INTDSRTRM193N",
+      label: "Turkey central bank discount rate (IMF via FRED, monthly)",
+      unit: "%",
+    },
+  },
+};
+// WIRP (FedWatch meeting probabilities) covers the Federal Reserve only.
+const WIRP_CURRENCY: CurrencyId = "USD";
+// The euro area's central bank opens the ECB Data Portal pane (ECBS) for its policy rates.
+const ECB_CURRENCY: CurrencyId = "EUR";
+
+const COLS: DataGridColumn<BTMMRow>[] = withCellSource<BTMMRow>([
   {
     key: "country",
     header: "Country",
@@ -270,7 +349,7 @@ const COLS: DataGridColumn<BTMMRow>[] = [
       </Pill>
     ),
   },
-];
+], (r) => ({ source: r.source ?? null, asOf: r.as_of ?? null }), ["source"]);
 
 export function BTMMPane({ code }: FunctionPaneProps) {
   const [country, setCountry] = usePersistentOption<CountryId>(
@@ -283,18 +362,35 @@ export function BTMMPane({ code }: FunctionPaneProps) {
     REGION_IDS,
     "all",
   );
+  const [currency, setCurrency] = usePersistentOption<CurrencyId>(
+    "showme.btmm-ccy",
+    CURRENCY_IDS,
+    "all",
+  );
 
   const { state, data, error, refetch } = useFunction<BTMMPayload>({
     code,
     params: { country, region, limit: 80 },
   });
-  const payload = useMemo(() => normalizePayload(data?.data), [data]);
+  // Offline: the last good payload stays on screen, labelled, until a live answer arrives.
+  const good = useLastGood<BTMMPayload>(state, data?.data, data?.fetched_at, JSON.stringify({ country, region }));
+  const payload = useMemo(() => normalizePayload(good.shown), [good.shown]);
   const rawRows = payload.rows;
-  const [search, setSearch] = useState("");
+  const [search, setSearch] = usePaneState<string>("search", "", isText);
   const rows = useMemo(() => filterRows(rawRows, search), [rawRows, search]);
   const summary = payload.summary;
   const largestMove = summary?.largest_last_move;
-  const chartRow = rows[0] ?? rawRows[0];
+  // The currency picker opens that central bank's row in the chart; "all" keeps the
+  // first row of the filtered list.
+  // A picked currency never falls back to another bank's row: when it is absent from the
+  // universe the strip says so and the chart stays empty.
+  const selectedRow =
+    currency === "all"
+      ? undefined
+      : rawRows.find((r) => rowMatchesCurrency(r, currency));
+  const chartRow =
+    currency === "all" ? (rows[0] ?? rawRows[0]) : selectedRow;
+  const policyObs = useMemo(() => policyObservations(chartRow), [chartRow]);
   // Wall-clock when the UI last polled (sticky to `data` so it doesn't
   // tick every render). Replaces the old single stamp.
   const utcStamp = useUtcStamp(data);
@@ -370,11 +466,7 @@ export function BTMMPane({ code }: FunctionPaneProps) {
                 </Pill>
               </span>
               <LoadStatePill state={state} />
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                title="Refresh policy-rate matrix"
-              />
+
             </FunctionControlGroup>
           }
         />
@@ -413,6 +505,22 @@ export function BTMMPane({ code }: FunctionPaneProps) {
               }}
               disabled={state === "loading"}
             />
+            <SegmentedControl
+              label="CCY"
+              value={currency}
+              options={CURRENCIES}
+              title="Open the central bank for a currency"
+              onChange={(next) => {
+                setCurrency(next);
+                // The picked bank must be in view: widen the filters to the full universe.
+                if (next !== "all") {
+                  setCountry("ALL");
+                  setRegion("all");
+                  setSearch("");
+                }
+              }}
+              disabled={state === "loading"}
+            />
           </FunctionControlGroup>
         </div>
         <PaneBody
@@ -423,9 +531,16 @@ export function BTMMPane({ code }: FunctionPaneProps) {
             minHeight: 0,
           }}
         >
+          <OfflineBanner
+            active={good.usingStoredCopy}
+            storedAt={good.storedAt}
+            hasStoredCopy={good.shown !== undefined}
+            onRetry={refetch}
+            testId="btmm-offline-banner"
+          />
           {state === "loading" || state === "idle" ? (
             <Skeleton height={340} />
-          ) : state === "error" ? (
+          ) : state === "error" && rawRows.length === 0 ? (
             <Empty
               title="BTMM failed"
               body={error?.message ?? "Policy-rate data could not be loaded."}
@@ -458,12 +573,25 @@ export function BTMMPane({ code }: FunctionPaneProps) {
                   </span>
                 </div>
               ) : null}
+              <LatestChangeCards
+                obs={policyObs}
+                title={`${chartRow?.country ?? "Policy"} policy rate`}
+                options={policyCardOptions}
+                testId="btmm-latest-change"
+              />
               <KPIRibbon
                 summary={summary}
                 largestMove={largestMove}
                 stamp={utcStamp}
               />
+              <CentralBankStrip currency={currency} row={chartRow} />
               <PolicyRateHistory row={chartRow} />
+              <div style={policyToolbarStyle}>
+                <span className="u-text-mute" style={policyHintStyle}>
+                  {rows.length} rates · every row exports, not only this page
+                </span>
+                <ExportButtons base={`btmm-${country.toLowerCase()}`} columns={BTMM_CSV_COLUMNS} rows={rows} />
+              </div>
               <DataGrid
                 columns={COLS}
                 rows={rows}
@@ -471,6 +599,7 @@ export function BTMMPane({ code }: FunctionPaneProps) {
                   `${row.country_code ?? row.bis_ref_area ?? "row"}-${index}`
                 }
                 density="compact"
+                pageSize={25}
               />
               {data?.warnings?.length ? (
                 <div style={warnStyle}>
@@ -484,6 +613,13 @@ export function BTMMPane({ code }: FunctionPaneProps) {
           )}
         </PaneBody>
         <PaneFooter>
+          <ProvenanceLine
+            source={data?.sources?.join(", ") || "BIS CBPOL"}
+            asOf={dataAsOf}
+            fetchedAt={data?.fetched_at ?? null}
+            cached={isCachedPayload(payload, data?.metadata)}
+          />
+          <StatusDivider />
           <StatusSection
             label="provider"
             value={data?.sources?.join(", ") || "BIS CBPOL"}
@@ -497,6 +633,22 @@ export function BTMMPane({ code }: FunctionPaneProps) {
           />
           <StatusDivider />
           <StatusSection label="filter" value={`${country}/${region}`} tone="accent" />
+          <StatusDivider />
+          <button
+            type="button"
+            onClick={() => openFunctionTarget("BISD")}
+            aria-label="Open BIS datasets: credit, property prices and debt securities"
+            style={{
+              background: "none",
+              border: "none",
+              padding: 0,
+              color: "var(--accent)",
+              cursor: "pointer",
+              font: "inherit",
+            }}
+          >
+            BIS datasets →
+          </button>
         </PaneFooter>
       </Pane>
     </div>
@@ -738,7 +890,7 @@ function BTMMHelp() {
         roughly 90 calendar days earlier.
       </span>
       <span className="u-text-mute">
-        Use Refresh to re-query the backend. The backend caches BIS data for six
+        Data updates automatically. The backend caches BIS data for six
         hours and shows a warning if it has to fall back.
       </span>
     </div>
@@ -810,12 +962,160 @@ function movePill(move: BTMMRow["last_move"]): ReactNode {
   );
 }
 
+/** True when a BIS row is the central bank of the given currency. */
+function rowMatchesCurrency(row: BTMMRow, ccy: Exclude<CurrencyId, "all">): boolean {
+  if (row.currency && row.currency.toUpperCase() === ccy) return true;
+  const code = (row.country_code ?? row.bis_ref_area ?? "").toUpperCase();
+  return code === CURRENCY_CENTRAL_BANK[ccy].countryCode;
+}
+
+/** The central bank behind the selected currency: its BIS series and any explorer series. */
+function CentralBankStrip({ currency, row }: { currency: CurrencyId; row?: BTMMRow }) {
+  if (currency === "all") return null;
+  if (!row) {
+    return (
+      <div role="note" data-testid="btmm-ccy-missing" style={ccyStripStyle}>
+        <span className="u-text-secondary">
+          {currency} has no central bank in the BIS CBPOL feed for this view, so no
+          rate is shown for it.
+        </span>
+      </div>
+    );
+  }
+  const explorer = CURRENCY_CENTRAL_BANK[currency].explorerSeries;
+  return (
+    <div
+      role="group"
+      aria-label="Central bank for the selected currency"
+      data-testid="btmm-ccy-strip"
+      style={ccyStripStyle}
+    >
+      <span>
+        <strong>{row.central_bank ?? row.country ?? "—"}</strong>{" "}
+        <span className="u-text-secondary">
+          · {currency} · policy rate from BIS CBPOL
+          {explorer
+            ? ` · FRED ${explorer.seriesId}${explorer.plottedIn ? ` is plotted in ${explorer.plottedIn}` : ""}`
+            : ""}
+        </span>
+      </span>
+      <span style={ccyActionsStyle}>
+        {explorer ? (
+          <button
+            type="button"
+            className="btn"
+            data-testid="btmm-explorer-link"
+            onClick={() => {
+              // Keyless FRED series: queue it for the Data Explorer, then open DEXP.
+              queueExplorerSeries({
+                provider: "fred",
+                seriesId: explorer.seriesId,
+                label: explorer.label,
+                unit: explorer.unit,
+              });
+              openFunctionTarget("DEXP");
+            }}
+            title={`Open FRED ${explorer.seriesId} (${explorer.label}) in the Data Explorer`}
+          >
+            Open FRED {explorer.seriesId} in Data Explorer
+          </button>
+        ) : null}
+        {currency === ECB_CURRENCY ? (
+          <button
+            type="button"
+            className="btn"
+            data-testid="btmm-ecbs-link"
+            onClick={() => openFunctionTarget("ECBS")}
+            title="Open the ECB Data Portal pane (ECBS): deposit facility rate and rate changes"
+          >
+            ECB rates in ECBS
+          </button>
+        ) : null}
+        {currency === WIRP_CURRENCY ? (
+        <button
+          type="button"
+          className="btn"
+          data-testid="btmm-wirp-link"
+          onClick={() => openFunctionTarget("WIRP")}
+          title="Open the WIRP pane: FedWatch meeting probabilities"
+        >
+          Meeting probabilities (WIRP)
+        </button>
+      ) : (
+        <span className="u-text-secondary">WIRP covers the Federal Reserve only</span>
+      )}
+      </span>
+    </div>
+  );
+}
+
+const ccyActionsStyle: CSSProperties = {
+  display: "inline-flex",
+  alignItems: "center",
+  gap: 8,
+  flexWrap: "wrap",
+};
+
+const ccyStripStyle: CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  flexWrap: "wrap",
+  gap: 8,
+  fontSize: "var(--font-size-sm)",
+};
+
 function regionLabel(region: RegionId): string {
   return REGIONS.find((item) => item.value === region)?.label ?? region;
 }
 
 function truncate(s: string, n: number): string {
   return s.length > n ? `${s.slice(0, n - 1)}…` : s;
+}
+
+const policyCardOptions = { unit: "%", changeUnit: "pp", digits: 2 } as const;
+const policyToolbarStyle: CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  gap: 8,
+  flexWrap: "wrap",
+};
+const policyHintStyle: CSSProperties = { fontSize: 12 };
+
+const BTMM_CSV_COLUMNS: GridCsvColumn<BTMMRow>[] = [
+  { key: "country", header: "Country" },
+  { key: "central_bank", header: "Central bank" },
+  { key: "currency", header: "Currency" },
+  { key: "region", header: "Region" },
+  { key: "policy_rate", header: "Policy rate %" },
+  { key: "as_of", header: "As of" },
+  { key: "previous_rate", header: "Previous rate %" },
+  { key: "previous_date", header: "Previous date" },
+  { key: "change_bp", header: "Change bp" },
+  { key: "trend_3m_bp", header: "Trend 3m bp" },
+  { key: "source", header: "Source" },
+];
+
+/**
+ * Policy-rate observations for the LATEST and CHG cards: the row's rate history
+ * when it has at least two points, else the stored previous and current rate.
+ * Missing values are left out, never filled.
+ */
+export function policyObservations(row?: BTMMRow): ObsPoint[] {
+  if (!row) return [];
+  const history = (row.history ?? [])
+    .filter((h) => h.date && typeof h.policy_rate === "number" && Number.isFinite(h.policy_rate))
+    .map((h) => ({ date: String(h.date).slice(0, 10), value: h.policy_rate as number }));
+  if (history.length >= 2) return history;
+  const out: ObsPoint[] = [];
+  if (row.previous_rate != null && Number.isFinite(row.previous_rate) && row.previous_date) {
+    out.push({ date: String(row.previous_date).slice(0, 10), value: row.previous_rate });
+  }
+  if (typeof row.policy_rate === "number" && Number.isFinite(row.policy_rate) && row.as_of) {
+    out.push({ date: String(row.as_of).slice(0, 10), value: row.policy_rate });
+  }
+  return out;
 }
 
 const kpiGridStyle: CSSProperties = {

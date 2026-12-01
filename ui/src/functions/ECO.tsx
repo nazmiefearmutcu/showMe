@@ -9,7 +9,9 @@
  * prints, colour follows surprise direction (not good/bad), and an unreachable
  * awareness service renders AwarenessUnavailable with no rows.
  */
-import { useMemo, type ReactNode } from "react";
+import { useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import { StatCard } from "@/design-system/StatCard";
+import type { GridCsvColumn } from "@/design-system/grid-csv";
 import {
   Empty,
   Pane,
@@ -24,14 +26,17 @@ import {
 import { useFunction } from "@/lib/useFunction";
 import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { formatMissing } from "@/lib/format";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-  SegmentedControl,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { usePersistentOption, usePersistentString } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
+import {
+  ExportButtons,
+  OfflineBanner,
+  ProvenanceLine,
+  cellSourceTitle,
+  isCachedPayload,
+  useLastGood,
+} from "./macro-panel-kit";
 import { AwarenessUnavailable } from "./awareness/AwarenessUnavailable";
 import { ProviderHealthStrip } from "./awareness/ProviderHealthStrip";
 import type { AwarenessMeta, AwarenessProvider, DatasetFreshness } from "./awareness/types";
@@ -158,6 +163,9 @@ const TZ_IDS = TZ_OPTIONS.map((o) => o.value);
 
 const DAY_MS = 86_400_000;
 
+/** Trading days per page of the day-grouped calendar; the whole list still exports. */
+const DAYS_PER_PAGE = 7;
+
 export function ECOPane({ code }: FunctionPaneProps) {
   const [range, setRange] = usePersistentOption<RangeId>(
     "showme.eco-range",
@@ -193,7 +201,9 @@ export function ECOPane({ code }: FunctionPaneProps) {
   );
 
   const { state, data, error, refetch } = useFunction<EcoPayload>({ code, params });
-  const payload: EcoPayload = data?.data ?? {};
+  // Offline: the last good calendar stays on screen, labelled, until a live answer arrives.
+  const good = useLastGood<EcoPayload>(state, data?.data, data?.fetched_at, JSON.stringify(params));
+  const payload: EcoPayload = good.shown ?? {};
   const status = payload.status ?? "—";
   const unavailable = status === "provider_unavailable";
   const meta: AwarenessMeta = payload.meta ?? {};
@@ -224,6 +234,11 @@ export function ECOPane({ code }: FunctionPaneProps) {
 
   const todayKey = dayKeyOf(now, tz);
   const groups = useMemo(() => buildGroups(timed, holidays, tz), [timed, holidays, tz]);
+  const [dayPage, setDayPage] = useState(0);
+  const dayPageCount = Math.max(1, Math.ceil(groups.length / DAYS_PER_PAGE));
+  const activeDayPage = Math.min(dayPage, dayPageCount - 1);
+  const firstDayIndex = activeDayPage * DAYS_PER_PAGE;
+  const pagedGroups = groups.slice(firstDayIndex, firstDayIndex + DAYS_PER_PAGE);
   const kpis = useMemo(
     () => deriveKpis(timed, now, todayKey, tz),
     [timed, now, todayKey, tz],
@@ -243,6 +258,7 @@ export function ECOPane({ code }: FunctionPaneProps) {
     }
     return out;
   }, [timed, tz]);
+  const latestRelease = useMemo(() => latestReleaseFromRows(rows), [rows]);
 
   const toggleCountry = (code: string) => {
     const set = new Set(selectedCountries);
@@ -262,7 +278,7 @@ export function ECOPane({ code }: FunctionPaneProps) {
         </div>
       );
     }
-    if (state === "error") {
+    if (state === "error" && rows.length === 0) {
       return (
         <div role="status">
           <Empty
@@ -370,6 +386,34 @@ export function ECOPane({ code }: FunctionPaneProps) {
             is none.
           </p>
         ) : null}
+        <section style={releaseCardRowStyle} aria-label="ECO latest release">
+          <StatCard
+            label="LATEST"
+            value={fmtEco(latestRelease?.actual ?? null)}
+            caption={
+              latestRelease
+                ? `${latestRelease.event}${latestRelease.country ? ` · ${latestRelease.country}` : ""} · ${latestRelease.date}`
+                : "no released actual in this window"
+            }
+            tone="neutral"
+          />
+          <StatCard
+            label="CHG VS PREV"
+            value={latestRelease?.change == null ? "—" : fmtEcoSigned(latestRelease.change)}
+            caption={
+              latestRelease?.previous == null
+                ? "release carries no previous reading"
+                : `vs previous reading ${fmtEco(latestRelease.previous)}`
+            }
+            tone={latestRelease?.change == null ? "neutral" : latestRelease.change >= 0 ? "positive" : "negative"}
+          />
+        </section>
+        <div style={toolbarRowStyle}>
+          <span className="u-text-mute" style={toolbarHintStyle}>
+            {rows.length} rows · the calendar groups by day; every row exports
+          </span>
+          <ExportButtons base="eco-calendar" columns={ECO_CSV_COLUMNS} rows={rows} />
+        </div>
         <MarketImpliedCards items={impliedItems} />
         <div className="aw-cal__grid" role="table" aria-label="Economic calendar by day">
           <div className="aw-cal__head" role="row">
@@ -389,7 +433,7 @@ export function ECOPane({ code }: FunctionPaneProps) {
             <span role="columnheader">Surprise</span>
             <span role="columnheader">Src</span>
           </div>
-          {groups.map((group) => (
+          {pagedGroups.map((group) => (
             <section
               key={group.key}
               className="aw-cal__day"
@@ -429,6 +473,28 @@ export function ECOPane({ code }: FunctionPaneProps) {
             </section>
           ))}
         </div>
+        {groups.length > DAYS_PER_PAGE ? (
+          <nav aria-label="Calendar day pages" style={pagerStyle}>
+            <button
+              type="button"
+              onClick={() => setDayPage(Math.max(0, activeDayPage - 1))}
+              disabled={activeDayPage === 0}
+            >
+              Earlier days
+            </button>
+            <span role="status">
+              Days {firstDayIndex + 1}–{Math.min(groups.length, firstDayIndex + DAYS_PER_PAGE)} of{" "}
+              {groups.length} · page {activeDayPage + 1} of {dayPageCount}
+            </span>
+            <button
+              type="button"
+              onClick={() => setDayPage(Math.min(dayPageCount - 1, activeDayPage + 1))}
+              disabled={activeDayPage >= dayPageCount - 1}
+            >
+              Later days
+            </button>
+          </nav>
+        ) : null}
         <p className="aw-cal__legend">
           Surprise = actual minus forecast in the same unit. ▲ above, ▼ below, = inline with
           consensus. Colour shows direction only, not good or bad. Local = {localZoneName()}
@@ -469,11 +535,7 @@ export function ECOPane({ code }: FunctionPaneProps) {
                 onChange={(id) => setRange(id as RangeId)}
               />
               <LoadStatePill state={state} status={status} />
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                title="Refresh the economic calendar"
-              />
+
             </FunctionControlGroup>
           }
         />
@@ -502,8 +564,24 @@ export function ECOPane({ code }: FunctionPaneProps) {
           relied={(payload as { freshness?: unknown } | null | undefined)?.freshness}
           nowMs={now}
         />
-        <PaneBody>{body}</PaneBody>
+        <PaneBody>
+          <OfflineBanner
+            active={good.usingStoredCopy}
+            storedAt={good.storedAt}
+            hasStoredCopy={good.shown !== undefined}
+            onRetry={refetch}
+            testId="eco-offline-banner"
+          />
+          {body}
+        </PaneBody>
         <PaneFooter>
+          <ProvenanceLine
+            source={data?.sources?.join(", ") || "awareness"}
+            asOf={latestRelease?.date ?? null}
+            fetchedAt={data?.fetched_at ?? null}
+            cached={isCachedPayload(payload, data?.metadata)}
+          />
+          <StatusDivider />
           <StatusSection label="sources" value={data?.sources?.join(", ") || "awareness"} />
           <StatusDivider />
           <StatusSection label="status" value={status} />
@@ -585,6 +663,9 @@ function EventRow({ row, tz, now, isNextHigh }: EventRowProps): ReactNode {
   const eventTone =
     row.importance === 3 || row.is_central_bank ? "aw-cal__title--strong" : "";
   const timeText = row.all_day ? "All day" : t != null ? formatClock(t, tz) : formatMissing;
+  const titleSourceText = row.sources?.map((s) => s.provider).filter(Boolean).join(", ") || null;
+  const sourceAsOf = row.sources?.[0]?.fetched_at ?? row.date ?? null;
+  const cellTitle = cellSourceTitle(titleSourceText, sourceAsOf);
   return (
     <div className={classes.join(" ")} role="row" data-testid="eco-row">
       <span className="aw-cal__time" role="cell">
@@ -622,13 +703,13 @@ function EventRow({ row, tz, now, isNextHigh }: EventRowProps): ReactNode {
           ) : null}
         </span>
       </span>
-      <span className={`aw-num aw-eco__actual ${actualTone}`} role="cell">
+      <span className={`aw-num aw-eco__actual ${actualTone}`} role="cell" title={cellTitle}>
         {displayValue(row.actual, row.actual_value, row.unit)}
       </span>
-      <span className="aw-num aw-eco__forecast" role="cell">
+      <span className="aw-num aw-eco__forecast" role="cell" title={cellTitle}>
         {displayValue(row.forecast, row.forecast_value, row.unit)}
       </span>
-      <span className="aw-num aw-eco__previous" role="cell">
+      <span className="aw-num aw-eco__previous" role="cell" title={cellTitle}>
         {row.revised
           ? `${displayValue(row.previous, row.previous_value, row.unit)} → ${row.revised}`
           : displayValue(row.previous, row.previous_value, row.unit)}
@@ -687,6 +768,88 @@ function holidayText(h: HolidayRow): string {
     return `${h.exchange ?? country} early close${at}: ${name}.`;
   }
   return `${country} public holiday: ${name}.`;
+}
+
+const releaseCardRowStyle: CSSProperties = {
+  display: "grid",
+  gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))",
+  gap: 10,
+};
+const toolbarRowStyle: CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  gap: 8,
+  flexWrap: "wrap",
+};
+const toolbarHintStyle: CSSProperties = { fontSize: 12 };
+
+const pagerStyle: CSSProperties = {
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  gap: 12,
+  padding: "8px 0",
+  fontSize: 12,
+  color: "var(--text-mute)",
+  fontVariantNumeric: "tabular-nums",
+};
+
+const ECO_CSV_COLUMNS: GridCsvColumn<EconRow>[] = [
+  { key: "date", header: "Date", value: (r) => r.date ?? "" },
+  { key: "country", header: "Country", value: (r) => r.country ?? "" },
+  { key: "currency", header: "Currency", value: (r) => r.currency ?? "" },
+  { key: "event", header: "Event", value: (r) => r.event ?? "" },
+  { key: "importance", header: "Importance", value: (r) => r.importance ?? null },
+  { key: "actual", header: "Actual", value: (r) => r.actual_value ?? null },
+  { key: "forecast", header: "Forecast", value: (r) => r.forecast_value ?? null },
+  { key: "previous", header: "Previous", value: (r) => r.previous_value ?? null },
+  { key: "unit", header: "Unit", value: (r) => r.unit ?? "" },
+  { key: "status", header: "Status", value: (r) => r.status ?? "" },
+];
+
+function fmtEco(value: number | null | undefined): string {
+  if (value == null || !Number.isFinite(value)) return "—";
+  return value.toLocaleString("en-US", { maximumFractionDigits: 3 });
+}
+
+function fmtEcoSigned(value: number): string {
+  const sign = value > 0 ? "+" : value < 0 ? "−" : "";
+  return `${sign}${Math.abs(value).toLocaleString("en-US", { maximumFractionDigits: 3 })}`;
+}
+
+/**
+ * The most recent release that carries a numeric actual, with its own previous
+ * reading. CHG VS PREV is actual minus that release's previous; no reading is
+ * invented when either side is missing.
+ */
+export function latestReleaseFromRows(rows: readonly EconRow[]): {
+  event: string;
+  country: string | null;
+  date: string;
+  actual: number;
+  previous: number | null;
+  change: number | null;
+} | null {
+  let best: { row: EconRow; t: number } | null = null;
+  for (const row of rows) {
+    const t = parseMs(row.date);
+    if (t == null || typeof row.actual_value !== "number" || !Number.isFinite(row.actual_value)) continue;
+    if (!best || t > best.t) best = { row, t };
+  }
+  if (!best) return null;
+  const actual = best.row.actual_value as number;
+  const previous = typeof best.row.previous_value === "number" && Number.isFinite(best.row.previous_value)
+    ? best.row.previous_value
+    : null;
+  return {
+    event: best.row.event ?? "Release",
+    country: best.row.country ?? null,
+    date: String(best.row.date ?? "").slice(0, 10),
+    actual,
+    previous,
+    change: previous == null ? null : actual - previous,
+  };
 }
 
 function parseMs(raw: string | null | undefined): number | null {

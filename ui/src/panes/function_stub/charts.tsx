@@ -39,9 +39,9 @@ import {
   motionDelayClass,
 } from "./helpers";
 
-export function SeriesChart({ chartId, series }: { chartId: string; series: ChartSeries }) {
+export function SeriesChart({ chartId, series, fitAll = false, boundHistory = false }: { chartId: string; series: ChartSeries; fitAll?: boolean; boundHistory?: boolean }) {
   if (series.kind === "line" || series.kind === "ohlc") {
-    return <LightweightSeriesChart chartId={chartId} series={series} />;
+    return <LightweightSeriesChart chartId={chartId} series={series} fitAll={fitAll} boundHistory={boundHistory} />;
   }
   if (series.kind === "curve") {
     return <CurveChart chartId={chartId} series={series} />;
@@ -52,7 +52,7 @@ export function SeriesChart({ chartId, series }: { chartId: string; series: Char
   return <BarChart chartId={chartId} series={series} />;
 }
 
-function LightweightSeriesChart({ chartId, series }: { chartId: string; series: ChartSeries }) {
+function LightweightSeriesChart({ chartId, series, fitAll, boundHistory }: { chartId: string; series: ChartSeries; fitAll: boolean; boundHistory: boolean }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const palette = useChartPalette();
   const values = series.points.map((point) => point.y);
@@ -97,7 +97,11 @@ function LightweightSeriesChart({ chartId, series }: { chartId: string; series: 
         horzLines: { color: palette.grid },
       },
       timeScale: {
-        rightOffset: 8,
+        rightOffset: boundHistory ? 0 : 8,
+        // Both fixed edges also impose a native minimum zoom in
+        // lightweight-charts: zooming out cannot create pre-history space.
+        fixLeftEdge: boundHistory,
+        fixRightEdge: boundHistory,
         barSpacing: 7,
         minBarSpacing: 0.3,
         timeVisible: intradayTime,
@@ -187,7 +191,7 @@ function LightweightSeriesChart({ chartId, series }: { chartId: string; series: 
     // so complete by construction), `last` and `delta` by the data effect's
     // applyOptions below, and `intradayTime` by the option effect after it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [series.kind, paletteKey, hasCompare]);
+  }, [series.kind, paletteKey, hasCompare, boundHistory]);
 
   // 2. Data effect: when points, delta, or series.kind changes, update the series data.
   useEffect(() => {
@@ -260,12 +264,13 @@ function LightweightSeriesChart({ chartId, series }: { chartId: string; series: 
       firstSeedFocusedRef.current = true;
       const el = containerRef.current;
       const width = el ? measureChartElement(el, 460).width : 460;
-      focusLatestBars(chart, series.points.length, width);
+      if (fitAll) chart.timeScale().fitContent();
+      else focusLatestBars(chart, series.points.length, width);
     }
     // `last` is `series.points.at(-1)?.y`, so it cannot change without
     // `series.points` changing; `palette.*` is covered by `paletteKey`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [series.points, delta, series.kind, paletteKey]);
+  }, [series.points, delta, series.kind, paletteKey, fitAll]);
 
   // 3. Option effect: when intradayTime changes, toggle timeScale.timeVisible.
   useEffect(() => {

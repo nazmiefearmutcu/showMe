@@ -187,7 +187,6 @@ describe("VCAP measurement controls", () => {
     expect(lastParams()).toMatchObject({
       action: "query",
       ...defaultQuery(),
-      refresh: false,
     });
     fireEvent.change(screen.getByLabelText("Geographies"), {
       target: { value: "USA, GBR" },
@@ -263,7 +262,9 @@ describe("VCAP measurement controls", () => {
     fireEvent.click(screen.getByRole("button", { name: "Apply" }));
     expect(lastParams().vintage).toBeNull();
     fireEvent.click(screen.getByText("Release history and methodology"));
-    fireEvent.click(screen.getByRole("button", { name: "Refresh release history" }));
+    const details = screen.getByText("Release history and methodology").closest("details")!;
+    details.open = true;
+    fireEvent(details, new Event("toggle"));
     await waitFor(() =>
       expect(mocks.runFunction).toHaveBeenCalledWith("VCAP", {
         params: { action: "versions" },
@@ -572,10 +573,8 @@ describe("VCAP evidence and states", () => {
     render(<VCAPPane code="VCAP" />);
     expect(screen.getByText("Data through 2025")).toBeInTheDocument();
     expect(screen.getAllByText(/2007–2026/).length).toBeGreaterThan(0);
-    fireEvent.click(screen.getByRole("button", { name: "Refresh sources" }));
-    expect(lastParams().refresh).toBe(true);
-    fireEvent.click(screen.getByRole("button", { name: "Refresh sources" }));
-    expect(result.refetch).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("button", { name: "Refresh sources" })).toBeNull();
+    expect(lastParams().refresh).toBeUndefined();
   });
   it("keeps source references and next actions available without rows", () => {
     result.data!.data = payload({

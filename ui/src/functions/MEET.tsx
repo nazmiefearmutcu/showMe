@@ -50,11 +50,7 @@ import {
 import { useLiveQuote } from "@/lib/market-data";
 import { toast } from "@/lib/toast";
 import { formatPrice } from "@/lib/format";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import { usePersistentOption, usePersistentString } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 import {
@@ -608,17 +604,6 @@ export function MEETPane({ code }: FunctionPaneProps) {
         </button>
       }
     />
-  ) : payload?.status === "provider_unavailable" ? (
-    <Empty
-      title="No world-events provider responded"
-      body={payload.reason ?? "The calendar and news providers are unreachable — no events are invented."}
-      icon="!"
-      action={
-        <button onClick={refetch} className="btn">
-          Retry
-        </button>
-      }
-    />
   ) : (
     <div style={stackStyle}>
       <FilterBar
@@ -654,6 +639,16 @@ export function MEETPane({ code }: FunctionPaneProps) {
         onRemoveSymbol={removeSymbol}
       />
 
+      {payload?.status === "provider_unavailable" ? (
+        <Empty
+          title={rows.length ? "Some event providers are unavailable" : "Event data is unavailable"}
+          body={payload.reason ?? "The calendar or news request failed. Adjust the filters or retry."}
+          icon="!"
+          action={<button onClick={refetch} className="btn">Retry</button>}
+        />
+      ) : null}
+
+      {payload?.status !== "provider_unavailable" || rows.length > 0 ? <>
       {payload?.data_quality ? (
         <section aria-label="MEET data quality" style={nextImpactStyle}>
           <span style={stripLabelStyle}>DATA QUALITY</span>
@@ -834,6 +829,7 @@ export function MEETPane({ code }: FunctionPaneProps) {
           onToggle={toggleCountry}
         />
       </div>
+      </> : null}
     </div>
   );
 
@@ -865,11 +861,7 @@ export function MEETPane({ code }: FunctionPaneProps) {
                 ) : null}
               </span>
               <LoadStatePill state={state} status={status === "—" ? null : status} />
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                title="Refresh world events"
-              />
+
             </FunctionControlGroup>
           }
         />

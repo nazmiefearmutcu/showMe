@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 
 const mockReturn: { current: unknown } = { current: null };
+vi.mock("./useMarketMapLive", () => ({ useMarketMapLive: (rows: unknown[]) => ({ rows, feed: { enabled: false } }) }));
 vi.mock("@/lib/useFunction", () => ({
   useFunction: () => mockReturn.current,
 }));

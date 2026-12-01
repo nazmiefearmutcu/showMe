@@ -32,7 +32,8 @@ def _provider(name: str, status: str, last_ok: str | None = None, error: str | N
     return {"provider": name, "status": status, "last_ok_at": last_ok, "last_error": error}
 
 
-OK_ZACKS = _provider("corp.zacks", "ok", "2026-11-29T11:00:00+00:00")
+# Answered an hour before the test run, so the 36 h staleness rule never turns it stale over time.
+OK_ZACKS = _provider("corp.zacks", "ok", (datetime.now(UTC) - timedelta(hours=1)).isoformat())
 YAHOO_DOWN = _provider("corp.yahoo", "down", None, "Yahoo blocked")
 NASDAQ_DOWN = _provider("corp.nasdaq", "down", "2026-11-20T00:00:00+00:00", "NasdaqBlocked")
 

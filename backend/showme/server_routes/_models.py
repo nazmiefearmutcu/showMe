@@ -63,12 +63,28 @@ class OrderRequest(BaseModel):
     limit_price: float | None = Field(default=None, ge=0, le=1e12)
     stop_price: float | None = Field(default=None, ge=0, le=1e12)
     notes: str = Field(default="", max_length=512)
+    # Option-ticket metadata, honoured only by PAPER portfolios (paper:<id>):
+    # MIS or NRML product tag, and a contract lot size the quantity must be a multiple of.
+    product: str | None = Field(default=None, max_length=8)
+    lot_size: int | None = Field(default=None, ge=1, le=1_000_000)
     leverage: float | None = Field(default=None, ge=0, le=125)
+    # Margin fields are honoured only by PAPER portfolios (paper:<id>); any other
+    # venue rejects non-default values instead of silently dropping them.
+    margin_mode: str | None = Field(default=None, max_length=8)
+    reduce_only: bool = False
+    # Equity product type (delivery | intraday | margin). Not a wire field for
+    # Alpaca: the route checks it against the account and never sends it on.
+    # Omitted means delivery, the cash product every account can use.
+    product_type: str | None = Field(default=None, max_length=16)
     # Required typed-confirmation. Backwards-compat alias
     # ``confirm_account_label`` accepted so callers that already use the
     # bots-route field name keep working (see bots.py:349/426).
     confirmation_token: str | None = Field(default=None, max_length=64)
     confirm_account_label: str | None = Field(default=None, max_length=64)
+    # Who raised the order. Omitted or "manual" = a human ticket (never
+    # queued). "bot" / "agent" / "workflow" are held for approval when the
+    # risk settings queue automated orders. Validated in the route.
+    origin: str | None = Field(default=None, max_length=16)
 
     def resolved_confirmation(self) -> str:
         """Return whichever confirmation field the caller supplied

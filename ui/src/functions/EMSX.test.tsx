@@ -170,6 +170,45 @@ describe("EMSX pane — idle + preview", () => {
     expect(screen.getByText("Leverage")).toBeInTheDocument();
   });
 
+  it("labels the equity margin figure as a model estimate", async () => {
+    runFunctionMock.mockResolvedValue(
+      previewPayload({
+        margin_model: {
+          model: "Reg-T initial margin (margin_engine, 50%)",
+          initial_margin: 502.5,
+          note: "model estimate from margin_engine, not a broker figure",
+        },
+      }),
+    );
+    render(<EMSXPane code="EMSX" symbol="AAPL" />);
+    fillTicket();
+    fireEvent.click(screen.getByTitle(/paper-broker preview/));
+    await screen.findByText("Initial margin (model)");
+    const figure = screen.getByTestId("emsx-margin-model");
+    expect(figure.textContent).toContain("502.5");
+    expect(figure.textContent).toContain("model estimate from margin_engine, not a broker figure");
+  });
+
+  it("states that no margin is estimated for a non-equity ticket instead of a number", async () => {
+    runFunctionMock.mockResolvedValue(
+      previewPayload({
+        asset_class: "CRYPTO",
+        margin_model: {
+          model: null,
+          initial_margin: null,
+          note: "no margin model for CRYPTO; margin is not estimated for this ticket",
+        },
+      }),
+    );
+    render(<EMSXPane code="EMSX" symbol="BTCUSDT" />);
+    fillTicket();
+    fireEvent.click(screen.getByTitle(/paper-broker preview/));
+    await screen.findByText("Initial margin");
+    const figure = screen.getByTestId("emsx-margin-model");
+    expect(figure.textContent).toContain("—");
+    expect(figure.textContent).toContain("not estimated");
+  });
+
   it("surfaces transport errors verbatim", async () => {
     runFunctionMock.mockRejectedValue(
       new FunctionCallError("function call failed", 500, "boom"),

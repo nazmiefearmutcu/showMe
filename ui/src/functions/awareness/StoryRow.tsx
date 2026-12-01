@@ -1,10 +1,14 @@
+import { Markdown } from "@/design-system/Markdown";
 import { useState, type ReactNode } from "react";
+import { copyTextToClipboard } from "@/design-system/clipboard";
 import { relativeTimeLabel } from "@/lib/time";
 import { useFunction } from "@/lib/useFunction";
 import { useWorkspace } from "@/lib/workspace";
 import "@/styles/awareness-news.css";
 import { EntityChip } from "./EntityChip";
+import { articleMarkdown, markdownFilename, saveTextFile } from "./article-actions";
 import { ImportanceMeter } from "./ImportanceMeter";
+import { PriorityChip } from "./PriorityChip";
 import { QualityPill } from "./QualityPill";
 import { SentimentChip } from "./SentimentChip";
 import { SubstanceBadge } from "./SubstanceBadge";
@@ -17,6 +21,12 @@ import {
   whyShownParts,
   type NewsBody,
 } from "./format";
+import { TickerActionMenu } from "./TickerActionMenu";
+import { cleanTickers } from "./ticker-actions-model";
+import { VelocityChip } from "./VelocityChip";
+import { useBookmarks, type Bookmarks } from "./bookmarks";
+import { rowPlacement } from "./feed-geo";
+import { useMonitors, watchColorVar } from "./monitors";
 import type { NewsPayload, NewsRow, StoryItem } from "./news-types";
 
 const ASSET_OR_PLACE = new Set(["equity", "crypto", "fx", "commodity", "index", "country"]);
@@ -43,7 +53,18 @@ export interface StoryRowProps {
   leading?: ReactNode;
   /** Pane-level row index used for keyboard focus. */
   index?: number;
+  /** Reading direction for headline and summary; "auto" lets the browser decide per string. */
+  direction?: ReadingDirection;
+  /** Filter the host list to one ticker. Omit when the host cannot filter. */
+  onFilterSymbol?: (symbol: string) => void;
+  /** Reading-list state; when given, the row shows the Bookmark control. */
+  bookmarks?: Bookmarks;
 }
+
+export type ReadingDirection = "auto" | "ltr" | "rtl";
+
+/** Other-source titles shown inline in the expander before "Show all". */
+export const SOURCE_PREVIEW_COUNT = 2;
 
 /**
  * A feed-supplied article URL that is safe to open: only http and https. Anything else
@@ -74,19 +95,36 @@ export function openArticle(url: string | null | undefined) {
 export function NewsBodyBlock({
   body,
   maxChars,
+  dir,
+  markdown = false,
+  testId,
 }: {
   body: NewsBody | null;
   maxChars?: number;
+  /** Reading direction of the text ("auto" lets the browser decide per string). */
+  dir?: ReadingDirection;
+  /** Render the text through the themed Markdown renderer (emphasis, code; raw HTML stays literal). */
+  markdown?: boolean;
+  testId?: string;
 }) {
   if (!body) return null;
   const text = maxChars ? body.text.slice(0, maxChars) : body.text;
+  const textBlock = markdown ? (
+    <div className="aw-row__summary" dir={dir} data-testid={testId}>
+      <Markdown source={text} />
+    </div>
+  ) : (
+    <p className="aw-row__summary" dir={dir} data-testid={testId}>
+      {text}
+    </p>
+  );
   if (body.kind === "own") {
-    return <p className="aw-row__summary">{text}</p>;
+    return textBlock;
   }
   const pubUrl = safeArticleUrl(body.publisherUrl);
   return (
     <div>
-      <p className="aw-row__summary">{text}</p>
+      {textBlock}
       <span className="aw-row__attr">
         Summary from{" "}
         {pubUrl ? (
@@ -127,8 +165,13 @@ export function StoryRow({
   onFilter,
   leading,
   index,
+  direction = "auto",
+  onFilterSymbol,
+  bookmarks: sharedBookmarks,
 }: StoryRowProps) {
   const [expanded, setExpanded] = useState(false);
+  // The expander opens on a short preview; "Show all" reveals the full list. Collapsing resets it.
+  const [showAllSources, setShowAllSources] = useState(false);
   const setFocusedTarget = useWorkspace((s) => s.setFocusedTarget);
   const url = safeArticleUrl(row.url) ?? safeArticleUrl(row.link);
   const rel = relativeTimeLabel(row.published_at, nowMs) ?? "";
@@ -142,6 +185,14 @@ export function StoryRow({
   // from story_size (collapsed reports, which include syndicated copies).
   const corro = rowCorroborationLabel(row);
   const relTag = relevanceTag(row.relevance);
+  // One reading list per feed when the host passes it, otherwise this row's own.
+  const ownBookmarks = useBookmarks();
+  const bookmarks = sharedBookmarks ?? ownBookmarks;
+  const saved = bookmarks.isSaved(row);
+  // Keyword watches: a matching row gets a colour stripe in the colour of its first watch.
+  const monitors = useMonitors();
+  const watchHits = monitors.hitsFor(row.id);
+  const watchLabel = watchHits.map((h) => h.label).join(", ");
 
   // The detail call is keyed by the row id (the lead item): awareness answers /news/{id}
   // directly, while a story hash only resolves through the 720 h /stories window.
@@ -152,8 +203,20 @@ export function StoryRow({
     enabled: expanded && Boolean(row.story_id),
   });
   const detailItems: StoryItem[] = story.data?.data?.story?.items ?? [];
+  // Alternate headlines: the other publishers' items for this story. The lead is already the row itself.
+  const alternates: StoryItem[] = detailItems.filter((it) => it.id !== row.id);
 
   const label = rel ? `${row.publisher}, ${rel}: ${row.title}` : `${row.publisher}: ${row.title}`;
+  // Geo dot: only for a story the feed places (a country it names or its own coordinates).
+  // Nothing is shown for an unplaced story, so the dot never implies a guessed location.
+  const place = rowPlacement(row);
+  const placeNames = place.countries.map((c) => c.name);
+  const placeLabel =
+    placeNames.length > 0
+      ? `Located: ${placeNames.slice(0, 3).join(", ")}`
+      : place.point
+        ? "Located at coordinates"
+        : null;
 
   // One chip per entity: tickers/assets and countries come from the salient `symbols` /
   // `countries` lists; `entities` only adds what those cannot show (central banks, people).
@@ -173,6 +236,13 @@ export function StoryRow({
       className="aw-row"
       aria-label={label}
       data-row-index={index}
+      data-watch-hits={watchHits.length}
+      title={watchHits.length > 0 ? `Watch: ${watchLabel}` : undefined}
+      style={
+        watchHits.length > 0
+          ? { boxShadow: `inset 3px 0 0 ${watchColorVar(watchHits[0].color)}` }
+          : undefined
+      }
       tabIndex={-1}
       onClick={(e) => {
         const target = e.target as HTMLElement;
@@ -200,8 +270,17 @@ export function StoryRow({
         ) : null}
         {corro ? <span className="aw-row__corro">{corro}</span> : null}
         {relTag ? <span className="aw-row__relevance">{relTag}</span> : null}
+        {placeLabel ? (
+          <span
+            className="aw-geo-dot"
+            role="img"
+            aria-label={placeLabel}
+            title={placeLabel}
+          />
+        ) : null}
         <span className="aw-row__spacer" />
         {leading}
+        {leading ? null : <PriorityChip importance={row.importance} />}
         <ImportanceMeter importance={row.importance} />
         <SentimentChip
           score={row.sentiment_score}
@@ -214,6 +293,41 @@ export function StoryRow({
           score={row.quality_score}
           reasons={row.quality_reasons}
         />
+        <TickerActionMenu
+          symbols={cleanTickers([...(row.symbols ?? [])])}
+          articleUrl={url}
+          onFilterSymbol={onFilterSymbol}
+          storyLabel={row.title}
+        />
+        <button
+          type="button"
+          className="aw-row__bookmark"
+          aria-pressed={saved}
+          aria-label={saved ? "Remove bookmark" : "Bookmark story"}
+          title={url ? (saved ? "Remove from reading list" : "Save to reading list") : "This story has no web link to bookmark"}
+          disabled={!url || !bookmarks.loaded}
+          onClick={() => void bookmarks.toggle(row)}
+        >
+          {saved ? "\u2605" : "\u2606"}
+        </button>
+        <button
+          type="button"
+          className="aw-row__open"
+          aria-label="Copy headline"
+          title="Copy headline"
+          onClick={() => copyTextToClipboard(row.title)}
+        >
+          {"\u2398"}
+        </button>
+        <button
+          type="button"
+          className="aw-row__open"
+          aria-label="Save as Markdown"
+          title="Save as Markdown"
+          onClick={() => saveTextFile(markdownFilename(row), articleMarkdown(row))}
+        >
+          {"\u2193"}
+        </button>
         <button
           type="button"
           className="aw-row__open"
@@ -228,13 +342,14 @@ export function StoryRow({
       <button
         type="button"
         className="aw-row__headline"
+        dir={direction}
         title={row.title}
         onClick={() => openArticle(url)}
         disabled={!url}
       >
         {row.title}
       </button>
-      <NewsBodyBlock body={body} />
+      <NewsBodyBlock body={body} dir={direction} />
       <WhyShown reasons={row.quality_reasons} />
       <div className="aw-row__chips">
         {chipSymbols.map((s) => (
@@ -273,12 +388,16 @@ export function StoryRow({
           />
         ))}
         <span className="aw-row__spacer" />
+        <VelocityChip velocity={row.velocity} />
         {extraSources > 0 ? (
           <button
             type="button"
             className="aw-row__more"
             aria-expanded={expanded}
-            onClick={() => setExpanded((v) => !v)}
+            onClick={() => {
+              if (expanded) setShowAllSources(false);
+              setExpanded(!expanded);
+            }}
           >
             +{extraSources} {extraSources === 1 ? "report" : "reports"} {expanded ? "\u25B4" : "\u25BE"}
           </button>
@@ -296,33 +415,49 @@ export function StoryRow({
             <div className="aw-corro__loading">Loading sources</div>
           ) : story.state === "error" ? (
             <div className="aw-corro__loading">Could not load the other sources.</div>
-          ) : detailItems.length === 0 ? (
+          ) : alternates.length === 0 ? (
             <div className="aw-corro__loading">
               No other sources returned for this story.
             </div>
           ) : (
-            detailItems.map((it) => {
-              const itemUrl = safeArticleUrl(it.url);
-              return (
-                <div key={it.id} className="aw-corro__row">
-                  <span className="aw-mono">{hhmmUtc(it.published_at)}</span>
-                  <TierBadge tier={it.publisher_tier} />
-                  <span className="aw-corro__pub">{it.publisher_name}</span>
-                  <span className="aw-corro__title" title={it.title}>
-                    {it.title}
-                  </span>
-                  <button
-                    type="button"
-                    className="aw-row__open"
-                    aria-label={`Open article at ${it.publisher_name}`}
-                    disabled={!itemUrl}
-                    onClick={() => openArticle(itemUrl)}
-                  >
-                    {"\u2197"}
-                  </button>
-                </div>
-              );
-            })
+            <>
+              {(showAllSources ? alternates : alternates.slice(0, SOURCE_PREVIEW_COUNT)).map(
+                (it) => {
+                  const itemUrl = safeArticleUrl(it.url);
+                  return (
+                    <div key={it.id} className="aw-corro__row">
+                      <span className="aw-mono">{hhmmUtc(it.published_at)}</span>
+                      <TierBadge tier={it.publisher_tier} />
+                      <span className="aw-corro__pub">{it.publisher_name}</span>
+                      <span className="aw-corro__title" title={it.title}>
+                        {it.title}
+                      </span>
+                      <button
+                        type="button"
+                        className="aw-row__open"
+                        aria-label={`Open article at ${it.publisher_name}`}
+                        disabled={!itemUrl}
+                        onClick={() => openArticle(itemUrl)}
+                      >
+                        {"\u2197"}
+                      </button>
+                    </div>
+                  );
+                },
+              )}
+              {alternates.length > SOURCE_PREVIEW_COUNT ? (
+                <button
+                  type="button"
+                  className="aw-link aw-linkbtn aw-corro__more"
+                  aria-expanded={showAllSources}
+                  onClick={() => setShowAllSources((v) => !v)}
+                >
+                  {showAllSources
+                    ? "Show fewer sources"
+                    : `Show all ${alternates.length} sources`}
+                </button>
+              ) : null}
+            </>
           )}
         </div>
       ) : null}

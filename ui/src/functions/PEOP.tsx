@@ -31,11 +31,7 @@ import {
   type GridCsvColumn,
 } from "@/design-system/grid-csv";
 import { useFunction } from "@/lib/useFunction";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
 import { safeHref } from "@/lib/safe-href";
 
@@ -372,12 +368,7 @@ export function PEOPPane({ code }: FunctionPaneProps) {
                 CSV
               </button>
               <LoadStatePill state={hasSearched ? state : "idle"} status={status === "idle" ? null : status} />
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                disabled={!hasSearched}
-                title="Re-run people search"
-              />
+
             </FunctionControlGroup>
           }
         />

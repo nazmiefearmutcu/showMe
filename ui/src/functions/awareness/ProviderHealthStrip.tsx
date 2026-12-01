@@ -72,6 +72,13 @@ function nlpLine(nlp: NlpStatus): string {
   return `${shortError(first)}${messages.length > 1 ? ` (+${messages.length - 1} more)` : ""}`;
 }
 
+/** Providers that are degraded, down or never collected. The health strip and the feed status line both read this. */
+export function failingProviders(providers: AwarenessProvider[]): AwarenessProvider[] {
+  return providers.filter(
+    (p) => p.status === "degraded" || p.status === "down" || p.status === "never",
+  );
+}
+
 function minutesAgo(iso: string, nowMs: number): number | null {
   const t = Date.parse(iso);
   if (Number.isNaN(t)) return null;
@@ -92,7 +99,7 @@ export function ProviderHealthStrip({
   relied,
   nowMs = Date.now(),
 }: ProviderHealthStripProps) {
-  const down = providers.filter((p) => p.status === "degraded" || p.status === "down");
+  const down = failingProviders(providers);
   const reliedList = reliedRows(relied);
   const backing = reliedList
     ? new Map(reliedList.map((r) => [r.provider, r.backs_rows !== false]))
@@ -139,7 +146,8 @@ export function ProviderHealthStrip({
         ) : null}
         {first ? (
           <span title={first.last_error ?? undefined}>
-            {first.provider} {first.status === "down" ? "failing" : "degraded"}
+            {first.provider}{" "}
+            {first.status === "never" ? "not collected yet" : first.status === "down" ? "failing" : "degraded"}
             {first.last_error ? `: ${shortError(first.last_error)}` : ""}
             {since}
             {failing.length > 1 ? ` (+${failing.length - 1} more)` : ""}

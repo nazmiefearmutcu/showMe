@@ -248,11 +248,10 @@ describe("CRPR pane — load states (A2)", () => {
 });
 
 describe("CRPR pane — A4 refresh busy", () => {
-  it("flags the RefreshButton aria-busy while refreshing", () => {
+  it("has no manual refresh control during an automatic update", () => {
     setMockFn({ state: "refreshing", ...corporatePayload() });
     render(<CRPRPane code="CRPR" />);
-    const refresh = screen.getByRole("button", { name: /refresh/i });
-    expect(refresh).toHaveAttribute("aria-busy", "true");
+    expect(screen.queryByRole("button", { name: /refresh/i })).toBeNull();
   });
 });
 

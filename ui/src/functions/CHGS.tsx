@@ -29,6 +29,7 @@ import {
   PaneFooter,
   PaneHeader,
   Pill,
+  ResizableChartFrame,
   Skeleton,
   StatCard,
   StatusDivider,
@@ -38,14 +39,10 @@ import { useFunction } from "@/lib/useFunction";
 import { defaultSymbolForFunction } from "@/lib/symbols";
 import { SymbolBar } from "@/shell/SymbolBar";
 import { Chart } from "@/chart/Chart";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-  SegmentedControl,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
+import { useChartTrading } from "./useChartTrading";
 
 interface StudyPoint {
   time?: string;
@@ -117,6 +114,16 @@ function studyLabel(key: string): string {
 }
 
 const CHART_H = 380;
+/** Default chart frame height (toolbar included): half the window. The frame
+ *  is resizable and the user's size is remembered per function. */
+const CHART_FIT = { vh: 0.5, max: 1000, min: 340 };
+
+/* Pure resize chrome — the chart engine paints its own surface. */
+const chartFrameStyle: CSSProperties = {
+  position: "relative",
+  boxSizing: "border-box",
+  overflow: "hidden",
+};
 
 /* Study cards, table and footer are computed on this bar interval. The chart
  * below keeps its own interval (Chart.tsx state), so it is stated, not implied. */
@@ -167,6 +174,7 @@ export function CHGSPane({ code, symbol }: FunctionPaneProps) {
   );
   const effectiveSymbol =
     symbol || defaultSymbolForFunction(code, ["EQUITY", "ETF"]);
+  const chartTrading = useChartTrading(code.toUpperCase(), effectiveSymbol, null);
   // Default-polarity (2026-09-08): CHGS defers to the live TECH path with no
   // flag — the old `live_chart:true` param is inert and has been dropped.
   const { state, data, error, refetch } = useFunction<CHGSData>({
@@ -361,12 +369,23 @@ export function CHGSPane({ code, symbol }: FunctionPaneProps) {
         Study cards and table use daily (1d) bars; the chart above uses its own
         interval and does not change them.
       </p>
-      <Chart
-        symbol={effectiveSymbol}
-        height={CHART_H}
-        layoutScope={code.toUpperCase()}
-        initialInterval="1D"
-      />
+      <ResizableChartFrame
+        storageId={`${code.toUpperCase()}.price`}
+        defaultHeight={CHART_FIT}
+        minWidth={420}
+        minHeight={280}
+        style={chartFrameStyle}
+        ariaLabel="Resize chart"
+      >
+        <Chart
+          symbol={effectiveSymbol}
+          fill
+          layoutScope={code.toUpperCase()}
+          initialInterval="1D"
+          {...chartTrading.chartProps}
+        />
+        {chartTrading.overlay}
+      </ResizableChartFrame>
       {studyTableRows.length > 0 ? (
         <DataGrid
           columns={STUDY_COLS}
@@ -426,12 +445,7 @@ export function CHGSPane({ code, symbol }: FunctionPaneProps) {
                 onChange={setDays}
               />
               <LoadStatePill state={state} status={status} />
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                disabled={!effectiveSymbol}
-                title="Refresh chart studies"
-              />
+
             </FunctionControlGroup>
           }
         />

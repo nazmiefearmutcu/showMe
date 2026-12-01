@@ -173,6 +173,22 @@ class SPLCFunction(BaseFunction):
             "source_url": "EDGAR URL of the 10-K the row was extracted from; null for reference rows.",
             "source_mode": "SEC extraction or labelled reference fallback.",
         }
+        # modesweep: the mode follows what the rows are. Extracted from the live
+        # EDGAR 10-K -> live_official; the curated reference fallback -> reference;
+        # no relationship found at all -> empty. Failure statuses are stamped by
+        # the central envelope (data_mode.apply_data_mode).
+        status = data.get("status")
+        if "supply_chain_reference" in sources:
+            mode: str | None = "reference"
+        elif status == "ok":
+            mode = "live_official"
+        elif status == "reference_relationships":
+            mode = "empty"
+        else:
+            mode = None
+        mode_metadata: dict[str, Any] = {}
+        if mode:
+            mode_metadata = {"data_mode": mode, "live": mode == "live_official"}
         return FunctionResult(
             code=self.code, instrument=instrument,
             data=data,
@@ -180,6 +196,7 @@ class SPLCFunction(BaseFunction):
             metadata={
                 "note": "Regex-based extraction; spaCy NER refinement next iter.",
                 "provider_errors": warnings,
+                **mode_metadata,
             },
         )
 

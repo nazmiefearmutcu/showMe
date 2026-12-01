@@ -3,11 +3,10 @@
  *
  * The market-heatmap pane serves BOTH the MAP (world country-ETF) and SECT
  * (S&P sector-ETF) function codes. The grid is visually a treemap, but the
- * tile SIZE is driven by the |% change| magnitude, NOT market cap — and in
- * SECT live mode the backend only ships intraday (1D) changes even when the
- * user picked MTD/QTD/YTD. These tests pin the honesty + a11y contract:
+ * World proxies use equal areas, stocks/coins use genuine cap when available,
+ * and source period labels remain distinct. These tests pin the honesty + a11y contract:
  *
- *  H1 — a sizing note says tile size = |Δ%| magnitude, NOT market cap.
+ *  H1 — a sizing note identifies the selected size metric.
  *  H2 — when the delivered period (`change_pct_period`) differs from the
  *       requested WINDOW, a role=status notice discloses it + surfaces
  *       `data.warnings`, and the change column is labelled with the DELIVERED
@@ -15,7 +14,7 @@
  *  H3 — a model/fallback payload renders a prominent role=status badge above
  *       the grid; an all-live payload does NOT.
  *  A1 — heatmap tiles are real <button>s with an aria-label (name/etf/signed
- *       %/period) that navigate to the ETF in DES on click.
+ *       %/period) that drill into a country's equities on click.
  *  A3 — loading → aria-busy region; error → role=status.
  *
  * `useFunction` + the router/workspace side-effects are mocked so each test
@@ -34,6 +33,7 @@ import {
 const mockReturn: { current: unknown } = { current: null };
 const mockArgs: { current: Record<string, unknown> | null } = { current: null };
 const mockTick = { current: 0 };
+vi.mock("./useMarketMapLive", () => ({ useMarketMapLive: (rows: unknown[]) => ({ rows, feed: { enabled: false } }) }));
 vi.mock("@/lib/useFunction", () => ({
   useFunction: (args: Record<string, unknown>) => {
     mockArgs.current = args;
@@ -43,6 +43,11 @@ vi.mock("@/lib/useFunction", () => ({
 vi.mock("@/lib/useVisibilityTick", () => ({
   useVisibilityTick: () => mockTick.current,
 }));
+const historyChartRow = { current: null as { id: string; symbol: string } | null };
+vi.mock("./MarketMapHistory", () => ({ MarketMapHistory: ({ row, onClose }: { row: { id: string; symbol: string }; onClose: () => void }) => {
+  historyChartRow.current = row;
+  return <div role="dialog" aria-label={`${row.symbol} price chart`}><button onClick={onClose}>Close price chart</button></div>;
+} }));
 
 // Router navigate + workspace focus are observable side-effects.
 const navigateSpy = vi.fn();
@@ -109,23 +114,25 @@ afterEach(() => {
   mockTick.current = 0;
   navigateSpy.mockReset();
   setFocusedTargetSpy.mockReset();
+  historyChartRow.current = null;
 });
 
 /* ── A1: interactive, labelled tiles ──────────────────────────────────── */
 
 describe("MarketHeatmap — interactive labelled tiles (A1)", () => {
-  it("renders each tile as a button whose aria-label has etf + signed % + period and navigates to DES on click", () => {
+  it("renders labelled country buttons and drills into the country's equities", () => {
     mockOk({ period: "1D", rows: [countryRow()] });
     render(<MarketHeatmapPane code="MAP" />);
     // Scope to the heatmap grid (the same row also appears in the legend rail).
-    const grid = screen.getByRole("region", { name: /ETF performance heatmap/i });
+    const grid = screen.getByRole("region", { name: /Market performance treemap/i });
     const tile = within(grid).getByRole("button", {
       name: /US \(EUSA\) \+0\.84% 1D/,
     });
     expect(tile.tagName).toBe("BUTTON");
     fireEvent.click(tile);
-    expect(navigateSpy).toHaveBeenCalledWith("/symbol/EUSA/DES");
-    expect(setFocusedTargetSpy).toHaveBeenCalledWith("DES", "EUSA");
+    expect(mockArgs.current?.code).toBe("MAP");
+    expect(mockArgs.current?.params).toMatchObject({ view: "equities", market: "US" });
+    expect(navigateSpy).not.toHaveBeenCalled();
   });
 
   it("marks synthetic tiles as model in the aria-label", () => {
@@ -134,7 +141,7 @@ describe("MarketHeatmap — interactive labelled tiles (A1)", () => {
       { metadata: { degraded: true } },
     );
     render(<MarketHeatmapPane code="MAP" />);
-    const grid = screen.getByRole("region", { name: /ETF performance heatmap/i });
+    const grid = screen.getByRole("region", { name: /Market performance treemap/i });
     expect(
       within(grid).getByRole("button", { name: /US \(EUSA\).*model/i }),
     ).toBeInTheDocument();
@@ -144,13 +151,13 @@ describe("MarketHeatmap — interactive labelled tiles (A1)", () => {
 /* ── H1: sizing honesty note ──────────────────────────────────────────── */
 
 describe("MarketHeatmap — sizing honesty (H1)", () => {
-  it("renders a note stating tile size is the % change magnitude, NOT market cap", () => {
+  it("labels country ETF proxies as equal areas instead of inventing national market caps", () => {
     mockOk({ period: "1D", rows: [countryRow()] });
     render(<MarketHeatmapPane code="MAP" />);
     const note = screen.getByTestId("map-sizing-note");
     expect(note).toBeInTheDocument();
-    expect(note.textContent).toMatch(/change/i);
-    expect(note.textContent).toMatch(/NOT market cap/i);
+    expect(note.textContent).toMatch(/Equal market areas/i);
+    expect(note.textContent).toMatch(/ETF proxies/i);
   });
 });
 
@@ -194,6 +201,7 @@ describe("MarketHeatmap — SECT period-mismatch honesty (H2)", () => {
     expect(notice.textContent).toMatch(/intraday 1D changes only/i);
 
     // The change column header reflects the DELIVERED period (1D), not MTD.
+    fireEvent.click(screen.getByRole("button", { name: "Table" }));
     expect(
       screen.getByRole("columnheader", { name: /1D change/i }),
     ).toBeInTheDocument();
@@ -302,7 +310,7 @@ describe("MarketHeatmap — async a11y regions (A3)", () => {
 /* ── A2: legend movers actionable ─────────────────────────────────────── */
 
 describe("MarketHeatmap — legend movers (A2)", () => {
-  it("renders top-mover legend rows as buttons that navigate to DES", () => {
+  it("renders top-mover legend rows as buttons that drill into world markets", () => {
     mockOk({
       period: "1D",
       rows: [
@@ -317,8 +325,8 @@ describe("MarketHeatmap — legend movers (A2)", () => {
     )[0];
     expect(moverBtn.tagName).toBe("BUTTON");
     fireEvent.click(moverBtn);
-    expect(navigateSpy).toHaveBeenCalled();
-    expect(navigateSpy.mock.calls[0][0]).toMatch(/\/symbol\/.+\/DES/);
+    expect(mockArgs.current?.params).toMatchObject({ view: "equities", market: "US" });
+    expect(navigateSpy).not.toHaveBeenCalled();
   });
 });
 
@@ -335,7 +343,7 @@ describe("MarketHeatmap — missing change honesty (F8)", () => {
     });
     render(<MarketHeatmapPane code="MAP" />);
     const grid = screen.getByRole("region", {
-      name: /ETF performance heatmap/i,
+      name: /Market performance treemap/i,
     });
     const failedTile = within(grid).getByRole("button", {
       name: /JP \(EWJ\) — 1D/,
@@ -369,12 +377,14 @@ describe("MarketHeatmap — missing change honesty (F8)", () => {
   it("labels the main grid for screen readers (MAP vs SECT)", () => {
     mockOk({ period: "1D", rows: [countryRow()] });
     render(<MarketHeatmapPane code="MAP" />);
+    fireEvent.click(screen.getByRole("button", { name: "Table" }));
     expect(
       screen.getByRole("table", { name: /country heatmap rows/i }),
     ).toBeInTheDocument();
     cleanup();
     mockOk({ period: "1D", rows: [sectorRow()] });
     render(<MarketHeatmapPane code="SECT" />);
+    fireEvent.click(screen.getByRole("button", { name: "Table" }));
     expect(
       screen.getByRole("table", { name: /sector heatmap rows/i }),
     ).toBeInTheDocument();
@@ -406,7 +416,7 @@ describe("MarketHeatmap — missing change honesty (F8)", () => {
 /* ── Live adoption: visibility poll + per-cell flash ─────────────────── */
 
 describe("MarketHeatmap — visibility poll (live adoption)", () => {
-  it("refetches on a visibility tick but not on mount", () => {
+  it("delegates automatic updates to useFunction and exposes no manual refresh", () => {
     mockOk({ period: "1D", rows: [countryRow()] });
     const refetch = (mockReturn.current as { refetch: ReturnType<typeof vi.fn> })
       .refetch;
@@ -415,7 +425,10 @@ describe("MarketHeatmap — visibility poll (live adoption)", () => {
 
     mockTick.current = 1;
     rerender(<MarketHeatmapPane code="MAP" />);
-    expect(refetch).toHaveBeenCalledTimes(1);
+    expect(refetch).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: /refresh/i })).toBeNull();
+    expect(mockArgs.current?.params).toMatchObject({ live: true, live_screen: true });
+    expect(screen.queryByRole("combobox", { name: "Data source mode" })).toBeNull();
   });
 
   it("keeps fetch params stable across ticks (no tick in params)", () => {
@@ -437,7 +450,7 @@ describe("MarketHeatmap — per-cell flash (live adoption)", () => {
       mockOk({ period: "1D", rows: [countryRow({ change_pct: 0.84 })] });
       const { rerender } = render(<MarketHeatmapPane code="MAP" />);
       const tileNow = () =>
-        within(screen.getByRole("region", { name: /ETF performance heatmap/i }))
+        within(screen.getByRole("region", { name: /Market performance treemap/i }))
           .getByRole("button", { name: /US \(EUSA\)/ });
       expect(tileNow().className).not.toMatch(/flash/);
 
@@ -460,12 +473,95 @@ describe("MarketHeatmap — model rows without numbers (MAP#3)", () => {
       rows: [countryRow({ quote_type: "model", last: null, change_pct: null })],
     });
     const { container } = render(<MarketHeatmapPane code="MAP" />);
-    const tile = within(screen.getByRole("region", { name: /ETF performance heatmap/i }))
+    const tile = within(screen.getByRole("region", { name: /Market performance treemap/i }))
       .getByRole("button", { name: /US \(EUSA\)/ });
     expect(tile.getAttribute("aria-label")).toMatch(/—/);
     expect(tile.getAttribute("aria-label")).toMatch(/model/);
     expect(tile.getAttribute("aria-label")).not.toMatch(/0\.00/);
     expect(container.textContent ?? "").not.toMatch(/NaN/);
     expect(screen.getByTestId("map-model-badge")).toBeInTheDocument();
+  });
+});
+
+describe("Unified market map", () => {
+  it("opens a CoinGecko-only asset chart by exact provider ID instead of navigating to an unsupported ticker", () => {
+    mockOk({ rows: [{ id: "figure-heloc", symbol: "FIGR_HELOC", name: "Figure Heloc", country: "CRYPTO", source: "coingecko", change_pct: -4.2 }] });
+    render(<MarketHeatmapPane code="MAP" />);
+    fireEvent.click(screen.getByRole("button", { name: /^Crypto/ }));
+    const tile = within(screen.getByRole("region", { name: /Market performance treemap/i })).getByRole("button", { name: /FIGR_HELOC/ });
+    fireEvent.click(tile);
+    expect(historyChartRow.current).toMatchObject({ id: "figure-heloc", symbol: "FIGR_HELOC" });
+    expect(screen.getByRole("dialog", { name: "FIGR_HELOC price chart" })).toBeTruthy();
+    expect(navigateSpy).not.toHaveBeenCalled();
+  });
+
+  it("opens normal equity tile selections in the price chart function", () => {
+    mockOk({ rows: [{ id: "AAPL", symbol: "AAPL", name: "Apple", country: "US", source: "yfinance", change_pct: 1.2 }] });
+    render(<MarketHeatmapPane code="MAP" />);
+    fireEvent.click(screen.getByRole("button", { name: "Equities" }));
+    fireEvent.click(within(screen.getByRole("region", { name: /Market performance treemap/i })).getByRole("button", { name: /AAPL/ }));
+    expect(setFocusedTargetSpy).toHaveBeenCalledWith("GP", "AAPL");
+    expect(navigateSpy).toHaveBeenCalledWith("/symbol/AAPL/GP");
+  });
+  it("treats Crypto as a country peer and opens its coin universe", () => {
+    mockOk({ change_pct_period: "mixed", rows: [countryRow(), { id: "CRYPTO", country: "CRYPTO", symbol: "BTC-USD", name: "Crypto basket", change_pct: 2.1, change_pct_period: "24h", drilldown: "CRYPTO" }] });
+    render(<MarketHeatmapPane code="MAP" />);
+    fireEvent.click(within(screen.getByRole("region", { name: /performance treemap/i })).getByRole("button", { name: /CRYPTO.*24h/i }));
+    expect(mockArgs.current?.params).toMatchObject({ view: "crypto", market: "CRYPTO" });
+    expect(screen.getByRole("button", { name: /Crypto/, pressed: true })).toBeTruthy();
+  });
+
+  it("routes the legacy SECT preset through the canonical MAP API", () => {
+    mockOk({ rows: [sectorRow()] });
+    render(<MarketHeatmapPane code="SECT" />);
+    expect(mockArgs.current?.code).toBe("MAP");
+    expect(mockArgs.current?.params).toMatchObject({ view: "sectors", period: "1D" });
+  });
+
+  it("switches between MAP and SECT correctly when the workspace reuses the same pane", () => {
+    mockOk({ rows: [countryRow()] });
+    const { rerender } = render(<MarketHeatmapPane code="MAP" />);
+    fireEvent.click(screen.getByRole("button", { name: /^Crypto/ }));
+    rerender(<MarketHeatmapPane code="SECT" />);
+    expect(mockArgs.current?.params).toMatchObject({ view: "sectors" });
+    rerender(<MarketHeatmapPane code="MAP" />);
+    expect(mockArgs.current?.params).toMatchObject({ view: "world" });
+  });
+
+  it("sizes known caps without inventing an area for missing caps, retaining missing names in the table", () => {
+    mockOk({ rows: [
+      { id: "A", symbol: "AAA", name: "Alpha", sector: "Technology", country: "US", market_cap: 100, market_cap_currency: "USD", change_pct: 1 },
+      { id: "B", symbol: "BBB", name: "Beta", sector: "Technology", country: "US", market_cap: null, change_pct: null },
+    ] });
+    render(<MarketHeatmapPane code="MAP" />);
+    fireEvent.click(screen.getByRole("button", { name: "Equities" }));
+    expect(screen.getByRole("combobox", { name: "Tile size" })).toHaveValue("market_cap");
+    expect(screen.getByTestId("market-treemap").querySelectorAll(".mm-tile")).toHaveLength(1);
+    expect(screen.getByTestId("map-sizing-note").textContent).toContain("1 missing-weight");
+    fireEvent.click(screen.getByRole("button", { name: "Table" }));
+    expect(screen.getByRole("button", { name: "BBB" })).toBeTruthy();
+  });
+
+  it("falls back to clearly labeled equal areas for incompatible cap currencies", () => {
+    mockOk({ rows: [
+      { symbol: "A", market_cap: 100, market_cap_currency: "USD" },
+      { symbol: "B", market_cap: 300, market_cap_currency: "TRY" },
+    ] });
+    render(<MarketHeatmapPane code="MAP" />);
+    fireEvent.click(screen.getByRole("button", { name: "Equities" }));
+    expect(screen.getByRole("combobox", { name: "Tile size" })).toHaveValue("equal");
+    expect(screen.queryByRole("option", { name: "Market cap" })).toBeNull();
+  });
+
+  it("retains tiles on refresh and shows an empty search result with a way back", () => {
+    mockOk({ rows: [countryRow()] });
+    (mockReturn.current as { state: string }).state = "refreshing";
+    render(<MarketHeatmapPane code="MAP" />);
+    expect(screen.getByTestId("market-treemap")).toBeTruthy();
+    expect(screen.getByText("Updating", { exact: true })).toBeTruthy();
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "nomatch" } });
+    expect(screen.getByText("No matching instruments")).toBeTruthy();
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: "" } });
+    expect(screen.getByTestId("market-treemap")).toBeTruthy();
   });
 });

@@ -11,6 +11,9 @@ export interface AgentSignal {
   score: number;
 }
 
+/** Where one evidence row's data came from. Null means the function reported no mode. */
+export type AgentDataMode = "live" | "cached" | "synthetic";
+
 export interface AgentFunctionEvidence {
   code: string;
   category: string;
@@ -22,6 +25,29 @@ export interface AgentFunctionEvidence {
   fallback: boolean;
   elapsed_ms: number;
   signals: AgentSignal[];
+  /** Live or cached real output, the synthetic probe, or null when the function reported no mode. */
+  data_mode?: AgentDataMode | null;
+  /** Live: when the output was fetched. Cached: when it was first fetched. Null when unknown. */
+  as_of?: string | null;
+  from_cache?: boolean;
+}
+
+/**
+ * Per-candidate evidence counts by data mode. `live` and `cached` are null
+ * (not reported) unless every counted function reported its mode, so a null
+ * never reads as zero. `synthetic` is the transparent fast-probe rows.
+ */
+export interface AgentEvidenceModes {
+  live: number | null;
+  cached: number | null;
+  failed: number;
+  synthetic: number;
+  unreported: number;
+  data_mode_reported: boolean;
+  /** Oldest "as of" stamp among the cached rows, or null. */
+  cached_as_of: string | null;
+  /** Live run only: rows not started because the time budget ended. Not counted in any other figure. */
+  skipped?: number;
 }
 
 export interface AgentCandidateResult {
@@ -34,6 +60,8 @@ export interface AgentCandidateResult {
   signal_functions: number;
   function_count: number;
   top_evidence: AgentFunctionEvidence[];
+  /** Absent only on responses from an older backend. */
+  modes?: AgentEvidenceModes;
 }
 
 export interface AgentExcludedFunction {
@@ -53,6 +81,9 @@ export interface BestSymbolAgentResult {
   elapsed_ms: number;
   method: string;
   methodology?: string;
+  /** Live run only: true when the time budget ended before every call started (partial result). */
+  incomplete?: boolean;
+  skipped_count?: number;
 }
 
 export interface RunBestSymbolAgentRequest {

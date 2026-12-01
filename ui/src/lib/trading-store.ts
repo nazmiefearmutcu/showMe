@@ -34,6 +34,7 @@
  */
 import { create } from "zustand";
 import { sidecarFetch } from "./sidecar";
+import { isAlpacaBrokerName } from "./equity-order-preview";
 import { usePortfolioStore } from "./portfolio-store";
 
 /**
@@ -53,6 +54,7 @@ function _newIdempotencyKey(): string {
 export type OrderSide = "buy" | "sell";
 export type OrderType = "market" | "limit" | "stop" | "stop_limit";
 export type TimeInForce = "day" | "gtc" | "ioc" | "fok";
+export type MarginMode = "cross" | "isolated";
 
 export type ConfirmKind = "submit" | "close" | "cancel";
 
@@ -86,6 +88,31 @@ export interface TicketState {
   stopPrice: number | null;
   tif: TimeInForce;
   notes: string;
+  /** PAPER portfolios only. Omitted from the body at the defaults (1x, cross, not reduce-only). */
+  leverage?: number;
+  marginMode?: MarginMode;
+  reduceOnly?: boolean;
+  /**
+   * PAPER option tickets only. `product` is the MIS/NRML tag; `lotSize` makes the
+   * backend refuse a quantity that is not a whole number of lots; `referencePrice`
+   * is the premium a market option order fills at (the chain mid shown on the ticket).
+   */
+  product?: "MIS" | "NRML";
+  lotSize?: number;
+  referencePrice?: number;
+  /** Equity product type (Alpaca tickets). Omitted means delivery. */
+  productType?: "delivery" | "intraday" | "margin";
+  /**
+   * Lot and product check from the equity preview. Submit is refused unless
+   * the status is "ok". Undefined on tickets that have no equity preview.
+   */
+  lotGate?: LotGate;
+}
+
+/** Result of the equity preview's lot-size and product-type check. */
+export interface LotGate {
+  status: "pending" | "ok" | "blocked";
+  reason?: string;
 }
 
 export interface PendingConfirm {
@@ -96,6 +123,12 @@ export interface PendingConfirm {
   // cancel-only — DELETE doesn't go through POST /api/broker/orders:
   orderId?: string;
   symbol?: string;
+  /**
+   * Which surface staged the order. A chart-staged order ("chart") is
+   * confirmed by the chart host's modal; the OrderTicket form only hosts the
+   * confirmations it staged itself, so two modals never stack.
+   */
+  origin?: "ticket" | "chart";
 }
 
 export interface LastResult {
@@ -104,6 +137,10 @@ export interface LastResult {
   orderId?: string;
   symbol?: string;
   error?: string;
+  /** Where the server kept the equity product type: "paper_book", "local_order_meta" or null (echoed only). */
+  productTypeStore?: string | null;
+  /** Set when the venue published no lot size, so the quantity went out unchecked. */
+  lotSizeNote?: string | null;
 }
 
 interface TradingStoreShape {
@@ -115,7 +152,7 @@ interface TradingStoreShape {
   openTicket: (credentialId: string, brokerName: string, accountLabel?: string) => void;
   closeTicket: () => void;
   setTicketField: <K extends keyof TicketState>(k: K, v: TicketState[K]) => void;
-  requestSubmit: (accountLabel?: string) => void;
+  requestSubmit: (accountLabel?: string, origin?: "ticket" | "chart") => void;
   /**
    * @deprecated Use `requestCancel` + `confirm` to keep the re-type guard.
    * Retained only so older test fixtures keep compiling; production code
@@ -128,7 +165,7 @@ interface TradingStoreShape {
     accountLabel: string,
     symbol?: string,
   ) => void;
-  closePosition: (brokerName: string, symbol: string, currentSide: OrderSide | null, quantity: number, accountLabel?: string) => void;
+  closePosition: (brokerName: string, symbol: string, currentSide: OrderSide | null, quantity: number, accountLabel?: string, origin?: "ticket" | "chart") => void;
   confirm: (typedLabel: string) => Promise<void>;
   dismissConfirm: () => void;
   clearLastResult: () => void;
@@ -140,12 +177,13 @@ const _DEFAULT_TICKET = (
   accountLabel: string,
 ): TicketState => ({
   credentialId, brokerName, accountLabel,
+  productType: "delivery",
   symbol: "", side: "buy", orderType: "market", quantity: 0,
   limitPrice: null, stopPrice: null, tif: "gtc", notes: "",
 });
 
 function _ticketToBody(t: TicketState): Record<string, unknown> {
-  return {
+  const body: Record<string, unknown> = {
     broker: t.brokerName,
     symbol: t.symbol,
     side: t.side,
@@ -156,6 +194,23 @@ function _ticketToBody(t: TicketState): Record<string, unknown> {
     stop_price: t.orderType === "stop" || t.orderType === "stop_limit" ? t.stopPrice : null,
     notes: t.notes,
   };
+  // Margin fields are sent only when they differ from the defaults, so plain
+  // orders keep the exact body they always had.
+  if (t.leverage != null && t.leverage !== 1) body.leverage = t.leverage;
+  if (t.marginMode && t.marginMode !== "cross") body.margin_mode = t.marginMode;
+  if (t.reduceOnly) body.reduce_only = true;
+  // Option-ticket fields are sent only when set, so every other order body is unchanged.
+  if (t.product) body.product = t.product;
+  if (t.lotSize != null) body.lot_size = t.lotSize;
+  if (t.orderType === "market" && t.referencePrice != null) body.limit_price = t.referencePrice;
+  // Alpaca tickets always state their product type. Other venues state it only when it
+  // is not the default: the server reads an absent product type as delivery and checks
+  // every type against the venue (the adapter's declared product types), so a delivery
+  // order keeps the exact body it always had and an intraday one is never sent unlabelled.
+  if (t.productType && (isAlpacaBrokerName(t.brokerName) || t.productType !== "delivery")) {
+    body.product_type = t.productType;
+  }
+  return body;
 }
 
 export const useTradingStore = create<TradingStoreShape>((set, get) => ({
@@ -175,7 +230,7 @@ export const useTradingStore = create<TradingStoreShape>((set, get) => ({
     set({ ticket: { ...cur, [k]: v } });
   },
 
-  requestSubmit: (accountLabel = "") => {
+  requestSubmit: (accountLabel = "", origin = "ticket") => {
     const t = get().ticket;
     if (!t) return;
     // Round 24 CRITICAL — never overwrite an in-flight pendingConfirm. A
@@ -184,6 +239,21 @@ export const useTradingStore = create<TradingStoreShape>((set, get) => ({
     // first POST was still in-flight, so this protects us from racing the
     // confirm dialog itself.
     if (get().submitting) return;
+    // Lot and product gate: an equity ticket whose preview has not cleared the
+    // lot size (or failed to load it) is refused here, before any confirmation.
+    // An Alpaca ticket with no gate yet (preview not run) is refused too: fail closed.
+    const gate: LotGate | undefined =
+      t.lotGate ?? (isAlpacaBrokerName(t.brokerName) ? { status: "pending" } : undefined);
+    if (gate && gate.status !== "ok") {
+      set({
+        lastResult: {
+          ok: false,
+          kind: "submit",
+          error: gate.reason ?? "lot size not verified yet; wait for the preview",
+        },
+      });
+      return;
+    }
     // Prefer the caller-provided label; fall back to whatever was wired in at
     // openTicket time. The confirm() guard rejects empty values either way.
     const resolved = accountLabel || t.accountLabel || "";
@@ -195,6 +265,7 @@ export const useTradingStore = create<TradingStoreShape>((set, get) => ({
         brokerName: t.brokerName,
         accountLabel: resolved,
         payload: body,
+        origin,
       },
     });
   },
@@ -244,7 +315,7 @@ export const useTradingStore = create<TradingStoreShape>((set, get) => ({
     });
   },
 
-  closePosition: (brokerName, symbol, currentSide, quantity, accountLabel = "") => {
+  closePosition: (brokerName, symbol, currentSide, quantity, accountLabel = "", origin = "ticket") => {
     if (get().submitting) return;
     // HNT-03: an unrecognized position side must never be guessed into a
     // directional close order — surface the error and refuse to stage the
@@ -267,6 +338,7 @@ export const useTradingStore = create<TradingStoreShape>((set, get) => ({
         brokerName,
         accountLabel,
         symbol,
+        origin,
         payload: {
           broker: brokerName,
           symbol,
@@ -351,7 +423,12 @@ export const useTradingStore = create<TradingStoreShape>((set, get) => ({
       // expects.
       const headers: Record<string, string> = { "Content-Type": "application/json" };
       if (idemKey) headers["Idempotency-Key"] = idemKey;
-      const resp = await sidecarFetch<{ broker: string; order: { id: string; status: string } }>(
+      const resp = await sidecarFetch<{
+        broker: string;
+        order: { id: string; status: string };
+        product_type_store?: string | null;
+        lot_size_note?: string | null;
+      }>(
         "/api/broker/orders",
         {
           method: "POST",
@@ -362,7 +439,14 @@ export const useTradingStore = create<TradingStoreShape>((set, get) => ({
       set({
         submitting: false,
         pendingConfirm: null,
-        lastResult: { ok: true, kind: pc.kind, orderId: resp.order?.id, symbol: pc.symbol },
+        lastResult: {
+          ok: true,
+          kind: pc.kind,
+          orderId: resp.order?.id,
+          symbol: pc.symbol,
+          productTypeStore: pc.kind === "submit" ? (resp.product_type_store ?? null) : undefined,
+          lotSizeNote: pc.kind === "submit" ? (resp.lot_size_note ?? null) : undefined,
+        },
         ticket: pc.kind === "submit" ? null : get().ticket,
       });
       await usePortfolioStore.getState().loadPortfolio();
@@ -384,3 +468,11 @@ export const useTradingStore = create<TradingStoreShape>((set, get) => ({
   dismissConfirm: () => set({ pendingConfirm: null }),
   clearLastResult: () => set({ lastResult: null }),
 }));
+
+/** One plain sentence on where the product type went; a missing store is said, not hidden. */
+export function productStoreNote(store: string | null | undefined): string {
+  if (store === "paper_book") return " · product type stored on the PAPER order";
+  if (store === "local_order_meta") return " · product type stored in showMe's local order record";
+  if (store === null) return " · product type echoed only (not stored)";
+  return "";
+}

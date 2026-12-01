@@ -58,6 +58,7 @@ from showme.engine.functions.calendar._common import (
     provenance_metadata,
     with_dataset_freshness,
 )
+from showme.engine.functions.news.cn import normalise_symbol
 from showme.engine.services import country_gates as cg
 from showme.engine.services import world_events as we
 
@@ -203,6 +204,10 @@ class MEETFunction(BaseFunction):
         if symbol_news_error:
             warnings.append(f"symbol_events: awareness news unavailable: {symbol_news_error}")
         gate_holiday_rows, gate_statuses = gate_bundle
+        for gate in gate_statuses:
+            for note in gate.get("notes") or []:
+                failed_calls.append(f"/calendar/holidays: {note}")
+                warnings.append(f"holidays unavailable, not checked: {note}")
         if gate_holiday_rows:
             # Holidays ride the calendar pipeline (kind=economic rows with a
             # real ISO country and provider-labelled source).
@@ -309,9 +314,10 @@ class MEETFunction(BaseFunction):
         country_index = we.build_country_index(unfiltered_upcoming + unfiltered_past, now=now)
 
         if not rows:
+            unavailable = bool(failed_calls)
             reason = (
-                "Awareness did not answer: " + "; ".join(warnings)
-                if warnings else
+                "Awareness requests failed: " + "; ".join(failed_calls)
+                if unavailable else
                 "No world events were returned."
             )
             empty_hash, empty_new, empty_removed = _delta([], known_ids)
@@ -325,7 +331,7 @@ class MEETFunction(BaseFunction):
             )
             empty_data = _shell(
                 now=now,
-                status="provider_unavailable" if warnings else "empty",
+                status="provider_unavailable" if unavailable else "empty",
                 reason=reason,
                 rows=[], upcoming=[], past=[],
                 country_index=[], country_catalog=_catalog(),
@@ -333,7 +339,7 @@ class MEETFunction(BaseFunction):
                 query=query, days_ahead=days_ahead, days_back=days_back,
                 limit=limit, dropped_no_time=dropped_no_time,
                 mode=mode, tags=tags, data_filter=data_filter,
-                data_mode="provider_unavailable" if warnings else "empty",
+                data_mode="provider_unavailable" if unavailable else "empty",
                 provider_mode=provider_mode,
                 hash=empty_hash, new_rows=empty_new,
                 removed_ids=empty_removed, since_echo=since,
@@ -353,7 +359,7 @@ class MEETFunction(BaseFunction):
                     **provenance_metadata(aw_responses, provider_errors=warnings),
                     "live": False,
                     "fallback": True,
-                    "data_mode": "provider_unavailable" if warnings else "empty",
+                    "data_mode": "provider_unavailable" if unavailable else "empty",
                     "requested_mode": provider_mode,
                 },
             )
@@ -448,8 +454,12 @@ class MEETFunction(BaseFunction):
         else:
             if calendar_failed:
                 live_mode = "cached_snapshot"
-            status = "ok" if forward_economic else "empty"
-            reason = None if forward_economic else "No upcoming economic events in the window."
+            has_results = bool(ordered) if effective_kind == "world" else bool(forward_economic)
+            status = "ok" if has_results else "empty"
+            reason = None if has_results else (
+                "No world headlines match the selected filters." if effective_kind == "world"
+                else "No upcoming economic events in the window."
+            )
         payload = _shell(
             now=now,
             status=status,
@@ -559,14 +569,15 @@ class MEETFunction(BaseFunction):
         looks like "no news for this symbol".
         """
         global _SYMBOL_NEWS_CACHE
-        key = ",".join(sorted(symbols))
+        news_symbols = sorted({normalise_symbol(symbol) for symbol in symbols} - {""})
+        key = ",".join(news_symbols)
         cached = _SYMBOL_NEWS_CACHE
         if cached is not None and cached[0] == key and (time.monotonic() - cached[1]) < _SYMBOL_NEWS_TTL_S:
             if responses is not None:
                 responses.append(cached[3])
             return list(cached[2]), None
         resp, error = await aw_get(self, "/news", {
-            "symbols": ",".join(symbols),
+            "symbols": ",".join(news_symbols),
             "hours": _NEWS_LOOKBACK_HOURS,
             "min_quality": "standard",
             "limit": 100,

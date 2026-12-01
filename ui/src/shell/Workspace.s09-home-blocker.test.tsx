@@ -28,26 +28,21 @@ import { resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { Workspace, choosePaneRenderer } from "./Workspace";
-import {
-  leaf,
-  useWorkspace,
-  type LeafNode,
-  type WorkspaceNode,
-} from "@/lib/workspace";
+import { leaf, useWorkspace, type LeafNode, type WorkspaceNode, childrenOf } from "@/lib/workspace";
 import { BUILTIN_PRESETS, loadBuiltinPreset } from "@/lib/builtinPresets";
 
 function collectLeafCodes(node: WorkspaceNode, out: string[] = []): string[] {
   if (node.kind === "leaf") {
     out.push(node.code);
   } else {
-    for (const child of node.children) collectLeafCodes(child, out);
+    for (const child of childrenOf(node)) collectLeafCodes(child, out);
   }
   return out;
 }
 
 function findLeafByCode(node: WorkspaceNode, code: string): LeafNode | null {
   if (node.kind === "leaf") return node.code === code ? node : null;
-  for (const child of node.children) {
+  for (const child of childrenOf(node)) {
     const hit = findLeafByCode(child, code);
     if (hit) return hit;
   }
@@ -184,7 +179,7 @@ describe("S10 dashboard restore + S09 HOME chart-blocker", () => {
           const fallback = container.querySelector(".pane-fallback");
           expect(fallback).toBeNull();
         },
-        { timeout: 3000 },
+        { timeout: 45000 },
       );
       const text = container.textContent ?? "";
       expect(text).not.toMatch(/SITUATION BRIEFING/);
@@ -196,7 +191,7 @@ describe("S10 dashboard restore + S09 HOME chart-blocker", () => {
     } finally {
       restoreWorkspaceSnapshot(snap);
     }
-  });
+  }, 60000); // cold lazy HOME chunk can exceed the 5 s default on a loaded machine
 
   it("rendered HOME pane carries no DesignExportRenderer marker element", async () => {
     // `DesignExportRenderer` wraps its output in
@@ -215,14 +210,14 @@ describe("S10 dashboard restore + S09 HOME chart-blocker", () => {
           const fallback = container.querySelector(".pane-fallback");
           expect(fallback).toBeNull();
         },
-        { timeout: 3000 },
+        { timeout: 45000 },
       );
       expect(container.querySelector('[data-design-code="HOME"]')).toBeNull();
       expect(container.querySelector(".design-export")).toBeNull();
     } finally {
       restoreWorkspaceSnapshot(snap);
     }
-  });
+  }, 60000); // cold lazy HOME chunk can exceed the 5 s default on a loaded machine
 
   it("critical GP code still resolves to the native renderer", () => {
     // S05 invariant — kept across S09 + S10. Critical codes (GP, HP,

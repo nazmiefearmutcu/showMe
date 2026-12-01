@@ -23,14 +23,9 @@ import {
   StatusDivider,
   StatusSection,
 } from "@/design-system";
-import { formatNumberFixed } from "@/lib/format";
+import { formatCurrency, formatNumberFixed, isoCurrency } from "@/lib/format";
 import { useFunction } from "@/lib/useFunction";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-  SegmentedControl,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import {
   usePersistentNumber,
   usePersistentOption,
@@ -175,6 +170,10 @@ export function FXHPane({ code, symbol }: FunctionPaneProps) {
     [payload],
   );
   const curve = useMemo(() => payload?.curve ?? [], [payload]);
+  // Home-currency amounts (P&L, value) and foreign-currency notional are shown in their own
+  // codes, never as a dollar figure and never converted.
+  const homeCcy = rows[0] ? rowHomeCurrency(rows[0]) : "USD";
+  const foreignCcy = isoCurrency(rows[0]?.currency) ?? "USD";
   const isLive = payload?.source_mode === "live_yfinance_quote";
   const noData =
     state === "ok" &&
@@ -251,7 +250,7 @@ export function FXHPane({ code, symbol }: FunctionPaneProps) {
               color: pnlColor(r.carry_pnl_home),
             }}
           >
-            {fmtMoney(r.carry_pnl_home, true)}
+            {fmtMoney(r.carry_pnl_home, true, rowHomeCurrency(r))}
           </span>
         ),
       },
@@ -267,7 +266,7 @@ export function FXHPane({ code, symbol }: FunctionPaneProps) {
               color: pnlColor(r.pnl_if_home_weakens),
             }}
           >
-            {fmtMoney(r.pnl_if_home_weakens, true)}
+            {fmtMoney(r.pnl_if_home_weakens, true, rowHomeCurrency(r))}
           </span>
         ),
       },
@@ -283,7 +282,7 @@ export function FXHPane({ code, symbol }: FunctionPaneProps) {
               color: pnlColor(r.pnl_if_home_strengthens),
             }}
           >
-            {fmtMoney(r.pnl_if_home_strengthens, true)}
+            {fmtMoney(r.pnl_if_home_strengthens, true, rowHomeCurrency(r))}
           </span>
         ),
       },
@@ -300,7 +299,7 @@ export function FXHPane({ code, symbol }: FunctionPaneProps) {
   const ratesAreDefault =
     baseRate === DEFAULT_BASE_RATE && homeRate === DEFAULT_HOME_RATE;
   const assumedParts = [
-    exposureIsDefault ? `exposure ${fmtMoney(notional, false)}` : null,
+    exposureIsDefault ? `exposure ${fmtMoney(notional, false, foreignCcy)}` : null,
     ratesAreDefault
       ? `rates ${(baseRate * 100).toFixed(2)}% foreign / ${(homeRate * 100).toFixed(2)}% home`
       : null,
@@ -391,25 +390,25 @@ export function FXHPane({ code, symbol }: FunctionPaneProps) {
         <section style={kpiGridStyle} aria-label="FXH KPI ribbon">
           <StatCard
             label="Home value"
-            value={fmtMoney(payload?.total_home_value, false)}
-            caption={`${fmtMoney(notional, false)} NOTIONAL · ${fmtNum(payload?.hedge_ratio != null ? payload.hedge_ratio * 100 : null, 0)}% HEDGED`}
+            value={fmtMoney(payload?.total_home_value, false, homeCcy)}
+            caption={`${fmtMoney(notional, false, foreignCcy)} NOTIONAL · ${fmtNum(payload?.hedge_ratio != null ? payload.hedge_ratio * 100 : null, 0)}% HEDGED`}
             tone="neutral"
           />
           <StatCard
             label="Carry P&L"
-            value={fmtMoney(payload?.total_carry_pnl, true)}
+            value={fmtMoney(payload?.total_carry_pnl, true, homeCcy)}
             caption={`${days}D FORWARD OVERLAY`}
             tone={pnlTone(payload?.total_carry_pnl)}
           />
           <StatCard
             label={`If home −${fmtShock(shock)}%`}
-            value={fmtMoney(payload?.total_pnl_if_home_strengthens, true)}
+            value={fmtMoney(payload?.total_pnl_if_home_strengthens, true, homeCcy)}
             caption="RESIDUAL + CARRY"
             tone={pnlTone(payload?.total_pnl_if_home_strengthens)}
           />
           <StatCard
             label={`If home +${fmtShock(shock)}%`}
-            value={fmtMoney(payload?.total_pnl_if_home_weakens, true)}
+            value={fmtMoney(payload?.total_pnl_if_home_weakens, true, homeCcy)}
             caption="RESIDUAL + CARRY"
             tone={pnlTone(payload?.total_pnl_if_home_weakens)}
           />
@@ -517,11 +516,7 @@ export function FXHPane({ code, symbol }: FunctionPaneProps) {
                 onChange={setShock}
               />
               <LoadStatePill state={state} status={payload?.status} />
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                title="Refresh hedge book"
-              />
+
             </FunctionControlGroup>
           }
         />
@@ -597,14 +592,16 @@ function pnlTone(v: number | null | undefined): "positive" | "negative" {
   return (v ?? 0) >= 0 ? "positive" : "negative";
 }
 
-function fmtMoney(v: number | null | undefined, signed: boolean): string {
+/** The row's home (quote) currency. The engine default is USD when a row carries none. */
+function rowHomeCurrency(r: FXHRow): string {
+  return isoCurrency(r.home_currency) ?? "USD";
+}
+
+/** A native amount in its own currency code. Never converted to the display currency. */
+function fmtMoney(v: number | null | undefined, signed: boolean, ccy: string): string {
   if (v == null || !Number.isFinite(v)) return "—";
-  const a = Math.abs(v);
   const sign = v < 0 ? "-" : signed ? "+" : "";
-  if (a >= 1e9) return `${sign}$${(a / 1e9).toFixed(2)}B`;
-  if (a >= 1e6) return `${sign}$${(a / 1e6).toFixed(2)}M`;
-  if (a >= 1e3) return `${sign}$${(a / 1e3).toFixed(2)}K`;
-  return `${sign}$${a.toFixed(2)}`;
+  return `${sign}${formatCurrency(Math.abs(v), { compact: true, fractionDigits: 2, currency: ccy })}`;
 }
 
 function fmtNum(v: number | null | undefined, digits = 2): string {

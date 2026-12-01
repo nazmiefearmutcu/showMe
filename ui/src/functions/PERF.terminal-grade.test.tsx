@@ -9,7 +9,7 @@
  *       detail with the sample size N shown; "inf" → "∞"; small-N caveat.
  *  F3 — drawdown shown as a negative LOSS, red.
  *  F4 — both tables have caption + scope + aria-label; equity SVG has
- *       role="img" + aria-label; refresh button aria-busy/disabled; rows are
+ *       role="img" + aria-label; loading state aria-busy; rows are
  *       keyboard-operable + aria-selected; single pane-level role=status.
  *  F5 — Empty when no data; Skeleton when loading + empty; last-updated
  *       freshness indicator from generated_at (frozen clock).
@@ -53,7 +53,7 @@ const _detail = (over: Partial<BotPerformanceDetail> = {}): BotPerformanceDetail
   metrics: _metrics(),
   trades: [{ entry_time: "2026-05-22T10:00:00Z", exit_time: "2026-05-22T11:00:00Z",
              entry_price: 100, exit_price: 110, qty: 100, pnl: 10, pnl_pct: 10 }],
-  equity_curve: [{ t: "start", equity: 10000 }, { t: "x", equity: 10050 }],
+  equity_curve: [{ t: "start", equity: 10000 }, { t: "2026-05-22T11:00:00Z", equity: 10050 }],
   starting_equity: 10000,
   equity_source: null,
   ...over,
@@ -163,8 +163,9 @@ describe("PERF F3 — drawdown reads as a negative loss", () => {
   it("renders Max DD as a negative, red value in the detail KPI strip", () => {
     seedSelected({ metrics: _metrics({ max_drawdown: 8 }) });
     render(<PERFPane />);
-    // Detail KPI strip "Max DD" → -$8 sign-coloured.
-    const dd = screen.getByText(/-\$8/);
+    // Detail KPI strip "Max DD" → -8 USDT sign-coloured. The bot trades BTC/USDT, so its PnL
+    // is in USDT; it is labelled as such and never shown as dollars.
+    const dd = screen.getByText(/-8 USDT/);
     expect(dd).toBeInTheDocument();
     expect(dd.className).toMatch(/u-text-negative/);
   });
@@ -175,7 +176,7 @@ describe("PERF F3 — drawdown reads as a negative loss", () => {
     });
     render(<PERFPane />);
     const cell = screen.getByTestId("perf-row-dd-a");
-    expect(cell.textContent).toMatch(/-\$12/);
+    expect(cell.textContent).toMatch(/-12 USDT/);
     expect(cell.className).toMatch(/u-text-negative/);
   });
 });
@@ -190,7 +191,8 @@ describe("PERF F4 — a11y", () => {
     const table = screen.getByRole("table", { name: /leaderboard/i });
     // DataGrid carries the accessible name via aria-label (no <caption>).
     expect(table.getAttribute("aria-label")).toBe("Performance leaderboard");
-    expect(table.querySelectorAll("th[scope='col']").length).toBe(5);
+    // Updated: a compare checkbox column was added in front of Symbol (5 -> 6).
+    expect(table.querySelectorAll("th[scope='col']").length).toBe(6);
   });
 
   it("trades DataGrid has an aria-label and scope columns", () => {
@@ -201,22 +203,22 @@ describe("PERF F4 — a11y", () => {
     expect(table.querySelectorAll("th[scope='col']").length).toBe(6);
   });
 
-  it("equity SVG has role=img and a descriptive aria-label", () => {
+  // Superseded: the fixed-size SVG was replaced by the shared TimeSeriesChart.
+  // The accessible wrapper keeps the same contract (group + descriptive label).
+  it("equity chart wrapper is a labelled group that discloses it is simulated", () => {
     seedSelected();
     render(<PERFPane />);
-    const svg = screen.getByTestId("perf-equity-svg");
-    expect(svg.getAttribute("role")).toBe("img");
-    expect(svg.getAttribute("aria-label")).toMatch(/Simulated equity curve/i);
-    expect(svg.getAttribute("aria-label")).toMatch(/start/i);
+    const chart = screen.getByTestId("perf-equity-chart");
+    expect(chart.getAttribute("role")).toBe("group");
+    expect(chart.getAttribute("aria-label")).toMatch(/Simulated equity curve/i);
+    expect(chart.getAttribute("aria-label")).toMatch(/Max drawdown/i);
   });
 
-  it("refresh button has aria-label, aria-busy + disabled while loading", () => {
-    usePerformanceStore.setState({ loading: true, leaderboard: [_entry({ bot_id: "a" })] });
+  it("exposes the initial loading state to assistive technology", () => {
+    usePerformanceStore.setState({ loading: true, leaderboard: [] });
     render(<PERFPane />);
-    const btn = screen.getByTestId("perf-refresh");
-    expect(btn.getAttribute("aria-label")).toBeTruthy();
-    expect(btn.getAttribute("aria-busy")).toBe("true");
-    expect((btn as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByTestId("perf-loading").getAttribute("aria-busy")).toBe("true");
+    expect(screen.queryByTestId("perf-refresh")).toBeNull();
   });
 
   it("KPI pills carry an accessible name", () => {

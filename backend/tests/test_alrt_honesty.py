@@ -60,15 +60,18 @@ async def test_add_builds_condition_from_seed_inputs(alrt_home: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_add_rejects_cross_direction_it_cannot_store(alrt_home: Path) -> None:
-    """ALRT#2: cross_up/cross_down are not representable; refuse, do not store."""
+async def test_add_stores_cross_direction_as_server_crossing(alrt_home: Path) -> None:
+    """ALRT#2 (updated): cross_up/cross_down are now stored as the stateful
+    cross_above / cross_below quote conditions that AlertEngine evaluates.
+    Earlier builds refused them because no crossing evaluator existed."""
     fn = ALRTFunction()
     res = await fn.execute(
         action="add", symbol="AAPL", field="price", direction="cross_up", threshold=200
     )
 
-    assert res.data["status"] == "input_error", res.data
-    assert await _listed_count(fn) == 0
+    assert res.data.get("status") != "input_error", res.data
+    assert res.data["condition"] == "AAPL.price cross_above 200"
+    assert await _listed_count(fn) == 1
 
 
 @pytest.mark.asyncio

@@ -22,13 +22,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/quotes", () => ({
   fetchQuote: vi.fn(),
 }));
+// Background monitor sync is a network call; these specs drive the pane only.
+vi.mock("@/lib/alert-monitors", () => ({
+  syncAlertMonitors: vi.fn(async () => ({ synced: 0, active: 0, rejected: [], armed: false, evaluator: { running: false, interval_seconds: null, ticks: 0 }, as_of: "" })),
+  monitorRules: () => [],
+  isPaneOnly: () => true,
+  monitorCondition: () => null,
+}));
 vi.mock("@/lib/tauri", () => ({
   invoke: vi.fn(async () => undefined),
   isInTauri: vi.fn(() => false),
 }));
-vi.mock("@/lib/toast", () => ({
-  toast: { info: vi.fn(), success: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
+vi.mock("@/lib/toast", () => {
+  const toast = { info: vi.fn(), success: vi.fn(), warn: vi.fn(), error: vi.fn() };
+  return { toast, toastFor: () => toast, onToastPushed: () => () => {} };
+});
 vi.mock("@/lib/confirm", () => ({ confirmAction: vi.fn(async () => true) }));
 // ALRT#5: the pane now mounts a live feed per active alert symbol. Keep these
 // specs REST-only so the live hook never consumes the mocked fetchQuote

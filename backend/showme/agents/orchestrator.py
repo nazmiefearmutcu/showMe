@@ -17,7 +17,10 @@ import importlib
 import inspect
 import logging
 import time
+from collections.abc import Callable
+from contextvars import ContextVar, Token
 from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
 from typing import Any
 
 from .planner import Plan, plan_for
@@ -27,6 +30,37 @@ from .viz import pick_viz
 from ..llm import CostEntry, build_default_providers, plan_for_smart
 
 LOG = logging.getLogger("showme.agents.orchestrator")
+
+# Live activity sink for one ask. The streaming service sets it inside the task
+# that runs ``ask`` so fan-out legs can report a ``start`` event before they run
+# without changing ``ask``'s signature (tests and non-streaming callers pass none).
+_EVENT_SINK: ContextVar[Callable[[dict[str, Any]], None] | None] = ContextVar(
+    "showme_ask_event_sink", default=None
+)
+# Fan-out legs in their fixed order. A leg's start ``seq`` is its 1-based index here;
+# it is a label for the live start row only. A leg can yield several evidence rows, so
+# ``seq`` does NOT equal the evidence position: the stream settles start rows at phase end.
+FANOUT_LEGS = ("portfolio", "scan", "news")
+
+
+def set_event_sink(sink: Callable[[dict[str, Any]], None] | None) -> Token[Any]:
+    """Install ``sink`` for the current context; returns the token for reset."""
+    return _EVENT_SINK.set(sink)
+
+
+def emit_event(event: dict[str, Any]) -> None:
+    """Forward one live activity event to the installed sink, if any. Never raises."""
+    sink = _EVENT_SINK.get()
+    if sink is None:
+        return
+    try:
+        sink(event)
+    except Exception:  # noqa: BLE001 - observers are best effort
+        LOG.debug("ask event sink rejected an event", exc_info=True)
+
+
+def _utc_iso() -> str:
+    return datetime.now(tz=timezone.utc).isoformat()
 
 # History plumbing (G4 OPP wave): the pane may send the session's previous
 # Q/A turns for multi-turn context. The wire is capped and sanitized here so
@@ -114,6 +148,9 @@ class AskResponse:
     provider: str | None = None          # "anthropic" | "openai" | None
     cost_usd: float = 0.0                 # real CostEntry.usd for this ask
     was_llm_called: bool = False
+    # Provider-reported token counts for the PLAN call (0 on the deterministic path).
+    plan_input_tokens: int = 0
+    plan_output_tokens: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -123,7 +160,7 @@ class AskResponse:
         }
 
 
-async def ask(req: AskRequest, deps: Any) -> AskResponse:
+async def ask(req: AskRequest, deps: Any, *, use_llm_planner: bool = True) -> AskResponse:
     started = time.perf_counter()
     function_codes = _function_codes()
     # History plumbing (G4): sanitize once, thread only where it is consumed.
@@ -141,7 +178,8 @@ async def ask(req: AskRequest, deps: Any) -> AskResponse:
     # before/after ledger delta could. A deterministic plan (no providers,
     # cap hit, or any LLM fallback) yields ``None`` ⇒ $0 / no model.
     p_started = time.perf_counter()
-    providers = build_default_providers()
+    # Lite mode (use_llm_planner=False) never spends on the planner.
+    providers = build_default_providers() if use_llm_planner else []
     cost_entry: CostEntry | None = None
     if providers:
         try:
@@ -169,6 +207,8 @@ async def ask(req: AskRequest, deps: Any) -> AskResponse:
     model_used = cost_entry.model if cost_entry else None
     provider_name = cost_entry.provider if cost_entry else None
     plan_cost_usd = float(cost_entry.usd) if cost_entry else 0.0
+    plan_in_tokens = int(cost_entry.input_tokens) if cost_entry else 0
+    plan_out_tokens = int(cost_entry.output_tokens) if cost_entry else 0
 
     plan_phase = AskPhase(
         name="plan",
@@ -191,6 +231,8 @@ async def ask(req: AskRequest, deps: Any) -> AskResponse:
         ))
     elif "search" in plan.agents:
         s_started = time.perf_counter()
+        emit_event({"kind": "start", "origin": "planner", "seq": 1, "code": None,
+                    "params": {}, "started_at": _utc_iso()})
         search_result = await run_search(plan, deps)
         phases.append(AskPhase(
             name="search",
@@ -240,6 +282,8 @@ async def ask(req: AskRequest, deps: Any) -> AskResponse:
         provider=provider_name,
         cost_usd=plan_cost_usd,
         was_llm_called=was_llm_called,
+        plan_input_tokens=plan_in_tokens,
+        plan_output_tokens=plan_out_tokens,
     )
 
 
@@ -290,6 +334,8 @@ async def _fanout(plan: Plan, deps: Any) -> dict[str, Any]:
     branch_warnings: list[str] = []
 
     async def _run_branch(name: str, p: Plan) -> None:
+        emit_event({"kind": "start", "origin": "planner", "seq": FANOUT_LEGS.index(name) + 1,
+                    "code": name.upper(), "params": {}, "started_at": _utc_iso()})
         try:
             res = await asyncio.wait_for(run_search(p, deps), timeout=8.0)
             branches[name] = res
@@ -308,8 +354,12 @@ async def _fanout(plan: Plan, deps: Any) -> dict[str, Any]:
         _run_branch("news", news_plan),
     )
     evidence: list[dict[str, Any]] = []
-    for branch_name, branch in branches.items():
-        for item in _branch_evidence(branch_name, branch):
+    # Legs are read in their fixed order (not completion order) so each leg's
+    # evidence position lines up with the ``seq`` of its live start event.
+    for branch_name in FANOUT_LEGS:
+        if branch_name not in branches:
+            continue
+        for item in _branch_evidence(branch_name, branches[branch_name]):
             evidence.append(item)
     return {
         "kind": "fanout",
@@ -320,13 +370,31 @@ async def _fanout(plan: Plan, deps: Any) -> dict[str, Any]:
     }
 
 
+# Data-mode labels a function result may carry. Anything else is reported as
+# None ("not reported") rather than guessed, so the UI never invents a mode.
+KNOWN_DATA_MODES = frozenset({"live", "cached", "synthetic", "delayed", "stale", "snapshot"})
+
+
+def _data_mode(*sources: Any) -> str | None:
+    """First ``data_mode`` a function result reports, normalised; None when absent or unknown."""
+    for src in sources:
+        if not isinstance(src, dict):
+            continue
+        raw = src.get("data_mode")
+        if isinstance(raw, str) and raw.strip().lower() in KNOWN_DATA_MODES:
+            return raw.strip().lower()
+    return None
+
+
 def _branch_evidence(branch_name: str, branch: dict[str, Any]) -> list[dict[str, Any]]:
     if not isinstance(branch, dict):
         return []
     out: list[dict[str, Any]] = []
     for item in branch.get("evidence") or []:
         if isinstance(item, dict):
-            out.append({"branch": branch_name, **item})
+            # Keep the branch's own data mode when it supplied one.
+            # A label the item carries is normalised too: an unknown one becomes None, never passed through.
+            out.append({"branch": branch_name, **item, "data_mode": _data_mode(item)})
     if out:
         return out
     data = branch.get("data")
@@ -335,6 +403,7 @@ def _branch_evidence(branch_name: str, branch: dict[str, Any]) -> list[dict[str,
     sources: list[str] = []
     status = branch.get("kind") or "ok"
     elapsed_ms = None
+    mode: str | None = _data_mode(branch)
     if isinstance(data, dict):
         payload = data.get("data") if isinstance(data.get("data"), (dict, list)) else data
         sources = list(data.get("sources") or [])
@@ -342,6 +411,7 @@ def _branch_evidence(branch_name: str, branch: dict[str, Any]) -> list[dict[str,
         rows = _extract_rows_for_evidence(payload)
         if isinstance(payload, dict):
             status = str(payload.get("status") or data.get("status") or status)
+        mode = _data_mode(payload, data) or mode
     return [{
         "branch": branch_name,
         "code": str(code).upper(),
@@ -350,6 +420,7 @@ def _branch_evidence(branch_name: str, branch: dict[str, Any]) -> list[dict[str,
         "rows": len(rows),
         "top": [_evidence_row_label(row) for row in rows[:5]],
         "elapsed_ms": elapsed_ms,
+        "data_mode": mode,
     }]
 
 

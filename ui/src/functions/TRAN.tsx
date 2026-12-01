@@ -24,12 +24,7 @@ import {
 import { usePersistentString } from "./function-control-state";
 import { useFunction } from "@/lib/useFunction";
 import { defaultSymbolForFunction } from "@/lib/symbols";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-  SegmentedControl,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
 
 interface TranUtterance {
@@ -266,7 +261,7 @@ export function TRANPane({ code, symbol }: FunctionPaneProps) {
       }
       body={
         payload?.reason ??
-        `No ${isRelease ? "earnings release" : "earnings-call transcript"} was available for this symbol. Nothing is fabricated here — try refresh or another quarter.`
+        `No ${isRelease ? "earnings release" : "earnings-call transcript"} was available for this symbol. Nothing is fabricated here — try another quarter.`
       }
       action={
         <button onClick={refetch} className="btn">
@@ -431,12 +426,7 @@ export function TRANPane({ code, symbol }: FunctionPaneProps) {
                 />
               ) : null}
               <LoadStatePill state={state} status={status} />
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                disabled={!effectiveSymbol}
-                title={`Refresh ${noun}`}
-              />
+
             </FunctionControlGroup>
           }
         />

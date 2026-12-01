@@ -70,7 +70,7 @@ describe("TRAN pane — release view never says transcript", () => {
     render(<TRANPane code="TRAN" symbol="AAPL" />);
     expect(screen.getByLabelText("Search release")).toBeInTheDocument();
     expect(screen.queryByLabelText("Search transcript")).toBeNull();
-    expect(screen.getByTitle("Refresh release")).toBeInTheDocument();
+    expect(screen.queryByTitle("Refresh release")).toBeNull();
     expect(screen.queryByTitle("Refresh transcript")).toBeNull();
     expect(screen.queryByPlaceholderText(/transcript/i)).toBeNull();
   });

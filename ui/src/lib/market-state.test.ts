@@ -8,6 +8,7 @@
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  NYSE_EARLY_CLOSE_DAYS,
   __setHolidaysForTests,
   describeNyseMarketState,
   describeSessionState,
@@ -83,6 +84,29 @@ describe("getNyseMarketState — holidays", () => {
     __setHolidaysForTests(["2026-05-22"]);
     const friAsHoliday = new Date("2026-05-22T18:00:00Z");
     expect(getNyseMarketState(friAsHoliday)).toBe("closed-holiday");
+  });
+});
+
+describe("getNyseMarketState — early-close days", () => {
+  // Black Friday 2026-11-27 is a Friday in EST (UTC-5): 13:00 ET = 18:00 UTC.
+  it("Black Friday 2026 at 12:30 ET is still open", () => {
+    expect(getNyseMarketState(new Date("2026-11-27T17:30:00Z"))).toBe("open");
+  });
+  it("Black Friday 2026 at 13:00 ET is closed, not open until 16:00", () => {
+    expect(getNyseMarketState(new Date("2026-11-27T18:00:00Z"))).toBe("closed");
+  });
+  it("Black Friday 2026 at 16:30 ET is closed, not after-hours", () => {
+    expect(getNyseMarketState(new Date("2026-11-27T21:30:00Z"))).toBe("closed");
+  });
+  it("Christmas Eve 2026 at 13:30 ET is closed", () => {
+    expect(getNyseMarketState(new Date("2026-12-24T18:30:00Z"))).toBe("closed");
+  });
+  it("a normal Monday at 14:00 ET stays open (early close does not leak)", () => {
+    expect(getNyseMarketState(new Date("2026-11-30T19:00:00Z"))).toBe("open");
+  });
+  it("the 2026 early closes are listed (Black Friday and Christmas Eve)", () => {
+    expect(NYSE_EARLY_CLOSE_DAYS).toContain("2026-11-27");
+    expect(NYSE_EARLY_CLOSE_DAYS).toContain("2026-12-24");
   });
 });
 

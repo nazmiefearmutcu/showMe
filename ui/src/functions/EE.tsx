@@ -23,13 +23,9 @@ import {
   StatusSection,
 } from "@/design-system";
 import { useFunction } from "@/lib/useFunction";
+import { envelopeAsOf } from "@/sheet/stamp";
 import { defaultSymbolForFunction } from "@/lib/symbols";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-  SegmentedControl,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 import { ProviderHealthStrip } from "./awareness/ProviderHealthStrip";
@@ -132,11 +128,20 @@ export function EEPane({ code, symbol }: FunctionPaneProps) {
     () => rows.filter((r) => r.period !== "provider_unavailable").length,
     [rows],
   );
+  const sheetSource = useMemo(
+    () => ({
+      sourceCode: "EE",
+      title: `Earnings & Estimates — ${effectiveSymbol || "—"}`,
+      asOf: envelopeAsOf(data) ?? null,
+    }),
+    [effectiveSymbol, data],
+  );
 
   const COLS: DataGridColumn<EERow>[] = useMemo(
     () => [
       {
         key: "period",
+        sortValue: (r) => r.period ?? r.date ?? null,
         header: "Period",
         width: 124,
         render: (r) => {
@@ -328,6 +333,7 @@ export function EEPane({ code, symbol }: FunctionPaneProps) {
         rowKey={(r, i) => `${r.period ?? ""}-${r.date ?? ""}-${i}`}
         density="compact"
         ariaLabel="EE earnings history"
+        sheetSource={sheetSource}
       />
     </div>
   );
@@ -360,12 +366,7 @@ export function EEPane({ code, symbol }: FunctionPaneProps) {
                 onChange={setMode}
               />
               <LoadStatePill state={state} status={status} />
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                disabled={!effectiveSymbol}
-                title="Refresh earnings"
-              />
+
             </FunctionControlGroup>
           }
         />

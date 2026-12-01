@@ -166,12 +166,12 @@ describe("DDIS pane — empty-schedule honesty", () => {
 });
 
 describe("DDIS pane — interaction", () => {
-  it("triggers a refetch when the refresh button is clicked", () => {
+  it("leaves updates to the shared live lifecycle without a manual refresh button", () => {
     const refetch = vi.fn();
     setMockFn({ state: "ok", data: { data: secPayload() }, refetch });
     render(<DDISPane code="DDIS" symbol="AAPL" />);
-    fireEvent.click(screen.getByRole("button", { name: /Refresh maturity ladder/i }));
-    expect(refetch).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button", { name: /Refresh maturity ladder/i })).toBeNull();
+    expect(refetch).not.toHaveBeenCalled();
   });
 });
 

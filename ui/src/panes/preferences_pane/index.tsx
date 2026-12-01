@@ -25,6 +25,12 @@ import { StreamsSection } from "./streams";
 import { DataSection } from "./data";
 import { AboutSection } from "./about";
 import { LlmSection } from "./llm";
+import { LoggingSection } from "./logging";
+import { KeysSection } from "./keys";
+import { StorageSection } from "./storage";
+import { GeneralSection } from "./general";
+import { VoiceSection } from "./voice";
+import { McpSection } from "./mcp";
 
 export function Preferences({ section }: { section?: string }) {
   const route = useRoute();
@@ -97,9 +103,16 @@ export function Preferences({ section }: { section?: string }) {
 
       <div
         className="prefs-main__sections prefs-main__controls"
+        role="tabpanel"
+        id={`prefs-panel-${active}`}
+        aria-labelledby={`prefs-tab-${active}`}
         data-testid="prefs-native-sections"
         data-section={active}
       >
+        {active === "general" && <GeneralSection />}
+
+        {active === "voice" && <VoiceSection />}
+
         {active === "appearance" && (
           <AppearanceSection
             state={themeState}
@@ -121,6 +134,10 @@ export function Preferences({ section }: { section?: string }) {
         {active === "migration" && <MigrationSection />}
 
         {active === "llm" && <LlmSection />}
+        {active === "mcp" && <McpSection />}
+        {active === "keys" && <KeysSection />}
+        {active === "logging" && <LoggingSection />}
+        {active === "storage" && <StorageSection />}
 
         {active === "about" && <AboutSection info={info} />}
       </div>

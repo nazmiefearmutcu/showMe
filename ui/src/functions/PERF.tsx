@@ -30,7 +30,7 @@
  * F10 (fix lane, audit A1): leaderboard + trades migrated to the DataGrid kit
  * (sort/clipboard/CSV); Turkish comments and legacy Turkish test-ids renamed.
  */
-import { useMemo } from "react";
+import { useCallback, useMemo, useState } from "react";
 import {
   usePerformanceStore,
   type LeaderboardEntry,
@@ -39,15 +39,14 @@ import {
 } from "@/lib/performance-store";
 import { useBotEcosystemPolling } from "@/lib/useBotEcosystemPolling";
 import {
-  formatCurrency,
+  formatDeclaredAmount,
   formatNumber,
   formatPercent,
   formatPrice,
-  formatSignedCurrency,
   formatMissing,
+  quoteCurrencyOf,
 } from "@/lib/format";
 import { formatTime } from "@/lib/timezone";
-import { maxOf, minOf } from "@/lib/maxOf";
 import { isKaosRecord } from "@/lib/kaos-venues";
 import { KaosEngineBadge } from "@/functions/KaosBadges";
 import {
@@ -58,9 +57,16 @@ import {
   gridCsvFilename,
   Pill,
   SkeletonRow,
+  Tabs,
   type DataGridColumn,
   type GridCsvColumn,
 } from "@/design-system";
+import { BotCompareChart, BotEquityChart, useBotDetails } from "./PERF-equity";
+import { botModeLabel } from "./perf-equity-math";
+import { PerfFeesPanel } from "./PERF-fees";
+
+/** Most bots the compare view overlays at once (keeps the legend readable). */
+const MAX_COMPARE = 8;
 
 // Sentinel the backend stamps onto a SignalEntry whose live order was sized on
 // the fallback equity ($10k) rather than real broker equity. Mirrors BOT/BOTS.
@@ -106,7 +112,12 @@ const TRADE_CSV_COLUMNS: GridCsvColumn<TradeRow>[] = [
   { key: "pnl_pct", header: "PnL %", value: (t) => t.pnl_pct },
 ];
 
-const TRADE_COLUMNS: DataGridColumn<TradeRow>[] = [
+/**
+ * Trade columns for one bot. A trade's PnL is in the bot's quote currency (the "/QUOTE" of its
+ * symbol), so the column is built per quote; a bot with no quote shows an unlabelled number.
+ */
+function buildTradeColumns(quote: string | null): DataGridColumn<TradeRow>[] {
+  return [
   {
     key: "entry_time",
     header: "Entry",
@@ -152,7 +163,9 @@ const TRADE_COLUMNS: DataGridColumn<TradeRow>[] = [
     sortable: true,
     sortValue: (t) => t.pnl,
     render: (t) => (
-      <span className={_pnlClass(t.pnl)}>{formatSignedCurrency(t.pnl)}</span>
+      <span className={_pnlClass(t.pnl)}>
+        {formatDeclaredAmount(t.pnl, quote, { signed: true })}
+      </span>
     ),
   },
   {
@@ -167,7 +180,29 @@ const TRADE_COLUMNS: DataGridColumn<TradeRow>[] = [
       <span className={_pnlClass(t.pnl_pct)}>{formatPercent(t.pnl_pct, { signed: true })}</span>
     ),
   },
-];
+  ];
+}
+
+const tradeColumnSets = new Map<string, DataGridColumn<TradeRow>[]>();
+
+/** Stable column identity per quote, so the grid keeps its sort across renders. */
+function tradeColumnsFor(quote: string | null): DataGridColumn<TradeRow>[] {
+  const key = quote ?? "";
+  let cols = tradeColumnSets.get(key);
+  if (!cols) {
+    cols = buildTradeColumns(quote);
+    tradeColumnSets.set(key, cols);
+  }
+  return cols;
+}
+
+/** The one quote currency every bot shares, or null when the bots mix quotes or have none. */
+function sharedQuoteOf(symbols: string[]): string | null {
+  const quotes = new Set(symbols.map((s) => quoteCurrencyOf(s) ?? ""));
+  if (quotes.size !== 1) return null;
+  const only = [...quotes][0];
+  return only === "" ? null : only;
+}
 
 /**
  * F2 — render a metric that may arrive as the string "inf"/"-inf" (the backend
@@ -196,75 +231,6 @@ function KPI({ label, value, fmt }: {
   );
 }
 
-/**
- * F4 — equity curve as an accessible <svg>. role="img" + a descriptive
- * aria-label, plus a visually-hidden text summary. The points.length < 2
- * branch returns an honest accessible Empty instead of a bare line.
- *
- * F1 — the curve is SIMULATED + RELATIVE: it is seeded at `startingEquity`
- * (the backend's documented $10k baseline) and compounds net PnL. It is NOT
- * the user's real account balance — disclosed in a caption by the caller.
- */
-function EquityCurve({
-  points,
-  startingEquity,
-  width = 480,
-  height = 160,
-}: {
-  points: { t: string; equity: number }[];
-  startingEquity: number;
-  width?: number;
-  height?: number;
-}) {
-  if (points.length < 2) {
-    return (
-      <div data-testid="perf-equity-empty">
-        <Empty
-          title="Not enough trade data"
-          body={`At least 2 closed trades are needed for the equity curve (simulated start ${formatCurrency(startingEquity)}).`}
-        />
-      </div>
-    );
-  }
-  const equities = points.map((p) => p.equity);
-  // UA-HIGH-12: stack-safe.
-  const min = minOf(equities);
-  const max = maxOf(equities);
-  const range = max - min || 1;
-  const stepX = width / (points.length - 1);
-  const pathD = points.map((p, i) => {
-    const x = i * stepX;
-    const y = height - ((p.equity - min) / range) * height;
-    return `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`;
-  }).join(" ");
-  const start = equities[0];
-  const end = equities[equities.length - 1];
-  // F4 — full accessible description so a screen-reader user gets the shape of
-  // the curve without seeing the SVG.
-  const summary =
-    `Simulated equity curve — start ${formatCurrency(start)}, ` +
-    `end ${formatCurrency(end)}, low ${formatCurrency(min)}, ` +
-    `high ${formatCurrency(max)}.`;
-  return (
-    <>
-      <svg
-        role="img"
-        aria-label={summary}
-        data-testid="perf-equity-svg"
-        width={width}
-        height={height}
-        style={{ border: "1px solid var(--border-card)" }}
-      >
-        <path d={pathD} stroke="var(--accent-ok)" fill="none" strokeWidth={1.5} />
-        <text x={4} y={12} fill="var(--fg-2)" fontSize="9">
-          min: {formatCurrency(min)} · max: {formatCurrency(max)}
-        </text>
-      </svg>
-      <span className="u-sr-only" data-testid="perf-equity-summary">{summary}</span>
-    </>
-  );
-}
-
 function BotPill({
   label,
   entry,
@@ -285,9 +251,9 @@ function BotPill({
     : "u-text-secondary";
   // F3 — the explicit-sign currency helper handles the "+" prefix + sentinel.
   // When signPrefix is forced "+" we still want the helper's sign for negatives.
-  const valueText = signPrefix === "+"
-    ? formatSignedCurrency(entry.total_pnl)
-    : formatCurrency(entry.total_pnl);
+  const valueText = formatDeclaredAmount(entry.total_pnl, quoteCurrencyOf(entry.symbol), {
+    signed: signPrefix === "+",
+  });
   // F4 — accessible name so each KPI pill reads as "label: symbol value".
   const accessibleName = `${label}: ${entry.symbol} ${valueText}`;
   return (
@@ -320,7 +286,14 @@ function PerfSummaryLive({ summary }: { summary: string }) {
  * size N shown prominently. When N is small the ratios are de-emphasised and a
  * caveat title spells out that few-trade ratios are unreliable.
  */
-function RiskMetrics({ metrics }: { metrics: PerformanceMetrics }) {
+function RiskMetrics({
+  metrics,
+  quote,
+}: {
+  metrics: PerformanceMetrics;
+  /** Quote currency of the bot's PnL (null when its symbol names none). */
+  quote: string | null;
+}) {
   const n = metrics.trade_count;
   const lowN = n < MIN_RELIABLE_N;
   const caveat = lowN
@@ -373,7 +346,9 @@ function RiskMetrics({ metrics }: { metrics: PerformanceMetrics }) {
               {formatRatio(metrics.profit_factor)}
             </td>
             <td data-testid="perf-expectancy">
-              {metrics.expectancy != null ? formatSignedCurrency(metrics.expectancy) : formatMissing}
+              {metrics.expectancy != null
+                ? formatDeclaredAmount(metrics.expectancy, quote, { signed: true })
+                : formatMissing}
             </td>
             <td data-testid="perf-max-consec-losses">
               {metrics.max_consecutive_losses != null
@@ -387,12 +362,40 @@ function RiskMetrics({ metrics }: { metrics: PerformanceMetrics }) {
   );
 }
 
+/**
+ * PERF pane: a Bots / Gross vs net tab switch. The bots view is the existing
+ * leaderboard (it owns the ecosystem polling); the fee view is user-driven.
+ */
 export function PERFPane() {
+  const [view, setView] = useState<PerfView>("bots");
+  return (
+    <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
+      <div style={{ padding: "6px 16px", borderBottom: "1px solid var(--border-card)" }}>
+        <Tabs
+          variant="segmented"
+          ariaLabel="Performance view"
+          items={[
+            { id: "bots", label: "Bots" },
+            { id: "fees", label: "Gross vs net of fees" },
+          ]}
+          active={view}
+          onChange={(id) => setView(id === "fees" ? "fees" : "bots")}
+        />
+      </div>
+      <div style={{ flex: 1, minHeight: 0, overflow: "hidden" }}>
+        {view === "fees" ? <PerfFeesPanel /> : <PERFBotsView />}
+      </div>
+    </div>
+  );
+}
+
+type PerfView = "bots" | "fees";
+
+function PERFBotsView() {
   const leaderboard = usePerformanceStore((s) => s.leaderboard);
   const selected = usePerformanceStore((s) => s.selected);
   const loading = usePerformanceStore((s) => s.loading);
   const generatedAt = usePerformanceStore((s) => s.generatedAt);
-  const loadLeaderboard = usePerformanceStore((s) => s.loadLeaderboard);
   const loadBot = usePerformanceStore((s) => s.loadBot);
   const clearSelected = usePerformanceStore((s) => s.clearSelected);
   const error = usePerformanceStore((s) => s.error);
@@ -401,7 +404,37 @@ export function PERFPane() {
   // 15s setInterval that desync'd with BOTS' 10s polling.
   useBotEcosystemPolling();
 
+  // Compare selection (ordered, capped). Kept per pane session; the compare
+  // view is the right column's second tab next to the selected bot's detail.
+  const [compareIds, setCompareIds] = useState<string[]>([]);
+  const [rightView, setRightView] = useState<"detail" | "compare">("detail");
+  const showCompare = compareIds.length >= 2;
+  const clearCompare = useCallback(() => {
+    setCompareIds([]);
+    setRightView("detail");
+  }, []);
+  const toggleCompare = useCallback((botId: string) => {
+    setCompareIds((prev) => {
+      if (prev.includes(botId)) return prev.filter((id) => id !== botId);
+      if (prev.length >= MAX_COMPARE) return prev;
+      return [...prev, botId];
+    });
+    setRightView("compare");
+  }, []);
+  const compareLoads = useBotDetails(showCompare ? compareIds : [], generatedAt);
+  const compareBots = useMemo(
+    () =>
+      compareIds.flatMap((id) => {
+        const entry = leaderboard.find((e) => e.bot_id === id);
+        if (!entry) return [];
+        return [{ bot_id: id, symbol: entry.symbol, mode: botModeLabel(entry.mode) }];
+      }),
+    [compareIds, leaderboard],
+  );
+
   const totalPnL = leaderboard.reduce((acc, e) => acc + e.total_pnl, 0);
+  // The fleet total adds PnL across bots, so it is labelled only when every bot shares one quote.
+  const boardQuote = sharedQuoteOf(leaderboard.map((e) => e.symbol));
 
   // H-SUP-1 — four distinct semantics so an all-positive portfolio still
   // shows "Laggard" (the worst-ranked bot, even if positive) and an
@@ -423,19 +456,56 @@ export function PERFPane() {
   // F4 — single announced summary; gated inside PerfSummaryLive so the poll
   // doesn't re-announce.
   const summary =
-    `${formatNumber(leaderboard.length)} bots, total PnL ${formatSignedCurrency(totalPnL)}` +
+    `${formatNumber(leaderboard.length)} bots, total PnL ${formatDeclaredAmount(totalPnL, boardQuote, { signed: true })}` +
     (selected ? `, selected: ${selected.symbol}` : "");
 
   // F1 — the simulated baseline disclosed near the curve; honest fallback to
   // the documented $10k when an older payload omits starting_equity.
   const startingEquity = selected?.starting_equity ?? 10_000;
+  // The selected bot's PnL and equity are in its symbol's quote currency (null when unnamed).
+  const selectedQuote = selected ? quoteCurrencyOf(selected.symbol) : null;
   const isFallbackEquity = selected?.equity_source === FALLBACK_EQUITY_SOURCE;
+  const selectedMode = botModeLabel(
+    leaderboard.find((e) => e.bot_id === selected?.bot_id)?.mode,
+  );
+  // Right column: compare once two or more bots are picked (and it was the
+  // last thing the user chose, or no bot is open); otherwise the bot detail.
+  const activeView: "detail" | "compare" | null =
+    showCompare && (rightView === "compare" || !selected)
+      ? "compare"
+      : selected
+        ? "detail"
+        : null;
 
   // F10 (audit A1) — leaderboard columns for the DataGrid kit (sort,
   // clipboard, keyboard-reachable headers). Selection is signalled on the
   // symbol cell (▸ + sr-only "selected") instead of the invalid
   // aria-selected-on-role=button the hand-rolled table used.
   const leaderboardColumns = useMemo<DataGridColumn<LeaderboardEntry>[]>(() => [
+    {
+      key: "compare",
+      header: "Cmp",
+      width: 56,
+      // Native checkbox: keyboard-operable with Space. Clicks and key presses
+      // stop here so the row's open-detail handler does not also fire.
+      render: (e) => {
+        const on = compareIds.includes(e.bot_id);
+        const full = !on && compareIds.length >= MAX_COMPARE;
+        return (
+          <input
+            type="checkbox"
+            data-testid={`perf-compare-toggle-${e.bot_id}`}
+            checked={on}
+            disabled={full}
+            title={full ? `Compare holds at most ${MAX_COMPARE} bots` : "Add to compare"}
+            aria-label={`Compare ${e.symbol} (${botModeLabel(e.mode)})`}
+            onClick={(ev) => ev.stopPropagation()}
+            onKeyDown={(ev) => ev.stopPropagation()}
+            onChange={() => toggleCompare(e.bot_id)}
+          />
+        );
+      },
+    },
     {
       key: "symbol",
       header: "Symbol",
@@ -486,7 +556,9 @@ export function PERFPane() {
       sortable: true,
       sortValue: (e) => e.total_pnl,
       render: (e) => (
-        <span className={_pnlClass(e.total_pnl)}>{formatSignedCurrency(e.total_pnl)}</span>
+        <span className={_pnlClass(e.total_pnl)}>
+          {formatDeclaredAmount(e.total_pnl, quoteCurrencyOf(e.symbol), { signed: true })}
+        </span>
       ),
     },
     {
@@ -506,12 +578,12 @@ export function PERFPane() {
             data-testid={`perf-row-dd-${e.bot_id}`}
             className={ddLoss < 0 ? "u-text-negative" : undefined}
           >
-            {ddLoss < 0 ? formatSignedCurrency(ddLoss) : formatCurrency(0)}
+            {formatDeclaredAmount(ddLoss, quoteCurrencyOf(e.symbol), { signed: true })}
           </span>
         );
       },
     },
-  ], [selected?.bot_id]);
+  ], [selected?.bot_id, compareIds, toggleCompare]);
 
   return (
     <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
@@ -519,7 +591,7 @@ export function PERFPane() {
       <PerfSummaryLive summary={summary} />
       <div style={{ display: "flex", gap: 24, alignItems: "center", padding: "8px 16px",
                     borderBottom: "1px solid var(--border-card)" }}>
-        <KPI label="Total PnL" value={totalPnL} fmt={(v) => formatSignedCurrency(v)} />
+        <KPI label="Total PnL" value={totalPnL} fmt={(v) => formatDeclaredAmount(v, boardQuote, { signed: true })} />
         <KPI label="Bot count" value={leaderboard.length} fmt={(v) => formatNumber(v)} />
         <BotPill
           label="Leader"
@@ -557,15 +629,7 @@ export function PERFPane() {
             ? `Last updated: ${formatTime(generatedAt, { seconds: true })}`
             : `Last updated: ${formatMissing}`}
         </span>
-        <button
-          data-testid="perf-refresh"
-          aria-label="Refresh performance data"
-          aria-busy={loading}
-          disabled={loading}
-          onClick={() => loadLeaderboard()}
-        >
-          {loading ? "Refreshing…" : "Refresh"}
-        </button>
+
       </div>
 
       {/* F4 — async error is an announced live region. role="status" already
@@ -582,7 +646,7 @@ export function PERFPane() {
         </div>
       )}
 
-      <div style={{ display: "grid", gridTemplateColumns: selected ? "1fr 1fr" : "1fr",
+      <div style={{ display: "grid", gridTemplateColumns: activeView ? "1fr 1fr" : "1fr",
                     flex: 1, overflow: "hidden" }}>
         <div style={{ overflowY: "auto", padding: 8 }}>
           <div style={{ display: "flex", alignItems: "center" }}>
@@ -629,14 +693,40 @@ export function PERFPane() {
                 // until the user sorts a header (asc → desc → none).
                 defaultSortKey="total_pnl"
                 defaultSortDir="none"
-                onRowClick={(e) => loadBot(e.bot_id)}
+                onRowClick={(e) => {
+                  // Opening a bot always shows its detail, even while compare is up.
+                  setRightView("detail");
+                  void loadBot(e.bot_id);
+                }}
               />
             </div>
           )}
         </div>
 
-        {selected && (
+        {activeView && (
           <div style={{ overflowY: "auto", padding: 8, borderLeft: "1px solid var(--border-card)" }}>
+            {selected && showCompare && (
+              <Tabs
+                variant="segmented"
+                ariaLabel="Right panel view"
+                items={[
+                  { id: "detail", label: selected.symbol },
+                  { id: "compare", label: `Compare (${compareIds.length})` },
+                ]}
+                active={activeView}
+                onChange={(id) => setRightView(id === "compare" ? "compare" : "detail")}
+              />
+            )}
+            {activeView === "compare" && (
+              <BotCompareChart
+                bots={compareBots}
+                loads={compareLoads}
+                generatedAt={generatedAt}
+                onClear={clearCompare}
+              />
+            )}
+          {activeView === "detail" && selected && (
+          <>
             <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
               <h4 style={{ margin: 0 }}>{selected.symbol}</h4>
               <button
@@ -651,18 +741,18 @@ export function PERFPane() {
               <KPI label="Trades" value={selected.metrics.trade_count} fmt={(v) => formatNumber(v)} />
               <KPI label="Win %" value={selected.metrics.win_rate}
                    fmt={(v) => formatPercent(v, { fromFraction: true, digits: 0 })} />
-              <KPI label="Total PnL" value={selected.metrics.total_pnl} fmt={(v) => formatSignedCurrency(v)} />
-              <KPI label="Avg PnL" value={selected.metrics.avg_pnl} fmt={(v) => formatSignedCurrency(v)} />
+              <KPI label="Total PnL" value={selected.metrics.total_pnl} fmt={(v) => formatDeclaredAmount(v, selectedQuote, { signed: true })} />
+              <KPI label="Avg PnL" value={selected.metrics.avg_pnl} fmt={(v) => formatDeclaredAmount(v, selectedQuote, { signed: true })} />
               {/* F3 — Max DD as a negative loss, red. */}
               <KPI
                 label="Max DD"
                 value={selected.metrics.max_drawdown > 0 ? -selected.metrics.max_drawdown : 0}
-                fmt={(v) => (v < 0 ? formatSignedCurrency(v) : formatCurrency(0))}
+                fmt={(v) => formatDeclaredAmount(v, selectedQuote, { signed: true })}
               />
             </div>
 
             {/* F2 — surfaced risk metrics with sample-size honesty. */}
-            <RiskMetrics metrics={selected.metrics} />
+            <RiskMetrics metrics={selected.metrics} quote={selectedQuote} />
 
             <h4 style={{ margin: "8px 0 4px" }}>Equity curve</h4>
             {/* F1 — disclose the curve is SIMULATED + RELATIVE, not a real
@@ -672,7 +762,7 @@ export function PERFPane() {
               className="u-text-secondary"
               style={{ fontSize: "var(--font-size-sm)", marginBottom: 4 }}
             >
-              Simulated ({formatCurrency(startingEquity)} start) — a relative
+              Simulated ({formatDeclaredAmount(startingEquity, selectedQuote)} start) — a relative
               curve accumulating net PnL; not the real account balance.
             </div>
             {/* F1 — fallback-equity warn marker, mirroring BOT/BOTS. */}
@@ -687,7 +777,7 @@ export function PERFPane() {
                 </Pill>
               </div>
             )}
-            <EquityCurve points={selected.equity_curve} startingEquity={startingEquity} />
+            <BotEquityChart detail={selected} mode={selectedMode} startingEquity={startingEquity} />
 
             <div style={{ display: "flex", alignItems: "center", margin: "8px 0 4px" }}>
               <h4 style={{ margin: 0 }}>Trades ({formatNumber(selected.trades.length)})</h4>
@@ -721,7 +811,7 @@ export function PERFPane() {
               </div>
             )}
             <DataGrid
-              columns={TRADE_COLUMNS}
+              columns={tradeColumnsFor(selectedQuote)}
               rows={selected.trades.slice(-TRADES_WINDOW).reverse()}
               density="compact"
               ariaLabel="Recent trades"
@@ -730,6 +820,8 @@ export function PERFPane() {
               defaultSortDir="none"
               rowKey={(t, i) => `${t.entry_time}-${t.exit_time}-${i}`}
             />
+          </>
+          )}
           </div>
         )}
       </div>

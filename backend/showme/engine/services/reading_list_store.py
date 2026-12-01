@@ -206,6 +206,26 @@ class ReadingListStore:
             con.close()
 
     # ── read side ──
+    def get(self, article_id: str) -> SavedArticle | None:
+        """Return one saved article by id, or None when it is not on the list."""
+        con = _db()
+        try:
+            r = con.execute(
+                "SELECT article_id, url, title, source, matched_symbol, published_utc, "
+                "tags, status, saved_utc, read_utc FROM saved_articles "
+                "WHERE user_id=? AND article_id=?",
+                [self.user_id, article_id],
+            ).fetchone()
+        finally:
+            con.close()
+        if not r:
+            return None
+        return SavedArticle(
+            article_id=r[0], url=r[1], title=r[2], source=r[3],
+            matched_symbol=r[4], published_utc=r[5], tags=json.loads(r[6] or "[]"),
+            status=r[7], saved_utc=r[8], read_utc=r[9],
+        )
+
     def list(
         self,
         *,

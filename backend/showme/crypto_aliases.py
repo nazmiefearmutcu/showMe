@@ -256,11 +256,29 @@ def _should_treat_base_as_crypto(raw: str) -> bool:
     return raw.isupper() or raw.islower() or raw.strip().isalnum()
 
 
+# A bare ticker: one to five letters, optionally a share-class suffix
+# (BRK.B, BF-B). Matched without regard to case.
+_TICKER_SHAPED = re.compile(r"[A-Za-z]{1,5}(?:[.\-][A-Za-z]{1,2})?")
+
+
 def _looks_like_natural_coin_name(raw: str) -> bool:
+    """True when ``raw`` reads like a coin NAME rather than a ticker.
+
+    Only names go through network discovery (CoinGecko id/name, then a
+    Binance listing probe). The letter case of the input must never
+    decide this: ``meta`` is the same request as ``META``. The old rule
+    exempted only UPPERCASE short symbols, so a ticker typed in lower
+    case was probed on Binance — which lists equity perpetuals — and
+    ``meta`` / ``nvda`` / ``aapl`` came back as ``METAUSDT`` /
+    ``NVDAUSDT`` / ``AAPLUSDT``. Coins on the static alias table and
+    explicit pairs are resolved before this check and are unaffected.
+    """
     text = raw.strip()
     if not text or any(ch in text for ch in "^=/"):
         return False
     if text.isupper() and len(text) <= 5:
+        return False
+    if _TICKER_SHAPED.fullmatch(text):
         return False
     return bool(re.search(r"[A-Za-z]", text))
 

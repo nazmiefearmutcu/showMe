@@ -1,0 +1,49 @@
+/* NSIG pane — layout only; every colour is a theme token. */
+
+.nsig-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  margin-bottom: 10px;
+}
+
+.nsig-kpis {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  margin-bottom: 10px;
+  font-size: var(--font-size-sm);
+  color: var(--text-mute);
+}
+
+.nsig-kpis strong {
+  color: var(--text-primary);
+}
+
+.nsig-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.nsig-note {
+  margin: 0;
+  font-size: var(--font-size-sm);
+  color: var(--text-mute);
+  line-height: 1.45;
+}
+
+.nsig-note--warn {
+  color: var(--warn);
+}
+
+.nsig-warming {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--font-size-xs);
+  color: var(--text-mute);
+}

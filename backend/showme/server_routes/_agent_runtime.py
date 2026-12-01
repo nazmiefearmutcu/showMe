@@ -14,7 +14,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from showme.crypto_aliases import resolve_crypto_symbol_alias
+from showme.crypto_aliases import compact_symbol, resolve_crypto_symbol_alias
 from showme.function_contracts import normalize_function_contract
 from showme.server_routes._models import FunctionIndexEntry
 
@@ -794,6 +794,442 @@ def _function_usage(
             ],
             "example": {'exchanges': 'XNYS,XIST,XTKS', 'days': 14},
         }
+    if upper == "PAPR":
+        return {
+            "purpose": "Simulate trading in named PAPER portfolios: open a portfolio, see its positions, orders and fills marked to live quotes, place market, limit, stop or stop_limit orders with slippage and fees, copy a live account into paper, send basket or broadcast orders, and preview or submit a target-position order. Every figure is labelled PAPER.",
+            "scope": "PAPER portfolios stored in the app data folder; live accounts only through their broker adapters and typed confirmation.",
+            "inputs": ["action", "portfolio", "name", "new_name", "starting_cash", "amount", "slippage_bps", "fee_bps", "confirm", "symbol", "side", "quantity", "order_type", "limit_price", "stop_price", "leverage", "margin_mode", "reduce_only", "time_in_force", "client_id", "order_id", "order_status", "source", "legs", "previous", "accounts", "confirmations", "broker", "target_qty"],
+            "steps": ["action=create with name and optional starting_cash, slippage_bps, fee_bps to open a PAPER portfolio.", "action=overview with portfolio (name or pf_ id) to mark it to live quotes and read positions, orders, fills and account (cash, equity, margin, unrealized and realized P&L).", "action=order with portfolio, symbol, side, quantity and order_type (market, limit, stop, stop_limit) plus limit_price or stop_price; leverage above 1x only for crypto; margin_mode cross or isolated; reduce_only shrinks an existing position.", "action=cancel with portfolio and order_id; action=top_up with amount; action=reset; action=delete with confirm set to the exact portfolio name.", "action=replicate with source (account name) and new_name; cash is topped up when needed and skipped symbols are listed.", "action=basket_preview or basket_submit with legs (JSON array of broker, symbol, side, quantity, order_type); live legs need confirmations (JSON object of account name to typed label); previous retries only failed legs.", "action=broadcast_preview or broadcast_submit with accounts (JSON array) and the order fields symbol, side, quantity, order_type.", "action=target_preview or target_submit with broker, symbol and target_qty (signed); the delta to target is computed from a fail-closed position read."],
+        }
+    if upper == "ORDQ":
+        return {
+            "purpose": "Order queue and kill switch: pending approvals for bot, agent and workflow orders, pre-trade risk limits, safety events and broker round-trip latency. Approve, reject, kill switch, limit save and order cancel are separate typed-confirmation routes.",
+            "scope": "global",
+            "inputs": ["none: the read snapshot takes no parameters"],
+            "steps": ["Call ORDQ with no parameters to read queue.pending, queue.recent, risk_limits, events, latency and sources.", "Read risk_limits: a null field means the limit is OFF; risk_limits null means the limits file is unreadable and every new order is blocked.", "To approve a queued item, POST /api/trading/queue/{id}/approve with confirmation_token equal to the account label (paper is its own name).", "To reject, POST /api/trading/queue/{id}/reject with reason of at least 3 characters.", "To stop everything on selected accounts, POST /api/trading/kill-switch with accounts[], confirmation KILL, account_labels{} and optional flatten and stop_bots; read the per-account steps.", "To change limits, PUT /api/trading/risk-limits; open working orders with GET /api/broker/orders?name=, cancel with DELETE /api/broker/orders/{id}?name="],
+        }
+    if upper == "MCP":
+        return {
+            "purpose": "Read the status overview of registered external MCP servers and the showMe export categories, for an LLM or the pane.",
+            "scope": "Read-only. Never starts, stops, restarts or calls a server, and never toggles a tool or an export category. Use the /api/mcp routes for those actions.",
+            "inputs": ["none: the snapshot takes no parameters"],
+            "steps": ["Call with no parameters (the function takes none).", "Read rows: one per registered server with id, name, transport, enabled, auto_start, status (stopped, starting, running or error), tool_count (null until the tools are loaded) and last_error.", "Read summary: servers, running, errored, export_categories_enabled, export_categories_total and export_categories.", "Quote status and tool counts as the registry state of this process; a null tool count means not loaded, not zero."],
+        }
+    if upper == "NSIG":
+        return {
+            "purpose": "Shows which tickers the news is talking about, whether a topic's story volume is spiking against its own history, which tickers and stories are covered together, which countries the stories name, and the prediction markets linked to the top tickers.",
+            "scope": "global",
+            "inputs": ["hours", "limit"],
+            "steps": ["Set hours (6, 24 or 72) to choose the window; change is measured against the equal window before it.", "Read the Trending tab for tickers ranked by stories, with change, tone and latest headline.", "Read Volume spikes; it stays in warming until 24 hours with stories exist, then flags topics with z of 3 or more.", "Read Signals for ticker pairs covered together and stories picked up by three or more publishers.", "Read Geography for stories per country and the geocoded share; Markets lists Polymarket odds for the top tickers, labelled as market-implied."],
+        }
+    if upper == "MNA":
+        return {
+            "purpose": "Run one M&A analysis on deal terms the user enters, or scan SEC EDGAR for merger filings.",
+            "scope": "none: no instrument required; the analysis runs on user-entered terms",
+            "inputs": ["analysis", "payload", "query", "forms", "date_from", "date_to", "limit"],
+            "steps": ["Set analysis to lbo, accretion, exchange_ratio, synergies, premium, football_field, monte_carlo or deal_scan.", "For every analysis except deal_scan, pass payload as a JSON object of deal terms; percentages are fractions (0.25 for 25%); a missing field returns status input_error naming it.", "For deal_scan, optionally set query (EDGAR full-text phrase), forms (comma list, default 8-K, S-4, DEFM14A), date_from, date_to and limit (1-100). Rows carry null terms when the snippet does not state them.", "Read result for the analysis output, sources, as_of and warnings."],
+        }
+    if upper == "ALTV":
+        return {
+            "purpose": "Value or measure an alternative investment from user-entered inputs.",
+            "scope": "none: no instrument or portfolio state is read",
+            "inputs": ["analysis", "payload"],
+            "steps": ["Set analysis to startup, private_funds, hedge_fund or real_estate.", "Pass payload as a JSON object. startup takes vc, berkus, scorecard, first_chicago, risk_factor and required_exit blocks; private_funds takes cash_flows (date and amount, contributions negative) and nav {date, value}; hedge_fund takes monthly_returns as decimals plus management_fee, performance_fee and risk_free_rate; real_estate takes purchase_price, rent_lines, expense_lines, vacancy_pct and the hold, exit and loan inputs.", "Read result for the analysis output; a missing or invalid field returns status input_error naming it."],
+        }
+    if upper == "FCST":
+        return {
+            "purpose": "Model-based forecasts, forecast accuracy, decomposition and anomaly flags, stationarity and causality tests, and VaR for a symbol, a FRED series or the held portfolio, all computed from real history with gaps reported as gaps.",
+            "scope": "Symbol, FRED id or portfolio (risk view only). Daily closes from yfinance; FRED via the existing adapter. Panes call one view per tab.",
+            "inputs": ["view: forecast | decompose | tests | risk (default forecast)", "symbol (instrument) or fred_id", "scope: symbol | portfolio (risk only)", "target: level | return", "window: bars of history (default 756)", "horizon: forecast steps (default 30, max 120)", "season: seasonal period (default 5)", "model: auto | arima | holt_winters | naive | seasonal_naive | drift", "d: auto | 0 | 1 | 2", "period and anomaly_method (residual_mad | zscore | iqr) and anomaly_threshold (decompose)", "granger_with (symbol) and granger_lag (tests)", "confidence: 0.95 | 0.99, horizon_days, n_sims, seed (risk)"],
+            "steps": ["forecast: choose d by ADF+KPSS unless given; backtest naive, seasonal naive, drift, Holt-Winters and ARIMA at up to 10 steps over 8 origins; pick the lowest-MAE model under model=auto; return forecast, 80/95 bands (ARIMA), seeded fan, fitted values and scorecard", "decompose: classical additive decomposition with the given period; flag anomalies on the residual (residual_mad) or on returns (zscore, iqr)", "tests: ADF, KPSS, verdict, recommended d, ACF/PACF with suggested order, Ljung-Box, Jarque-Bera, moments, normal/Student-t/Laplace fits, optional Granger against granger_with", "risk: parametric, historical, Monte Carlo VaR and historical CVaR on the same return sample; nine dated stress windows over the real close history; portfolio scope rebuilds an index from current holdings"],
+        }
+    if upper == "FACT":
+        return {
+            "purpose": "Test whether a cross-sectional factor (momentum, low volatility, value, size) ranks future returns over a universe: IC and ICIR, quantile spread, and OLS exposure of a target to regressor ETFs.",
+            "scope": "portfolio",
+            "inputs": ["symbols (or universe, comma list, at least 5)", "factor (momentum | low_vol | value | size)", "horizon (trading days, 5-126, default 21)", "buckets (2-10, default 5)", "target (symbol regressed on regressors, default first symbol)", "regressors (ETF list, default SPY,IWM,VLUE,MTUM,QUAL,USMV)", "days (calendar lookback, default 1460)"],
+            "steps": ["Pass symbols as a comma list of at least five tickers; omit to use the default 20-name large-cap set.", "Pick factor and horizon; samples are non-overlapping, one every horizon days.", "Read factors[] for IC mean, ICIR, t-stat, p-value and rank IC per factor; unavailable factors carry a reason.", "Read quantiles for bucket mean forward returns, the spread and monotonicity.", "Read exposure for OLS coefficients, standard errors, p-values, R2 and adjusted R2 of the target against the regressors.", "Value and size are a current fundamentals snapshot (look-ahead biased); quality is reported unavailable."],
+        }
+    if upper == "COT":
+        return {
+            "purpose": "CFTC Commitments of Traders: find a futures market by name, then read its weekly positions per trader group (Legacy, Disaggregated or TFF) with week-on-week changes, a three-year percentile of the net positions and open interest, and the history chart. Keyless; cached until the next Friday release.",
+            "scope": "global",
+            "inputs": ["market (CFTC contract code, e.g. 088691 for gold; default 088691)", "query (market name search text, at least two characters; search mode when market is absent)", "report_type (legacy, disaggregated or tff; default disaggregated)", "lookback (1Y, 3Y, 5Y or MAX weeks of history served; default 3Y)"],
+            "steps": ["To find a market, pass query with a market name such as GOLD or EURO and pick a returned code.", "Run with market and report_type to read the weekly table, the sentiment cards and the history.", "Read sentiment.commercial and sentiment.speculative for the net, the three-year percentile, the sample size and the bias label; a percentile is withheld until 52 weeks exist.", "A market a report type does not publish shows as empty with not_published; an unreachable CFTC API shows provider_unavailable, and a stale cached answer is labelled with its report date."],
+        }
+    if upper == "ARENA":
+        return {
+            "purpose": "Run a paper-only competition between LLM agents and read its leaderboard, equity curves, decisions and evaluation report. Never places a real order.",
+            "scope": "portfolio",
+            "inputs": ["action", "config"],
+            "steps": ["Call action=configure with config as a JSON string: agents (2 to 6 entries, each name, provider anthropic or openai, model, prompt), symbols (up to 8), starting_capital, fee_bps, slippage_bps, round_seconds (60 to 3600). This starts a new competition and resets the books.", "Call action=view on the live cadence to read the leaderboard, equity, decisions and trades. A due round runs on the way in.", "Call action=report to add the evaluation bundle (report.markdown and report.json).", "Use action=pause, resume, force_round or reset to control the running competition. Each agent needs its provider key in the environment (ANTHROPIC_API_KEY or OPENAI_API_KEY); agents without one are reported as blocked."],
+        }
+    if upper == "GOV":
+        return {
+            "purpose": "Find and preview public government open data: CKAN datasets and publishers on curated portals, US Treasury Fiscal Data series, Census ACS state estimates and Congress.gov bills.",
+            "scope": "global",
+            "inputs": ["source", "portal", "base_url", "view", "query", "rows", "resource_url", "dataset", "limit", "year", "variable"],
+            "steps": ["Set source to ckan, treasury, census or congress.", "For ckan: choose portal (data_gov, data_gov_uk, open_canada, hdx or custom with base_url), view (datasets or organizations) and an optional query; rows caps the list at 100.", "For ckan resource preview: pass resource_url of a CSV or JSON resource to get columns and up to 200 rows.", "For treasury: choose dataset (avg_interest_rates or debt_to_the_penny) and limit (1 to 500).", "For census: choose variable (B01003_001E, B19013_001E, B25001_001E) and year (ACS 5-year vintage 2009 to 2024, default 2023); set CENSUS_API_KEY optionally.", "For congress: set limit (1 to 250); needs CONGRESS_API_KEY in the environment, otherwise status needs_key is returned.", "Read status first: ok, no_data, provider_unavailable, input_error or needs_key. Gaps are null values, never zero."],
+        }
+    if upper == "SOVR":
+        return {
+            "purpose": "Compare sovereign 10-year government yields and spreads across a curated country set, with agency ratings where a free source lists them.",
+            "scope": "global",
+            "inputs": ["countries", "history_months", "live"],
+            "steps": ["Leave countries empty for the curated set (USA, DEU, GBR, FRA, ITA, ESP, JPN, CAN, AUS, KOR, CHN, TUR) or pass ISO3 codes comma-separated.", "history_months sets the monthly yield history returned for charts (12 to 240).", "live=true reads FRED OECD series, the ECB curve and the ratings page; live=false returns no data (status not_requested).", "Read countries[].yield_10y_pct (null means gap with yield_gap_reason), countries[].spreads_bp (bp vs DEU, USA, JPN, CHN), countries[].rating (null when not listed) and the cds block (always unavailable)."],
+        }
+    if upper == "SURF":
+        return {
+            "purpose": "List every surface showMe can draw by category with its data tier and supported views, or compute one surface from keyless data (FRED, Yahoo) or a user CSV.",
+            "scope": "global",
+            "inputs": ["surface", "root", "spread", "symbols", "benchmark", "positions", "method", "days", "custom_shock", "csv_text"],
+            "steps": ["Leave surface as catalogue to list every surface grouped by category with its tier and views.", "Set surface to one computed id: oas, forward_curve, crack_crush, realised_vol, policy_path, fx_forward_points, basket_var, rolling_beta, rolling_drawdown, pca, stress_pnl or custom_csv.", "For forward_curve or realised_vol set root (CL, NG, GC, ZC, ZS, RB, HO); for crack_crush set spread (crack321 or crush).", "For basket_var, rolling_beta, rolling_drawdown and pca set symbols (comma list); rolling_beta also takes benchmark; basket_var takes method (historical or parametric).", "For stress_pnl set positions as SYMBOL:VALUE pairs and optional custom_shock as a fraction.", "For custom_csv set csv_text to the CSV body (columns x, y, z; header aliases accepted).", "Read status: ok draws the grid; provider_unavailable or input_error carries reason and no values; null cells are gaps."],
+        }
+    if upper == "DEXP":
+        return {
+            "purpose": "Browse official macro series and chart up to six normalised series with cards, an observation table, dual axes, CSV export with provenance and saved sets.",
+            "scope": "macro",
+            "inputs": ["provider (dbnomics|ecb|worldbank|eurostat|bls|fred|ons|statcan|bcb|eia)", "series_id (provider code; DBnomics PROVIDER/DATASET/SERIES; ECB FLOW/KEY)", "date_range (1Y|3Y|5Y|10Y|20Y|MAX)", "country (World Bank ISO3)", "filters (Eurostat dimension=CODE list)", "query (search words, min 2 chars)", "dbn_provider, dbn_dataset (DBnomics browser)"],
+            "steps": ["mode=providers lists sources and whether optional keys are present (never the key itself)", "mode=presets lists curated series grouped by provider", "mode=search (DBnomics, World Bank, FRED) returns results for the query", "mode=datasets walks DBnomics providers, then datasets, then series", "mode=fetch once per selected series returns data.series.observations (gaps null), data.cards (latest, change, yoy) and data.source/as_of", "any provider failure shows data.data_state (key_missing, rate_limited, not_found, provider_unavailable, empty, input_error) with data.next_actions"],
+        }
+    if upper == "RPT":
+        return {
+            "purpose": "Save a report built on the Report Builder canvas, list saved reports, reopen one, or delete one. Reports are JSON documents in the app data folder.",
+            "scope": "global",
+            "inputs": ["action", "id", "title", "document"],
+            "steps": ["Set action to list to see saved reports, newest first, with id, title, block count and saved time.", "Set action to save with a title and a document object that has a blocks list; leave id empty to derive one from the title, or pass an existing id to replace that report.", "Set action to load with the id of a saved report to get its document back unchanged.", "Set action to delete with the id of a saved report; the result says whether a file was removed.", "Ids are lowercase slugs of 1 to 64 characters; any other id is refused with input_error, and documents above 2 MB are refused."],
+        }
+    if upper == "SHEET":
+        return {
+            "purpose": "Tell the palette and other callers whether a saved spreadsheet workspace exists on this machine, and how many sheets and when it was last saved.",
+            "scope": "Local state under the app data directory; no provider, no login; rows is always empty.",
+            "inputs": ["action (only 'status' is supported; any other value returns input_error)"],
+            "steps": ["Call with action=status (or no action).", "Read data.saved (bool), data.sheet_count, data.saved_at (UTC ISO) and data.limits (row_cap 10000, col_cap 200, import_max_bytes, export_max_sheets).", "Cell values are never returned: the workbook lives in the browser and the autosave file is state/sheet/workspace.json."],
+        }
+    if upper == "VSL":
+        return {
+            "purpose": "Vessel positions and identity from AISStream (free key AISSTREAM_API_KEY), with views for fleet, IMO/MMSI lookup, bounding-box area, vessel track, port geocode and destination routes. Without the key it reports key_missing and never samples vessels.",
+            "scope": "Global by default; bbox narrows the fleet region count and area search; positions older than two hours are not shown as current.",
+            "inputs": ["view: fleet | lookup | area | track | ports | routes (default fleet)", "imo: comma list of 7-digit IMO numbers (lookup)", "mmsi: comma list of 9-digit MMSI numbers (lookup), or one MMSI for track", "bbox: lat_min,lon_min,lat_max,lon_max (area required; fleet optional region count)", "query: port or place name (ports)", "listen_seconds: 5 to 60, length of one AISStream session for fleet (default 20)"],
+            "steps": ["Read AISSTREAM_API_KEY; without it return status key_missing and no vessel for fleet.", "fleet: open one bounded websocket session (cached 60 s per box), write positions and static data to the local AIS store, return the latest fix per vessel in the last 2 hours with KPIs.", "lookup: match IMO or MMSI against the store; list not_found and rejected tokens.", "area: filter the store's latest fixes by bbox; no new connection.", "track: return locally recorded fixes for one MMSI, oldest first, with history_starts.", "ports: geocode '<query> port' via OpenStreetMap Nominatim (1 req/s, cached).", "routes: group the latest fixes by self-reported destination; progress is always null."],
+        }
+    if upper == "GTAI":
+        return {
+            "purpose": "Trade-policy interventions announced in the Global Trade Alert database, for a country or keyword. Requires GTA_API_KEY; missing key is reported, no row is invented.",
+            "scope": "Announcements in the last days window (1 to 365); the country filter matches the implementing jurisdiction text.",
+            "inputs": ["days: integer 1 to 365 (default 90)", "country: implementing country name (text)", "keyword: matched against intervention type and sector (text)"],
+            "steps": ["Read GTA_API_KEY; without it return status key_missing.", "POST the announcements window to the GTA v1 data endpoint with the APIKey header.", "Normalise each row; absent fields become null.", "Filter by country and keyword client-side and return rows with source links."],
+        }
+    if upper == "TPCL":
+        return {
+            "purpose": "Calculate tariff revenue, deadweight loss and removal gain for inputs the user sets, with each formula shown. No market data is fetched and no elasticity is assumed.",
+            "scope": "Small-country partial equilibrium; a single good at world price; no retaliation. Calculation only, no live refresh (live_seconds 0).",
+            "inputs": ["import_value_usd: baseline imports in USD (required, above 0)", "tariff_pct: ad valorem tariff in percent, 0 to 500 (required)", "elasticity: import demand elasticity above 0 and up to 20 (required, user assumption)", "pass_through: 0 to 1, default 1.0 labelled as assumption"],
+            "steps": ["Validate inputs; a missing elasticity or import value returns needs_input.", "Compute M1 = M0*(1 - e*p*t), revenue = t*M1, DWL = 0.5*t*(M0-M1), price rise = p*t.", "Compute the removal case (tariff zero) and the efficiency gain = DWL avoided.", "Return the 5x5 sensitivity grid and the formula list."],
+        }
+    if upper == "NOTE":
+        return {
+            "purpose": "Create, read, edit, delete, favourite, archive and export notes kept on this device. Use it to write research notes that link to tickers.",
+            "scope": "Local notes store only (notes.json under the app data folder). No provider is called.",
+            "inputs": ["action (list, get, save, delete, flag, export)", "id", "title", "body", "category", "priority (low, normal, high)", "sentiment (bullish, neutral, bearish or empty)", "tags (comma-separated)", "tickers (comma-separated)", "view (active, favourites, archived, all)", "sort (updated, title, priority)", "q", "favourite", "archived"],
+            "steps": ["Call action=list with optional view, category, q and sort to get rows, totals, categories and as_of.", "Call action=save without id to create a note (title required), or with id to update it; each save sets updated_at.", "Call action=get with id to read one note with its symbols.", "Call action=flag with id and favourite or archived to change those flags.", "Call action=export with id to write the note as a .md file into the managed file store with source NOTE.", "Call action=delete with id to remove a note permanently."],
+        }
+    if upper == "FILES":
+        return {
+            "purpose": "List, preview, upload, save, rename and trash files that showMe itself stored (notes exports, Save As copies and uploads), with the source recorded at write time and storage used against an optional budget.",
+            "scope": "Managed store under <app data>/state/files only. Deletes move files to <app data>/state/files_trash and can be restored.",
+            "inputs": ["action (list, preview, upload, save_as, rename, delete, restore)", "name", "new_name", "names (comma-separated or list)", "content", "encoding (text or base64)", "overwrite", "trash_name", "q", "type", "source (all, NOTE, SAVE_AS, UPLOAD, UNKNOWN)", "budget_mb"],
+            "steps": ["Call action=list with optional q, type, source and budget_mb to get rows, storage (used_bytes, budget_bytes, used_pct), trash and source_counts.", "Call action=preview with name to get up to 65,536 characters of text, or binary and empty notices.", "Call action=upload with name, content and encoding=base64 (or text), or action=save_as with name and content, to store a file.", "Call action=rename with name and new_name, or action=delete with names to move files to trash.", "Call action=restore with trash_name (from list.trash.items) to bring a trashed file back."],
+        }
+    if upper == "DOCS":
+        return {
+            "purpose": "Look up what a function does, its inputs, output fields, methodology and provider chain, generated from the same registry the panes use.",
+            "scope": "In-process manifest and handler registries only. No provider is called.",
+            "inputs": ["action (catalog or function)", "code", "q", "category"],
+            "steps": ["Call action=catalog with optional q and category to list functions with code, name, category, intent and input_count.", "Call action=function with code (for example DES) to get one function page: inputs, fields, methodology, providers and semantic tests."],
+        }
+    if upper == "SUPH":
+        return {
+            "purpose": "Implied circulating supply history for a crypto asset, with the reported total and max supply as reference lines. Burned supply is always a gap because no free verifiable source is wired.",
+            "scope": "symbol",
+            "inputs": ["symbol", "days"],
+            "steps": ["Pass the crypto ticker as symbol, for example BTC, ETH or SOL.", "Set days to 30, 90, 365 or max (default 365).", "Read series[].implied_circulating (derived: market cap divided by price) and series[].price_usd.", "Read snapshot.total_supply and snapshot.max_supply for reference lines; they are null when CoinGecko does not report them.", "snapshot.burned_supply is always null."],
+        }
+    if upper == "WLT":
+        return {
+            "purpose": "Read a public on-chain address: token and native holdings priced in USD with portfolio share, or classified transaction activity. Read-only.",
+            "scope": "address",
+            "inputs": ["chain", "address", "section"],
+            "steps": ["Set chain to ethereum, base or solana.", "Pass the public address: 0x-prefixed 40 hex on EVM chains, base58 on Solana.", "Set section to holdings (balances, USD value, share, unpriced gaps) or activity (classified transactions).", "Read rows; unpriced holdings have usd_value null and no share.", "Nothing is signed or sent; no key is needed."],
+        }
+    if upper == "SWQ":
+        return {
+            "purpose": "Preview a Solana token swap quote (read-only) from the Jupiter public quote API, with minimum received, price impact and route legs.",
+            "scope": "pair",
+            "inputs": ["from_mint", "to_mint", "amount", "slippage_bps"],
+            "steps": ["Pass from_mint and to_mint as base58 Solana token mint addresses.", "Pass amount as a positive number of whole input tokens.", "Set slippage_bps to 10, 50, 100 or 300 (default 50).", "Read quote.out_amount, quote.min_received, quote.price_impact_pct and quote.route.", "status empty means no route was found; a quote is never invented."],
+        }
+    if upper == "FIIF":
+        return {
+            "purpose": "Read India institutional flows: daily FII/FPI and DII buy, sell and net in INR crore from the NSE trading activity report, with cumulative and rolling 5- and 20-session sums built from the sessions this app has stored.",
+            "scope": "global",
+            "inputs": ["lookback"],
+            "steps": ["Choose the history window: lookback 20D, 60D, 1Y or MAX (default 60D); rolling sums always use every stored session.", "Read the latest FII/FPI, DII and combined net; a missing leg shows as a dash, never zero.", "Open Table for buy, sell and net per session, or Rolling for the 5- and 20-session sums; Export CSV saves the stored sessions with source and as-of.", "If the status says NSE is unreachable or the session is not yet published, the stored sessions still show; the history grows one session per day the app sees NSE data."],
+        }
+    if upper == "QLAB":
+        return {
+            "purpose": "Run one quant research tool selected by mode: labels, factor, topk, cfa, book, avs.",
+            "scope": "Research output only. Nothing places an order. Missing data is null with a named status.",
+            "inputs": ["mode (labels|factor|topk|cfa|book|avs)", "symbol (labels, cfa, book)", "universe (comma-separated, max 15; factor, topk)", "expression (factor, topk score; whitelisted: ts_mean, ts_std, delay, delta, ts_max, ts_min, ts_corr, rank, zscore, abs, log, sign over open/high/low/close/volume)", "processors (factor; zscore, winsorize, rank, tanh, fillna)", "ic_horizon (factor; 0 disables)", "label_method (labels; triple_barrier|fixed_horizon|trend_scanning)", "horizon (labels, bars)", "k, n_drop, rebalance_every (topk)", "analysis (cfa; trend|bootstrap_mean|t_test|permutation|sample_size)", "sigma, margin, confidence (cfa sample_size)", "side, size (book; buy|sell, base units)", "mid, inventory, gamma, sigma, time_left (avs)"],
+            "steps": ["labels: fetch closes via yfinance, build labels with purge_bars = horizon, return labels, dates, class shares and warnings", "factor: validate expression, fetch each symbol, evaluate over the panel, apply processors, return latest ranked scores", "topk: rank universe on expression, run TopK-Dropout, return equity, turnover, holdings and summary", "cfa: trend, bootstrap, t-test or permutation on real closes; sample_size needs no provider", "book: fetch Binance keyless L2 depth and walk the ladder for the size", "avs: pure Avellaneda-Stoikov model from the inputs"],
+        }
+    if upper == "CIDX":
+        return {
+            "purpose": "Build a base-100 custom index from a list of 2 to 40 symbols using one of ten weighting methods, rebalanced on a calendar schedule, and compare it with a benchmark on the same dates.",
+            "scope": "Equities, ETFs and indices with daily closes from yfinance. History is 1 to 10 years. Market-cap and float weights use the current reference snapshot at each rebalance.",
+            "inputs": ["symbols", "method", "rebalance", "benchmark", "years", "cap", "fundamentals"],
+            "steps": ["Pass symbols as a comma or space separated string (2 to 40 tickers).", "Choose method: equal, price, market_cap, float_adjusted, capped_market_cap, inverse_vol, min_variance, risk_parity, fundamental or momentum.", "Choose rebalance: monthly, quarterly, annual or none.", "Optionally set benchmark (default SPY), years (default 3), cap (0 to 1, used by capped_market_cap) and fundamentals (JSON map symbol to a positive value, required by fundamental).", "Read data.level (base-100 index), data.benchmark_level, data.constituents, data.rebalances, data.metrics and data.warnings. A status other than ok names what is missing; no other method is substituted."],
+        }
+    if upper == "GOAL":
+        return {
+            "purpose": "Estimate retirement readiness and the monthly saving needed for a goal, with a labelled Monte Carlo success probability for stated return assumptions. Not advice.",
+            "scope": "A personal plan from user-entered ages, savings, contributions and return assumptions. Historical return assumptions come from a proxy index's calendar-year history.",
+            "inputs": ["current_age", "retire_age", "end_age", "current_savings", "annual_contribution", "contribution_growth", "withdrawal_rate", "return_source", "proxy", "expected_return", "volatility", "inflation", "goal_amount", "goal_years", "mc_trials", "mc_seed"],
+            "steps": ["Set current_age < retire_age <= end_age (otherwise input_error).", "Set current_savings, annual_contribution and contribution_growth; withdrawal_rate is the year-one draw as a share of the retirement balance.", "Set return_source to manual (use expected_return and volatility) or historical (use the proxy's CAGR and volatility; the manual values are used and labelled when history is unavailable).", "Set goal_amount in today's money and goal_years for the goal date.", "Read data.retirement (deterministic path and depletion year), data.monte_carlo (success_probability, bands p10/p50/p90, seed and label), data.goal (required_monthly, funded ratio without new saving) and data.assumptions with their sources."],
+        }
+    if upper == "ASIA":
+        return {
+            "purpose": "Read China A-share and Hong Kong market data without a login: realtime ranking, Stock Connect and margin flows, single-stock main fund flow, industry and concept boards, top holders, financial summary, popularity ranking, regional equity baskets and a raw endpoint explorer.",
+            "scope": "Catalog entry for CN A-share and HK questions and for regional equity basket checks. Every answer carries source and as_of; provider outages return status provider_unavailable with a warning, never zero rows.",
+            "inputs": ["view: board | flows | boards | company | hot | baskets | explorer", "market: CN | HK (board view)", "sort: turnover | change | volume (board view, top N)", "flow: hsgt | margin | fund_flow (flows view)", "days: 5..120 (flows and explorer history)", "symbol: A-share code such as 600519 or 000001 (fund_flow, company, explorer)", "board_kind: industry | concept (boards view)", "board: BKxxxx board code to list constituents (boards view, explorer board_members)", "basket: india | china_adr | japan | korea | hong_kong | us_megacaps (baskets view)", "endpoint: explorer endpoint id such as hsgt_daily, cn_spot, top_holders (empty lists the catalogue)", "limit: 5..100 rows for ranking views"],
+            "steps": ["Call ASIA with view=board, market=CN, sort=turnover for the top A-share listings by turnover.", "Call ASIA with view=flows, flow=hsgt, days=20 for Stock Connect turnover; read summary.net_published before quoting any net figure.", "Call ASIA with view=flows, flow=fund_flow, symbol=600519 for single-stock main fund flow (A-shares only).", "Call ASIA with view=company, symbol=600519 for holders in blocks.holders and financials in rows.", "Call ASIA with view=baskets, basket=india for quotes and breadth; missing names are gaps with error text.", "Check data.status before using rows: provider_unavailable or input_error means no data; empty means the provider returned nothing."],
+        }
+    if upper == "CONX":
+        return {
+            "purpose": "Show every data connector showMe has with its key requirement, status and last successful call; test one connector; run one documented endpoint with a rows preview; map a pasted JSON or CSV sample to columns and save it as a reusable dataset; show the Python environment read-only; inspect live stream-hub channels.",
+            "scope": "Connectors are the adapter modules under showme.engine.data_sources and showme.providers. Probes and documented endpoints are the free keyless routes in the connector_catalog PROBES table (CoinGecko, mempool.space, Open-Meteo, GDELT, SEC ticker map) plus FRED with a key. A connector with no probe reports no_probe.",
+            "inputs": ["action", "connector_id", "endpoint", "params", "raw", "payload_text", "rows_path", "mapping", "dataset_name", "dataset_id"],
+            "steps": ["action=catalogue: no inputs; returns groups, counts, rows with status (ready only after a successful call this session), key_required, key_present, rate_limit, last_success_at, endpoints.", "action=test with connector_id (for example crypto/coingecko): reachability and provider probe; returns ok, provider_unavailable, key_missing or no_probe.", "action=run with connector_id, endpoint (for example simple_price), params as a JSON object string, raw=true to include the payload text: returns rows (first 200), count, columns, source, as_of.", "action=inspect with payload_text (pasted JSON or CSV): returns candidate row paths with counts and keys.", "action=map_preview with payload_text, rows_path and mapping [{column, path, type}] (type text|number|date|bool): returns mapped rows and per-column filled, missing and coerce_failed counts; without mapping it returns the fields to choose.", "action=save_dataset with payload_text, rows_path, mapping, dataset_name: persists the mapped rows under the app data directory; list_datasets and get_dataset (dataset_id) read them back.", "action=python_env: read-only interpreter and package versions.", "action=stream_topics: live stream-hub channels (topic, subscribers, state, last publish age, errors, last error); status hub_not_running when the hub has not started."],
+        }
+    if upper == "NINF":
+        return {
+            "purpose": "List ports, airports and power plants near a geocoded news location, nearest first, with honest dataset states.",
+            "scope": "Story drawer (StoryDrawer) for a row that carries lat and lon; not a standalone pane.",
+            "inputs": ["lat (required, -90..90)", "lon (required, -180..180)", "radius_km (optional, 1..500, default 150)", "kinds (optional list: port, airport, power_plant)"],
+            "steps": ["Call NINF with lat, lon and radius_km from the story row.", "Read data.status: ok, no_results, dataset_missing, dataset_invalid, invalid_location or invalid_radius.", "Show data.items (kind, name, distance_km) nearest first, data.kinds_missing as not covered, and data.attribution with data.as_of.", "Never treat dataset_missing as an empty result."],
+        }
+    if upper == "SCRAPE":
+        return {
+            "purpose": "Read one table from a web address the user enters: an HTML table, a JSON list of objects, CSV, or RSS/Atom items. Returns the rows as the page states them, or a named failure.",
+            "scope": "global",
+            "inputs": ["url", "format", "table_index", "timeout"],
+            "steps": ["Pass url as an http or https address. Local, private and reserved addresses are refused before any request.", "Leave format on auto to detect it, or pass html, json, csv or rss.", "For HTML pages with several tables, pass table_index (zero-based, 0 to 19).", "Read status: ok returns columns and rows; rejected, fetch_failed, unsupported or empty return a reason and no rows.", "The response is read once with a timeout (default 8 s, max 10 s) and a 2 MB cap; truncated=true says the page was cut."],
+        }
+    if upper == "AKSH":
+        return {
+            "purpose": "Run one of 20 curated public China and Hong Kong market endpoints (Eastmoney or Sina) with validated parameters and get the answer as a table, or the request sent and a provider state when it fails.",
+            "scope": "China A-shares, Hong Kong stocks and indices, Shanghai index list, US stock and HK index quote lines, overseas futures and FX quote lines, China GDP, CPI, PMI, money supply and 70-city house prices, Stock Connect daily flow.",
+            "inputs": ["endpoint", "secid", "symbol", "start", "end", "count"],
+            "steps": ["Call with an empty endpoint to get the 20-endpoint catalogue (no network).", "Pick an endpoint id; pass secid for Eastmoney K-line and quote endpoints (for example 1.000001 or 116.00700), symbol for Sina endpoints (for example sh000001, gb_aapl, hf_CL), start and end as YYYY-MM-DD for K-lines, count (1 to 100) for rankings, reports and Sina K-lines.", "Read status: ok returns columns and rows; input_error gives the rejected parameter; provider_unavailable or no_data give the reason, never zero rows.", "Read request (url and params actually sent) and as_of for the latest data date."],
+        }
+    if upper == "FACM":
+        return {
+            "purpose": "Ask the configured LLM (Anthropic or OpenAI, from llm settings and the key store) for candidate factor expressions in the FACT grammar, score each on the universe's daily bars by per-date IC on a train window, and re-test the top candidates on a held-out window after an embargo of one horizon. Labelled modeled. Never runs on a timer.",
+            "scope": "portfolio: a universe of symbols with yfinance daily bars and the user's configured LLM provider and key; no data is sent when no provider or key is configured",
+            "inputs": ["universe (symbols, comma list, at least 5; default 20-name large-cap set)", "horizon (trading days, 5-126, default 21)", "days (calendar lookback, 60-3650, default 1460)", "candidates (number of expressions to request, 2-10, default 6)", "top_k (top candidates by absolute train IC carried forward, 1-5, default 3)"],
+            "steps": ["Call only on an explicit user request: one run makes one request to the configured model.", "status llm_not_configured means nothing was sent; ask the user to choose a provider and save its key in Preferences.", "Read candidates[] for every proposal: parse_status, parse_error or eval_error, train and test IC summaries, decay (held-out minus train mean IC) and the model rationale.", "Read selected for the expressions carried forward, and windows for the train and held-out date ranges and the embargo.", "Read llm for provider, model and tokens_in and tokens_out. status llm_error names a model failure; no_valid_candidates means no proposal parsed and evaluated."],
+        }
+    if upper == "TAXR":
+        return {
+            "purpose": "Tax-year realized P&L report from the local tax-lot ledger, with short and long term split and a 30-day wash-sale check on loss sales.",
+            "scope": "portfolio",
+            "inputs": ["year"],
+            "steps": ["Pass year (whole number 1970-2100); empty means the current UTC year.", "Reads recorded sales for that year and the short and long totals from the local ledger.", "Flags a loss sale when a ledger lot of the same symbol was opened within 30 days either side.", "Returns rows, totals and a disclaimer. Not tax advice."],
+        }
+    if upper == "PMAC":
+        return {
+            "purpose": "Historical sensitivity of the local book's monthly return to four macro factors, with coefficient, t-statistic, R-squared and sample size.",
+            "scope": "portfolio",
+            "inputs": ["none (reads the local book)"],
+            "steps": ["Reads the local book's positions and prices their weights from the last close.", "Builds the covered sleeve's monthly return from five years of daily closes at current weights.", "Fetches CPIAUCSL, UNRATE, DGS10 and BAMLH0A0HYM2 from FRED's keyless CSV.", "Runs a univariate OLS per factor; samples under 24 months are flagged as indicative. Missing data is a reason, not zero."],
+        }
+    if upper == "VSLS":
+        return {
+            "purpose": "Vessel position summary from the local AIS store: count, moving or anchored split, average speed and the as_of of the newest fix. Without a configured AIS key it reports key_missing and no counts.",
+            "scope": "global",
+            "inputs": ["none: the function takes no parameters"],
+            "steps": ["Read the local AIS store only when AISSTREAM_API_KEY is configured.", "Without the key return status key_missing with null counts.", "With the key return the count, moving/anchored, speed summary and as_of of the newest fix in the last 2 hours."],
+        }
+    if upper == "PLDR":
+        return {
+            "purpose": "Market pulse Leaders tab: ranks bundled S&P 500 names by market cap for overall, NYSE and Nasdaq boards, with coverage counts and as-of.",
+            "scope": "S&P 500 constituent snapshot only; boards are ranks within that snapshot, not whole-exchange rankings.",
+            "inputs": ["none: the function takes no parameters"],
+            "steps": ["Call PLDR with no parameters.", "Read boards.overall, boards.nyse and boards.nasdaq, each with rows (symbol, name, venue, price, change_pct, market_cap, currency, as_of).", "Read quoted, capped, universe_size and as_of for coverage; status provider_unavailable means no rows and no zeros."],
+        }
+    if upper == "QLEX":
+        return {
+            "purpose": "Run one curated pricing, model, volatility or risk endpoint on typed inputs and return its values, curve, assumptions and source.",
+            "scope": "Any ticker-free calculator; live spot and FRED rate are optional fill-ins the user triggers.",
+            "inputs": ["endpoint (catalogue id, e.g. bs_price)", "params (JSON object of the endpoint's typed parameters, e.g. spot, strike, rate, vol, tau)"],
+            "steps": ["Call GET /api/pricing-explorer/catalogue to list endpoints and their typed parameters.", "Call POST /api/pricing-explorer/run with {\"endpoint\": id, \"params\": {...}}; a 422 names the invalid parameter.", "Read outputs, rows and series; series are capped at 25 lines; assumptions and source are returned with every result."],
+        }
+    if upper == "BISD":
+        return {
+            "purpose": "Show a BIS statistics series for one dataset and country from a chosen year, with the BIS series key, unit and gaps as nulls.",
+            "scope": "Country area code (for example US, GB, JP, DE or XM for the euro area); datasets are credit, property_prices and debt_securities.",
+            "inputs": ["dataset: credit | property_prices | debt_securities (default credit)", "country: BIS area code, for example US (default US)", "from_year: first calendar year, 1940 to 2100 (default 2000)"],
+            "steps": ["Validate dataset and from_year; an unknown dataset is an input error and no feed is read.", "Fetch the BIS bulk flow for the dataset (live_official, else cached_snapshot) reusing the btmm.py fetch and cache.", "Filter rows to the country and from_year; periods with no published value are null rows.", "Return rows with period, value, unit and series_key, plus source and as-of metadata."],
+        }
+    if upper == "CHMA":
+        return {
+            "purpose": "China macro series from NBS via the Eastmoney datacenter: CPI, PPI, GDP and PMI, with release date and YoY or MoM basis per row.",
+            "scope": "global",
+            "inputs": ["series"],
+            "steps": ["Pick a series (cpi, ppi, gdp, pmi, or a named series) in the series picker.", "Run to read the monthly or quarterly rows with NBS source, release date and basis label.", "Missing months show as gaps, not zeros; the PMI 50 line separates expansion from contraction."],
+        }
+    if upper == "IMFX":
+        return {
+            "purpose": "IMF DataMapper indicator explorer: country-by-year values for one indicator, gaps as null, unit from DataMapper metadata.",
+            "scope": "global",
+            "inputs": ["mode", "query", "indicator", "countries", "start_year", "end_year"],
+            "steps": ["Pick mode: list indicators (query filters them) or fetch values.", "Choose an indicator id from the list.", "Enter ISO3 country codes (multi-select) and an optional start and end year.", "Read the chart and table; a country without a value shows a gap, not a zero, and the unit and source are stated."],
+        }
+    if upper == "MKT":
+        return {
+            "purpose": "Returns the default market panels (regional equity baskets from ASIA BASKETS and WEI world-index regions) as a starting layout. Panels are user-owned and persisted client-side; the backend never returns prices for MKT.",
+            "scope": "Catalog-invocable; returns the default panel catalogue with source and as-of metadata.",
+            "inputs": ["view (fixed to \"defaults\")"],
+            "steps": ["Call MKT with view=defaults.", "Read the default panel list (id, title, symbols, column) from the response.", "Quotes for panel symbols come from the live quote hook in the pane, not from this function."],
+        }
+    if upper == "OECD":
+        return {
+            "purpose": "OECD SDMX dataset explorer: observations for one dataflow with frequency and country controls, gaps as null, and the SDMX key shown.",
+            "scope": "global",
+            "inputs": ["mode", "query", "dataflow", "frequency", "countries", "rest", "key", "start_year", "end_year"],
+            "steps": ["Search the OECD dataflow catalogue (query) and pick a dataflow.", "Choose frequency and countries, or give an explicit SDMX key.", "Set the start and end year.", "Read the chart; missing observations are gaps, and the key and unit are stated."],
+        }
+    if upper == "TEYC":
+        return {
+            "purpose": "Show Trading Economics country indicators (dataset country) or the government bond yield curve for one country (dataset yield_curve), with an honest key-required state when no TE key is configured.",
+            "scope": "Macro, global by country name",
+            "inputs": ["dataset: 'country' or 'yield_curve'", "country: TE country name, required for yield_curve", "indicator: optional TE indicator name for dataset country"],
+            "steps": ["Pick dataset with the DATASET control; choose COUNTRY (required for the yield curve).", "If TRADINGECONOMICS_API_KEY is unset the pane shows the key-required banner and no rows.", "Otherwise rows show the TE country and indicator name with value and date; the yield curve shows tenor points with a two-date overlay against the previous close."],
+        }
+    if upper == "PMHL":
+        return {
+            "purpose": "List open prediction markets that share distinctive words with the headlines the user is viewing, showing market-implied yes probability and volume, labelled as odds not a forecast.",
+            "scope": "News headlines on screen (NI or TOP side panel)",
+            "inputs": ["headlines: list of headline strings from the visible feed"],
+            "steps": ["Pass the visible headlines as headlines.", "Read rows: question (market), source (polymarket or manifold), yes_probability, volume.", "Read history for a selected market; null points are gaps, not zeros.", "If a source is down or empty, the panel names the source and reason; no market is invented for a headline without two shared distinctive words."],
+        }
+    if upper == "PMEX":
+        return {
+            "purpose": "Compare the ledger's dated buys and sells, and the open book at its latest close, with a benchmark index: Kaplan-Schoar PME and direct alpha.",
+            "scope": "Ledger positions priced from yfinance daily closes. Price-only flows (no dividends or fees). Missing closes are reported as unpriced, never zero.",
+            "inputs": ["benchmark (index ticker, default SPY)", "account (optional account label)", "yfinance_timeout (seconds, 1 to 12, default 8)"],
+            "steps": ["Build dated contributions (buys) and distributions (sells) from the local ledger, optionally restricted to one account.", "Fetch benchmark daily closes through yfinance and value each flow at the close on or before its date.", "Value the open book at its latest close and compute the Kaplan-Schoar PME and the direct alpha.", "If cash flows are missing, timing is uncertain or a holding has no close, return the explicit warning and leave PME null."],
+        }
+    if upper == "EVALRPT":
+        return {
+            "purpose": "Generate an on-demand research evaluation report for a universe and a factor expression: IC, quantile spreads, net-of-cost drawdown and return, and holdout IC, with honest skipped sections when data is thin.",
+            "scope": "Equity, ETF and index universes with daily OHLCV from the keyless yfinance provider; reached through the generic function-run route by code EVALRPT.",
+            "inputs": ["universe", "expression", "forward_bars", "quantiles", "cost_bps", "oos_fraction", "days"],
+            "steps": ["Enter a universe of symbols (universe) and a factor expression (expression).", "Set the forward-return horizon (forward_bars), the number of quantile buckets (quantiles), the flat cost per unit turnover (cost_bps) and the holdout fraction (oos_fraction).", "Run the function; the cover shows data source, date range, costs and sample size.", "Read each section's metrics with their method and n; check the skipped list for sections that lacked data.", "Export the bundle as HTML or CSV from the pane."],
+        }
+    if upper == "SECTOR":
+        return {
+            "purpose": "Compute one sector-specific valuation KPI for an equity, with the inputs shown and not_applicable outside the KPI's sector.",
+            "scope": "equity",
+            "inputs": ["kpi (p_tbv, efficiency_ratio, insurer_pb, rule_of_40, ltv_cac, biotech_pipeline)", "sector (optional override)", "industry (optional)", "price", "shares_outstanding", "book_equity", "intangibles", "non_interest_expense", "revenue", "revenue_growth", "margin", "arr", "customers", "annual_churn", "gross_margin", "sm_spend", "new_customers", "assets"],
+            "steps": ["Pick the KPI in kpi and, if the provider does not classify the issuer, set sector.", "Provide the KPI's inputs; blank provider-backed inputs are sourced from the provider snapshot.", "Read the KPI value with its inputs and source; a KPI outside its sector returns not_applicable."],
+        }
+    if upper == "PERF":
+        return {
+            "purpose": "Show what fees take off a user's own monthly return series, statistic by statistic, with gross and net side by side.",
+            "scope": "User-entered returns only; no market data, no provider. Result is recalculated when the inputs settle (about 350 ms); no timer.",
+            "inputs": ["returns: monthly returns in percent, separated by commas, spaces or new lines (1.5 = +1.5%), or a JSON list; at least 2, at most 600", "management_fee_pct: annual management fee in percent on opening NAV, accrued monthly (0 to 20, default 2)", "performance_fee_pct: performance fee in percent (0 to 100, default 20)", "high_water_mark: true charges the performance fee only above the previous peak (default true); false charges it on any gain over opening NAV", "risk_free_rate_pct: annual risk-free rate in percent for the Sharpe ratio (-10 to 50, default 0)"],
+            "steps": ["Parse returns into decimals and validate fee and rate bounds; a bad token is named in an input_error response.", "Compute gross statistics, then apply the fee schedule monthly and compute net statistics with the shared return_stats module.", "Return status ok with table rows (cagr, volatility, sharpe, max_drawdown, ending_nav) carrying gross, net and drag, plus total management and performance fees, net_returns, short_history flag, as_of and methodology."],
+        }
+    if upper == "ECBS":
+        return {
+            "purpose": "ECB Data Portal (SDMX, keyless) series with labelled presets or a typed FLOW/KEY, the SDMX key, value cards, and policy-rate level changes in basis points.",
+            "scope": "macro",
+            "inputs": ["preset (ecb-dfr | ecb-mro | ecb-hicp | ecb-gdp-growth | ecb-unemployment)", "series_id (FLOW/KEY, e.g. FM/B.U2.EUR.4F.KR.DFR.LEV; the key must select one series)", "date_range (1Y, 5Y, 10Y, 20Y, MAX)"],
+            "steps": ["Resolve preset to its series id, or use series_id as given; reject unknown presets and malformed keys before any call.", "Fetch the SDMX series; a key matching several series returns candidate keys and no series.", "Return series, cards, rate_changes (policy-rate presets and FM policy-rate series), sdmx_key, and wirp_pairing.available=false with the reason."],
+        }
+    if upper == "EUST":
+        return {
+            "purpose": "Eurostat indicators by country (keyless JSON-stat dissemination API): one indicator, one frequency, up to five geo codes, each country with its own dataset code and filter string.",
+            "scope": "macro",
+            "inputs": ["indicator (gdp_growth | unemployment | hicp | population)", "freq (A | Q | M; defaults to the indicator default when not published)", "geos (comma-separated Eurostat geo codes, max 5, default EU27_2020,DE)", "date_range (5Y, 10Y, 20Y, MAX etc.)"],
+            "steps": ["Pick the dataset and fixed filters for indicator and freq; append geo per country (HICP maps EA21 to EA20).", "Fetch each country concurrently; a failing or empty country keeps its named state and does not hide the others.", "Return series[] with observations (gaps null), dataset, filter_string, seasonal_adjustment, as_of, and the overall source."],
+        }
+    if upper == "STCA":
+        return {
+            "purpose": "Show Statistics Canada macro series (GDP, CPI, labour force, housing starts) by province, with the table and vector ids behind every value, and find vectors or table members.",
+            "scope": "global",
+            "inputs": ["mode", "preset", "province", "vector", "table", "filters", "date_range", "query"],
+            "steps": ["Choose a view: series for a preset or vector, find to search a table's members for vectors, cube to list a table's dimensions, presets for the starting points.", "Pick a preset and province, or enter a vector id such as v41690973, or a table number such as 14-10-0287 with member filters like 'Sex = Females; Age group = 25 to 54 years'.", "Use find with a table number and member words such as '36-10-0104 Ontario' to get the vector ids for those members.", "Read the latest value, change and year-over-year card. Gaps are shown as null, never zero, and the as-of date and table/vector ids are listed."],
+        }
+    if upper == "WBDA":
+        return {
+            "purpose": "Explore World Bank indicators and countries, showing a chart, table and latest value and rank for up to six countries, with the indicator id and source for every series.",
+            "scope": "global",
+            "inputs": ["mode", "indicator", "countries", "years", "start_year", "end_year", "query"],
+            "steps": ["Search indicators or countries by words in the query, or enter an indicator id such as NY.GDP.MKTP.CD.", "Enter up to six ISO country codes in countries and pick a year preset (5, 10, 20, 50) or a custom start_year and end_year.", "Read the series chart, the table and the latest value and rank card. Missing years are gaps, never zero, and the indicator id and source are shown."],
+        }
+    if upper == "PHUB":
+        return {
+            "purpose": "Layout index for the six-tab analytics hub (Overview, Benchmark, Optimization, Rebased, Drawdowns, Rolling); the pane's sections read PNAV and PORT_OPT.",
+            "scope": "Local tax-lot ledger only; no provider is called.",
+            "inputs": ["none: the function takes no parameters (the Benchmark tab sends its benchmark to PNAV)"],
+            "steps": ["Replay the local tax-lot journal to get open symbols and lots.", "Mark each hub section ready or give its reason (empty ledger, no open lots, inconsistent ledger, fewer than two symbols for optimisation).", "Render the hub pane with the tab row; each tab calls its existing engine code."],
+        }
+    if upper == "GEO":
+        return {
+            "purpose": "Geopolitical events on a world map: GDELT headlines by country, GDELT places with coordinates and optional ACLED conflict events, with country hotspots.",
+            "scope": "global",
+            "inputs": ["window", "category", "country", "city", "keyword"],
+            "steps": [
+                "Pick a window (24h, 7d, 30d), optionally a category, country, city or keyword, and Run.",
+                "Countries are shaded by event count; geocoded events are markers; select a row to highlight its marker.",
+                "ACLED needs SHOWME_ACLED_KEY and SHOWME_ACLED_EMAIL; without them its status says so and no events are sampled.",
+            ],
+        }
+    if upper == "POLYD":
+        return {
+            "purpose": "Detail for one Polymarket market: stats, order book, outcome price history, trades, top holders and the leaderboard.",
+            "scope": "global",
+            "inputs": ["slug", "section", "interval", "outcome_index", "period", "order"],
+            "steps": [
+                "Pass the market slug (POLY's detail drawer does this) and the section to load.",
+                "Each section is one keyless public call (Gamma, CLOB or Data API); a failure is reported, never filled.",
+            ],
+        }
+    if upper == "RMAP":
+        return {
+            "purpose": "Relationship map of an equity: institutional and insider holders, officers, peers, approximate suppliers and customers, and recent filings.",
+            "scope": "symbol",
+            "inputs": ["symbol", "timeout (per-source budget, seconds)"],
+            "steps": [
+                "Select an equity or ETF and Run; the ticker sits at the centre of the graph.",
+                "Filter node types with the chips; select a node to see its details, source and the related function.",
+                "Supplier and customer links are approximate (as in SPLC); a source that is down adds no nodes.",
+            ],
+        }
+    if upper == "TRDF":
+        return {
+            "purpose": "Bilateral trade for one reporter country and year from UN Comtrade: partners, balance, share, year-on-year change and HS chapters.",
+            "scope": "global",
+            "inputs": ["reporter", "year", "flow", "commodity", "top_n"],
+            "steps": [
+                "Pick a reporter (ISO3 code), a year, the flow and an optional HS 2-digit chapter, then Run.",
+                "Partners are ranked by the selected flow; a missing flow or prior year is shown as a gap, never zero.",
+                "Data is annual UN Comtrade public preview data, cached for 7 days; a rate-limited provider is reported as unavailable.",
+            ],
+            "example": {"reporter": "USA", "year": 2023, "flow": "both", "commodity": "TOTAL", "top_n": 15},
+        }
     if upper == "MSENT":
         return {
             "purpose": "Market-wide sentiment dashboard: CNN and crypto Fear & Greed, VIX term structure and social buzz from Awareness.",
@@ -960,6 +1396,39 @@ def _function_usage(
                 "Rows flatten CALL/PUT contracts into a chain table and IV heatmap.",
             ],
         }
+    if upper == "SWPM":
+        return {
+            "purpose": "Price a fixed-vs-floating interest-rate swap on a curve bootstrapped from FRED Treasury par yields.",
+            "scope": "global",
+            "inputs": ["notional", "tenor_years", "fixed_rate_pct", "direction", "fixed_frequency", "float_frequency", "use_sofr"],
+            "steps": [
+                "Set notional, tenor and side; leave the fixed rate empty to read the par swap rate only.",
+                "Run: the curve is bootstrapped from DGS1MO..DGS30 (a Treasury proxy, not a dealer OIS curve).",
+                "Read swap value, par rate, leg PVs, DV01 and the cash-flow schedules.",
+            ],
+        }
+    if upper == "CDSW":
+        return {
+            "purpose": "Value a single-name CDS from a quoted flat spread and recovery rate using a flat hazard model.",
+            "scope": "global",
+            "inputs": ["spread_bps", "recovery_pct", "coupon_bps", "maturity_years", "notional"],
+            "steps": [
+                "Enter the market spread and recovery (both required; nothing is filled in for you).",
+                "Run: the hazard rate is calibrated on the same Treasury discount curve SWPM uses.",
+                "Read upfront, risky PV01, par spread, hazard rate and the survival curve.",
+            ],
+        }
+    if upper == "PNAV":
+        return {
+            "purpose": "Daily portfolio NAV and cash-flow-adjusted TWR from the local tax-lot ledger, against a benchmark.",
+            "scope": "portfolio",
+            "inputs": ["benchmark", "account", "mc_horizon", "mc_seed"],
+            "steps": [
+                "Record buys and sells with LOTS so the local tax-lot ledger holds your trades.",
+                "Choose a benchmark and Run. Days with a held symbol but no price are shown as gaps, never zeros.",
+                "The Monte Carlo tab is a labelled simulation of future outcomes, not history.",
+            ],
+        }
     steps: list[str] = []
     inputs: list[str] = []
     if symbol_required:
@@ -1008,12 +1477,41 @@ def _usage_example_params(code: str, category: str, asset_classes: list[str]) ->
     return {"live": True}
 
 
+def _listed_company_symbol(raw: str, upper: str) -> str | None:
+    """Ticker of a listed company named by ``raw`` (a ticker or its name).
+
+    Uses the listed-company directory only when it is already in memory
+    or on disk — this runs on routing hot paths and must not start a
+    download. The symbol-box routes load it (off the event loop) first.
+    """
+    try:
+        from showme.symbol_directory import get_directory
+
+        directory = get_directory()
+        if not directory.ensure_loaded(allow_network=False):
+            return None
+        entry = directory.lookup(upper) or directory.resolve_name(raw)
+    except Exception:  # noqa: BLE001 — the directory is advisory
+        return None
+    return entry.ticker if entry is not None else None
+
+
 def _canonical_route_symbol(symbol: Any, requested_asset_class: Any = None) -> str:
     raw = str(symbol or "").strip()
     if not raw:
         return ""
     requested = str(requested_asset_class or "").strip().upper()
     if requested in {"", "CRYPTO"}:
+        if not requested:
+            # A coin on the static table or an explicit pair wins. Otherwise
+            # a listed company (by ticker or by name: "tesla") is decided
+            # here, BEFORE coin-name discovery — exchanges list equity
+            # perpetuals, so discovery would answer "tesla" with TSLAUSDT.
+            static = resolve_crypto_symbol_alias(raw, allow_network=False)
+            if static == compact_symbol(raw):
+                listed = _listed_company_symbol(raw, static)
+                if listed:
+                    return listed
         resolved = resolve_crypto_symbol_alias(raw, allow_network=True)
         if resolved:
             return resolved.strip().upper()

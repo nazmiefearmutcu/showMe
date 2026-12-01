@@ -234,11 +234,10 @@ describe("AIM pane — load states", () => {
     expect(status?.textContent ?? "").toMatch(/boom/);
   });
 
-  it("flags the RefreshButton aria-busy while loading", () => {
+  it("has no manual refresh control while loading", () => {
     setMockFn({ state: "loading", data: undefined });
     render(<AIMPane code="AIM" />);
-    const refresh = screen.getByRole("button", { name: /refresh/i });
-    expect(refresh).toHaveAttribute("aria-busy", "true");
+    expect(screen.queryByRole("button", { name: /refresh/i })).toBeNull();
   });
 
   it("does NOT wrap the steady-state order grid in a polite live region", () => {
@@ -474,5 +473,37 @@ describe("AIM pane — DES cross-link (B2)", () => {
       expect(tree.symbol).toBe("AAPL");
     }
     nav.mockRestore();
+  });
+});
+
+describe("AIM pane — native broker adapter states", () => {
+  it("lists each adapter with an honest state; not_configured is a state, not an empty book", () => {
+    const base = okPayload();
+    const withStates = {
+      data: {
+        ...base.data,
+        data: {
+          ...base.data.data,
+          adapter_states: [
+            { name: "upstox:c1", exchange_id: "upstox", display_name: "Upstox", state: "connected", detail: "live account call answered" },
+            { exchange_id: "ibkr", display_name: "Interactive Brokers (Client Portal)", state: "not_configured", detail: "no credential saved for this exchange" },
+            { exchange_id: "kite", display_name: "Zerodha Kite Connect", state: "blocked", detail: "Kite Connect needs a paid developer subscription." },
+          ],
+        },
+      },
+    };
+    setMockFn({ state: "ok", ...withStates });
+    render(<AIMPane code="AIM" />);
+    expect(screen.getByText(/Broker adapters · 3/)).toBeInTheDocument();
+    expect(screen.getByText("Upstox")).toBeInTheDocument();
+    expect(screen.getByText("not configured")).toBeInTheDocument();
+    expect(screen.getByText("blocked")).toBeInTheDocument();
+    expect(screen.getByText("Kite Connect needs a paid developer subscription.")).toBeInTheDocument();
+  });
+
+  it("renders no adapter panel when the payload carries no adapter states", () => {
+    setMockFn({ state: "ok", ...okPayload() });
+    render(<AIMPane code="AIM" />);
+    expect(screen.queryByLabelText("Broker adapters")).toBeNull();
   });
 });

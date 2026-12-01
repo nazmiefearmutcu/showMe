@@ -28,7 +28,8 @@ import {
 } from "@/lib/biometric";
 import { formatMissing, formatNumber } from "@/lib/format";
 import { relativeTimeLabel } from "@/lib/time";
-import { FunctionControlGroup, LoadStatePill, RefreshButton } from "./function-controls";
+import { useVisibilityTick } from "@/lib/useVisibilityTick";
+import { FunctionControlGroup, LoadStatePill } from "./function-controls";
 import type { FunctionPaneProps } from "./registry-types";
 
 type StatusTone = "positive" | "negative" | "warn" | "muted" | "neutral";
@@ -52,13 +53,13 @@ export function BIOPane({ code }: FunctionPaneProps) {
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [verifyCount, setVerifyCount] = useState({ allowed: 0, denied: 0 });
   const lastVerifiedAt = useRef<number | null>(null);
+  const capabilitiesTick = useVisibilityTick(30_000);
 
   const appendLog = (entry: LogEntry) => {
     setLogs((prev) => [...prev.slice(-49), entry]);
   };
 
   const refresh = async () => {
-    setCaps(null);
     const next = await capabilities();
     setCaps(next);
     appendLog({
@@ -72,7 +73,7 @@ export function BIOPane({ code }: FunctionPaneProps) {
   useEffect(() => {
     void refresh();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [capabilitiesTick]);
 
   const verify = async () => {
     setLoading(true);
@@ -217,11 +218,7 @@ export function BIOPane({ code }: FunctionPaneProps) {
               >
                 {loading ? "Verifying…" : "Verify"}
               </button>
-              <RefreshButton
-                loading={!caps}
-                onClick={refresh}
-                title="Refresh capabilities"
-              />
+
             </FunctionControlGroup>
           }
         />

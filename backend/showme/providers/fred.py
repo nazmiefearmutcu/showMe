@@ -6,7 +6,7 @@ the UI can render a "set your FRED key" CTA instead of trying upstream.
 """
 from __future__ import annotations
 
-import os
+from showme.secret_store import resolve_env
 import time
 from typing import Any, ClassVar, Literal
 
@@ -34,7 +34,7 @@ class FredAdapter(ProviderAdapter):
 
     def _api_key(self) -> str | None:
         # Resolved per-call so tests can monkeypatch the env between calls.
-        key = os.environ.get("FRED_API_KEY")
+        key = resolve_env("FRED_API_KEY")
         return key.strip() if key else None
 
     def auth_state(self) -> _AuthState:

@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 from typing import Any
 from collections.abc import Awaitable, Callable, Sequence
+from urllib.parse import quote
 
 from .base import (
     BaseBroker,
@@ -202,6 +203,32 @@ class AlpacaPaperBroker(BaseBroker):
             "raw": data,
         }
 
+    async def instrument_meta(self, symbol: str) -> dict[str, Any]:
+        """Instrument increments from Alpaca's asset record (``GET /v2/assets``).
+
+        Returns ``lot_size`` (``min_trade_increment``) and ``min_order_size``
+        exactly as the broker reports them; a field the broker omits is ``None``.
+        """
+        data = await self._call("GET", f"/v2/assets/{quote(symbol.strip().upper(), safe='')}")
+        if not isinstance(data, dict):
+            raise BrokerError("alpaca asset lookup returned no record")
+
+        def _num(key: str) -> float | None:
+            try:
+                value = float(data.get(key))
+            except (TypeError, ValueError):
+                return None
+            return value if value > 0 else None
+
+        return {
+            "symbol": str(data.get("symbol") or symbol).upper(),
+            "tradable": bool(data.get("tradable")) if "tradable" in data else None,
+            "fractionable": bool(data.get("fractionable")) if "fractionable" in data else None,
+            "lot_size": _num("min_trade_increment"),
+            "min_order_size": _num("min_order_size"),
+            "source": "alpaca GET /v2/assets",
+        }
+
     async def list_positions(self) -> list[Position]:
         rows = await self._call("GET", "/v2/positions")
         return [_to_position(r) for r in rows or []]
@@ -213,6 +240,21 @@ class AlpacaPaperBroker(BaseBroker):
             "GET", "/v2/orders", query={"status": status, "limit": limit},
         )
         return [_to_order(r) for r in rows or []]
+
+    async def get_order(self, order_id: str) -> Order | None:
+        """One order by id (``GET /v2/orders/{id}``). ``None`` when Alpaca answers 404."""
+        wanted = str(order_id or "").strip()
+        if not wanted:
+            raise BrokerError("alpaca order lookup needs an order id")
+        try:
+            data = await self._call("GET", f"/v2/orders/{wanted}")
+        except BrokerError as exc:
+            if ": 404 " in str(exc):
+                return None
+            raise
+        if not isinstance(data, dict) or not data.get("id"):
+            return None
+        return _to_order(data)
 
     async def submit_order(
         self,
@@ -276,3 +318,153 @@ class AlpacaPaperBroker(BaseBroker):
         except BrokerError as exc:
             raise NotSupported(str(exc)) from exc
         return _to_order(data)
+
+
+# ── trade_updates stream (optional; needs the user's own Alpaca key) ─────────
+#
+# Alpaca pushes order lifecycle events over a websocket. The client below
+# reads them and publishes each one to the order event hub, so AIM shows a fill
+# when it happens instead of at the next poll. With no key it reports
+# ``not_configured`` and never opens a socket.
+
+ALPACA_STREAM_PAPER = "wss://paper-api.alpaca.markets/stream"
+ALPACA_STREAM_LIVE = "wss://api.alpaca.markets/stream"
+
+_TRADE_EVENT_STATES: dict[str, str] = {
+    "new": "accepted",
+    "accepted": "accepted",
+    "pending_new": "accepted",
+    "partial_fill": "partially_filled",
+    "fill": "filled",
+    "canceled": "cancelled",
+    "cancelled": "cancelled",
+    "expired": "expired",
+    "rejected": "rejected",
+}
+
+
+def trade_update_state(event: str) -> str | None:
+    """Hub state for an Alpaca trade_updates ``event``, or None for events we do not show."""
+    return _TRADE_EVENT_STATES.get((event or "").lower())
+
+
+def parse_trade_update(message: dict[str, Any], *, broker: str = "alpaca") -> dict[str, Any] | None:
+    """Turn one decoded stream frame into order-event fields.
+
+    Returns None for frames that are not trade updates (auth acks, heartbeats)
+    and for lifecycle events the UI does not show. Never invents a price: a
+    missing fill price stays None.
+    """
+    if not isinstance(message, dict) or message.get("stream") != "trade_updates":
+        return None
+    data = message.get("data")
+    if not isinstance(data, dict):
+        return None
+    state = trade_update_state(str(data.get("event") or ""))
+    order = data.get("order")
+    if state is None or not isinstance(order, dict):
+        return None
+
+    def _num(value: Any) -> float | None:
+        try:
+            out = float(value)
+        except (TypeError, ValueError):
+            return None
+        return out if out == out else None  # NaN -> None
+
+    price = _num(data.get("price"))
+    return {
+        "source": "alpaca",
+        "state": state,
+        "broker": broker,
+        "order_id": str(order.get("id") or ""),
+        "symbol": str(order.get("symbol") or ""),
+        "side": str(order.get("side") or ""),
+        "quantity": _num(order.get("qty")) or 0.0,
+        "filled_quantity": _num(order.get("filled_qty")) or 0.0,
+        "avg_fill_price": _num(order.get("filled_avg_price")) if state in {"filled", "partially_filled"} else None,
+        "last_fill_price": price,
+        "status": str(order.get("status") or data.get("event") or ""),
+        "event_at": str(data.get("timestamp") or ""),
+    }
+
+
+class AlpacaTradeUpdates:
+    """Client for Alpaca's trade_updates stream, keyed by the user's own credentials."""
+
+    def __init__(
+        self,
+        *,
+        api_key: str | None = None,
+        secret: str | None = None,
+        paper: bool = True,
+        stream_url: str | None = None,
+        connect: Callable[..., Any] | None = None,
+    ) -> None:
+        self.api_key = api_key or os.environ.get("ALPACA_PAPER_KEY", "")
+        self.secret = secret or os.environ.get("ALPACA_PAPER_SECRET", "")
+        default_url = ALPACA_STREAM_PAPER if paper else ALPACA_STREAM_LIVE
+        self.stream_url = stream_url or os.environ.get("ALPACA_STREAM_URL") or default_url
+        self._connect = connect
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.api_key and self.secret)
+
+    def status(self) -> dict[str, Any]:
+        if not self.configured:
+            return {
+                "state": "not_configured",
+                "reason": "Set ALPACA_PAPER_KEY and ALPACA_PAPER_SECRET to receive Alpaca order updates.",
+                "stream_url": self.stream_url,
+            }
+        return {"state": "configured", "reason": None, "stream_url": self.stream_url}
+
+    async def run(self, publish: Callable[..., Any], *, max_frames: int | None = None) -> None:
+        """Read the stream until cancelled (or ``max_frames`` frames, for tests).
+
+        Reconnects with a capped backoff after a transport error. Each trade
+        update goes to ``publish(**fields)``; nothing is published for auth
+        acknowledgements or unknown events.
+        """
+        import asyncio
+        import json
+
+        if not self.configured:
+            return
+        connect = self._connect
+        if connect is None:
+            try:
+                import websockets
+
+                connect = websockets.connect
+            except ImportError:  # pragma: no cover - websockets is a declared dependency
+                return
+        delay = 1.0
+        frames = 0
+        while True:
+            try:
+                async with connect(self.stream_url) as ws:
+                    delay = 1.0
+                    await ws.send(json.dumps({"action": "auth", "key": self.api_key, "secret": self.secret}))
+                    await ws.send(json.dumps({"action": "listen", "data": {"streams": ["trade_updates"]}}))
+                    async for raw in ws:
+                        frames += 1
+                        try:
+                            frame = json.loads(raw)
+                        except (TypeError, ValueError):
+                            frame = None
+                        messages = frame if isinstance(frame, list) else [frame]
+                        for message in messages:
+                            fields = parse_trade_update(message) if isinstance(message, dict) else None
+                            if fields is not None:
+                                publish(**fields)
+                        if max_frames is not None and frames >= max_frames:
+                            return
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - reconnect on any transport failure
+                if max_frames is not None:
+                    return
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, 60.0)

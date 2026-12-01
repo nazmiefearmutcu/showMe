@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from showme.secret_store import LiveVaultKey
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -12,7 +13,7 @@ from showme.engine.core.base_data_source import BaseDataSource, DataKind, DataRe
 from showme.providers.base import get_redacted
 
 
-class FinnhubNewsAdapter(BaseDataSource):
+class FinnhubNewsAdapter(LiveVaultKey, BaseDataSource):
     name = "finnhub_news"
     supported_kinds = (DataKind.NEWS,)
     rate_limit_rps = 1.0
@@ -21,7 +22,6 @@ class FinnhubNewsAdapter(BaseDataSource):
 
     def __init__(self, config: dict[str, Any] | None = None) -> None:
         super().__init__(config)
-        self.api_key = os.environ.get(self.api_key_env, "")
         self.base_url = (config or {}).get("base_url", "https://finnhub.io/api/v1")
         self._client: httpx.AsyncClient | None = None
 

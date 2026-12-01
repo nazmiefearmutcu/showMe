@@ -43,6 +43,8 @@ class FunctionFactory:
         from showme.engine.data_sources.equity.seekingalpha_adapter import SeekingAlphaAdapter
         from showme.engine.data_sources.equity.finra_adapter import FINRAAdapter
         from showme.engine.data_sources.equity.sec_efts_adapter import SECFullTextSearch
+        from showme.engine.data_sources.equity.sec_filing_bodies import SECFilingBodies
+        from showme.engine.data_sources.equity.finra_short_interest import FINRAShortInterest
         # Crypto
         from showme.engine.data_sources.crypto.coingecko_adapter import CoinGeckoAdapter
         from showme.engine.data_sources.crypto.cryptocompare_adapter import CryptoCompareAdapter
@@ -66,6 +68,7 @@ class FunctionFactory:
         # News
         from showme.engine.data_sources.news.gdelt_adapter import GDELTAdapter
         from showme.engine.data_sources.news.rss_adapter import RSSAdapter
+        from showme.engine.services.news_sources_store import enabled_source_plan
         from showme.engine.data_sources.news.finnhub_news_adapter import FinnhubNewsAdapter
         # Alt
         from showme.engine.data_sources.alt.reddit_adapter import RedditAdapter
@@ -101,6 +104,8 @@ class FunctionFactory:
             "seekingalpha":    SeekingAlphaAdapter(),
             "finra":           FINRAAdapter(cfg_for("finra")),
             "sec_efts":        SECFullTextSearch(cfg_for("sec_efts")),
+            "sec_filing_bodies": SECFilingBodies(cfg_for("sec_filing_bodies")),
+            "finra_short_interest": FINRAShortInterest(cfg_for("finra_short_interest")),
             "fred":            FREDAdapter(cfg_for("fred")),
             "worldbank":       WorldBankAdapter(cfg_for("worldbank")),
             "imf":             IMFAdapter(cfg_for("imf")),
@@ -114,7 +119,7 @@ class FunctionFactory:
             "ustreasury":      USTreasuryAdapter(cfg_for("ustreasury")),
             "treasury_auctions": TreasuryAuctionsAdapter(cfg_for("treasury_auctions")),
             "gdelt":           GDELTAdapter(cfg_for("gdelt")),
-            "rss":             RSSAdapter(cfg_for("rss")),
+            "rss":             RSSAdapter(cfg_for("rss"), registry=enabled_source_plan),
             "finnhub_news":    FinnhubNewsAdapter(cfg_for("finnhub_news")),
             "reddit":          RedditAdapter(cfg_for("reddit")),
             "openweather":     OpenWeatherMapAdapter(cfg_for("openweathermap")),

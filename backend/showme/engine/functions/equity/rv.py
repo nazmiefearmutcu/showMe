@@ -4,12 +4,60 @@ from __future__ import annotations
 
 import asyncio
 import statistics
+import time
 from typing import Any
+from urllib.parse import quote
 
+
+from datetime import datetime, timedelta, timezone
 
 from showme.engine.core.base_function import BaseFunction, FunctionRegistry, FunctionResult
 from showme.engine.core.instrument import AssetClass, Instrument
+from showme.engine.data_sources.awareness import AwarenessUnavailable, get_awareness_client
 from showme.engine.functions.equity._common import finite, reference_profile
+from showme.engine.functions.equity.sentiment_composite import compose_sentiment, headline_row
+from showme.engine.services.sentiment import scoring_tier
+from showme.engine.functions.news.sosc import _base_symbol, _headline, _social_for
+
+# Seconds allowed for the sentiment inputs; a slow source yields an unavailable block.
+SENTIMENT_TIMEOUT_S = 8.0
+MOMENTUM_LOOKBACK_BARS = 21
+# The sentiment inputs (Awareness headlines, ApeWisdom ranks, 60-day closes) change over
+# hours, not per RV run, so a successful read is reused for this long. Keyed by the provider
+# instance and symbol (the key holds the instance itself, so a new client never sees
+# another client's cached values and an id() can never be reused by mistake).
+SENTIMENT_CACHE_TTL_S = 900.0
+_AWARENESS_CACHE: dict[tuple[int, str], tuple[float, Any, Any]] = {}
+_MOMENTUM_CACHE: dict[tuple[int, str], tuple[float, float]] = {}
+
+
+SENTIMENT_CACHE_MAX_ENTRIES = 256
+
+
+def _remember(store: dict[Any, Any], key: Any, value: Any) -> None:
+    """Store ``value`` (whose first element is its monotonic stamp), bounding the store.
+
+    Expired entries go first, then the oldest, so a long-running process that sees many
+    symbols keeps the cache at most ``SENTIMENT_CACHE_MAX_ENTRIES`` long.
+    """
+    if key not in store and len(store) >= SENTIMENT_CACHE_MAX_ENTRIES:
+        now = time.monotonic()
+        for stale in [k for k, v in store.items() if now - v[0] > SENTIMENT_CACHE_TTL_S]:
+            store.pop(stale, None)
+        while len(store) >= SENTIMENT_CACHE_MAX_ENTRIES:
+            store.pop(next(iter(store)), None)
+    store[key] = value
+
+
+def _fresh(store: dict[Any, Any], key: Any) -> Any:
+    """The cached value under ``key`` when it is younger than the TTL, else None."""
+    hit = store.get(key)
+    if hit is None:
+        return None
+    if time.monotonic() - hit[0] > SENTIMENT_CACHE_TTL_S:
+        store.pop(key, None)
+        return None
+    return hit
 
 
 _METHODOLOGY = (
@@ -92,6 +140,7 @@ class RVFunction(BaseFunction):
         peer_median: dict[str, float] = {}
         peer_median_pe: float | None = None
         pe_vs_peer_pct: float | None = None
+        implied_price: dict[str, Any] | None = None
         if target in by_symbol and len(ranked) > 1:
             status = "ok"
             rows = _rank_rows(ranked, target)
@@ -103,6 +152,10 @@ class RVFunction(BaseFunction):
             target_pe = finite(by_symbol[target].get("pe"))
             if target_pe is not None and target_pe > 0 and peer_median_pe:
                 pe_vs_peer_pct = (target_pe / peer_median_pe - 1.0) * 100.0
+            implied_price = _implied_price_block(
+                by_symbol[target], peer_median, [r["symbol"] for r in peer_rows],
+                selected=selected,
+            )
             if peer_count < 3:
                 warnings.append(
                     f"Only {peer_count} peer(s) returned multiples; the peer median is "
@@ -154,12 +207,22 @@ class RVFunction(BaseFunction):
             "peer_median": _restrict_medians(peer_median, selected) or None,
             "peer_median_pe": peer_median_pe,
             "pe_vs_peer_pct": pe_vs_peer_pct,
+            # Implied target price at each peer-median multiple. None when no
+            # peer set could be priced; a multiple without its inputs is listed
+            # under skipped with the reason, never estimated.
+            "implied_price": implied_price,
             "own_pe": finite(own_row.get("pe")),
             "data_mode": "live_yfinance" if status == "ok" else "provider_unavailable",
             "ratios": sorted(selected) if selected is not None else None,
             "methodology": _METHODOLOGY,
             "field_dictionary": dict(_FIELD_DICTIONARY),
         }
+        if status == "ok":
+            data["sentiment"] = await self._sentiment_block(instrument, by_symbol.get(target) or {})
+            if data["sentiment"]["headline_count"] > 0 and "awareness:sentiment" not in sources:
+                sources = sources + ["awareness:sentiment"]
+        else:
+            data["sentiment"] = None
         if reason is not None:
             data["reason"] = reason
             data["next_actions"] = [
@@ -173,6 +236,106 @@ class RVFunction(BaseFunction):
             warnings=warnings,
             metadata=metadata,
         )
+
+    async def _sentiment_block(self, instrument: Instrument, analyst: dict[str, Any]) -> dict[str, Any]:
+        """Per-ticker sentiment composite. Every input is fetched, or named as missing.
+
+        Awareness supplies the scored headlines and the ApeWisdom row; yfinance
+        supplies the daily closes for momentum. The analyst consensus comes from
+        the target's refdata row. A failing source is reported in ``sources``
+        and its component is left out, never filled.
+        """
+        symbol = _base_symbol(instrument.symbol)
+        as_of = datetime.now(timezone.utc).isoformat()
+        notes: list[str] = []
+        news_block: dict[str, Any] = {}
+        social_change: float | None = None
+        headlines: list[dict[str, Any]] = []
+        try:
+            client = get_awareness_client()
+            cache_key = (client, symbol)
+            hit = _fresh(_AWARENESS_CACHE, cache_key)
+            if hit is not None:
+                _, entity, social = hit
+            else:
+                entity, social = await asyncio.wait_for(asyncio.gather(
+                    client.get(f"/sentiment/entity/{quote(symbol, safe='.-')}", {"window": "7d", "bucket": "1h"}),
+                    client.get("/sentiment/social"),
+                    return_exceptions=True,
+                ), timeout=SENTIMENT_TIMEOUT_S)
+                # Only a fully successful read is cached; a failure is retried on the next run.
+                if not isinstance(entity, Exception) and not isinstance(social, Exception):
+                    _remember(_AWARENESS_CACHE, cache_key, (time.monotonic(), entity, social))
+            if isinstance(entity, Exception):
+                notes.append(f"Awareness headlines unavailable: {entity}")
+            else:
+                body = entity.data if isinstance(entity.data, dict) else {}
+                headlines = [
+                    _tiered_headline(h) for h in (body.get("headlines") or []) if isinstance(h, dict)
+                ][:25]
+                # A count the provider did not return is not zero: fall back to the
+                # headlines actually received, so a missing field does not read as
+                # "No scored headlines in the window".
+                count_raw = finite(body.get("count"))
+                news_block = {
+                    "headline_count": int(count_raw) if count_raw is not None else len(headlines),
+                    "mean": body.get("mean"),
+                    "weighted_mean": body.get("weighted_mean"),
+                }
+                as_of = entity.generated_at or as_of
+            if isinstance(social, Exception):
+                notes.append(f"ApeWisdom social buzz unavailable: {social}")
+            else:
+                match = _social_for(social.data, symbol)
+                social_change = finite(match.get("mention_change_pct")) if match else None
+        except AwarenessUnavailable as exc:
+            notes.append(f"Awareness unavailable: {exc.reason}")
+        except Exception as exc:  # pragma: no cover - defensive; surfaced as a note
+            notes.append(f"Awareness sentiment failed: {type(exc).__name__}")
+
+        return_21d_pct: float | None = None
+        momentum_key = (self.deps.yfinance, symbol)
+        momentum_hit = _fresh(_MOMENTUM_CACHE, momentum_key) if self.deps.yfinance is not None else None
+        if momentum_hit is not None:
+            return_21d_pct = momentum_hit[1]
+        elif self.deps.yfinance is not None:
+            try:
+                from showme.engine.core.base_data_source import DataKind, DataRequest
+
+                bars = await asyncio.wait_for(self.deps.yfinance.fetch(DataRequest(
+                    kind=DataKind.OHLCV,
+                    instrument=instrument,
+                    start=datetime.now(timezone.utc) - timedelta(days=60),
+                    interval="1d",
+                )), timeout=SENTIMENT_TIMEOUT_S)
+                closes = [finite(v) for v in bars["close"].tolist()] if bars is not None and not bars.empty else []
+                closes = [c for c in closes if c is not None]
+                if len(closes) > MOMENTUM_LOOKBACK_BARS and closes[-1 - MOMENTUM_LOOKBACK_BARS] > 0:
+                    return_21d_pct = (closes[-1] / closes[-1 - MOMENTUM_LOOKBACK_BARS] - 1.0) * 100.0
+                    _remember(_MOMENTUM_CACHE, momentum_key, (time.monotonic(), return_21d_pct))
+                else:
+                    notes.append("Fewer than 22 daily closes returned; momentum left out")
+            except Exception as exc:
+                notes.append(f"Price history unavailable: {type(exc).__name__}")
+        else:
+            notes.append("No price adapter configured; momentum left out")
+
+        composite = compose_sentiment(
+            news_mean=news_block.get("mean"),
+            news_weighted_mean=news_block.get("weighted_mean"),
+            headline_count=news_block.get("headline_count"),
+            headlines=headlines,
+            return_21d_pct=return_21d_pct,
+            recommendation_mean=analyst.get("recommendation_mean"),
+            analyst_count=analyst.get("analyst_count"),
+            mention_change_pct=social_change,
+            as_of=as_of,
+        )
+        composite["headlines"] = [headline_row(h) for h in headlines[:10]]
+        composite["notes"] = notes
+        composite["return_21d_pct"] = None if return_21d_pct is None else round(return_21d_pct, 2)
+        composite["analyst_count"] = finite(analyst.get("analyst_count"))
+        return composite
 
     async def _resolve_peers(self, target: str, params: dict[str, Any]) -> tuple[list[str], str]:
         raw_peers = params.get("peers")
@@ -253,9 +416,140 @@ class RVFunction(BaseFunction):
                 "div_yield": div_yield,
                 "div_yield_status": div_yield_status,
                 "fcf_yield": fcf_yield,
+                # Inputs for the implied-price block (target side only).
+                "price": _quote_price(raw),
+                "currency": raw.get("currency"),
+                "enterprise_value": finite(raw.get("enterpriseValue")),
+                "shares_outstanding": finite(raw.get("sharesOutstanding")),
+                # Consensus inputs for the sentiment composite.
+                "recommendation_mean": finite(raw.get("recommendationMean")),
+                "analyst_count": finite(raw.get("numberOfAnalystOpinions")),
                 "source_mode": "live_yfinance",
             }
         return out
+
+
+# Multiples that turn a peer median into a target share price. The P/E, P/S and
+# P/B conversions scale the current price by the peer-to-target multiple ratio,
+# which is exact when the per-share base is the same for both sides of the ratio.
+# EV/EBITDA goes through enterprise value, net debt and share count instead.
+_IMPLIED_MULTIPLES = (
+    ("pe", "P/E"),
+    ("ev_ebitda", "EV/EBITDA"),
+    ("ps", "P/S"),
+    ("pb", "P/B"),
+)
+
+
+def _quote_price(raw: dict[str, Any]) -> float | None:
+    """The first positive quote field yfinance returned (current, regular, previous close)."""
+    for key in ("currentPrice", "regularMarketPrice", "previousClose"):
+        value = finite(raw.get(key))
+        if value is not None and value > 0:
+            return value
+    return None
+
+
+def _quote_currency(raw: Any) -> str | None:
+    """The provider's quote currency code, normalised without changing its meaning.
+
+    An all-caps or all-lower code is upper-cased ("try" -> "TRY"). A mixed-case code is
+    kept as the provider wrote it: yfinance reports London prices in pence as "GBp", and
+    upper-casing that to "GBP" would present a price 100 times too large as pounds.
+    """
+    if not isinstance(raw, str):
+        return None
+    code = raw.strip()
+    if not code:
+        return None
+    return code.upper() if (code.isupper() or code.islower()) else code
+
+
+def _implied_price_block(
+    target: dict[str, Any],
+    peer_median: dict[str, float],
+    peer_symbols: list[str],
+    *,
+    selected: set[str] | None = None,
+) -> dict[str, Any]:
+    """Target share price implied by each peer-median multiple.
+
+    A multiple is skipped (with its reason) when the target's own value or the
+    peer median is missing or non-positive, or when an input is absent. The
+    average, low and high cover only the implied prices that were computed.
+
+    ``selected`` is the ``ratios`` filter (internal row keys, None = no filter):
+    a multiple outside it is left out of the block entirely, because the user
+    chose not to see it, which is not a failure to compute it.
+    """
+    price = finite(target.get("price"))
+    currency = _quote_currency(target.get("currency"))
+    items: list[dict[str, Any]] = []
+    skipped: list[dict[str, str]] = []
+    for key, label in _IMPLIED_MULTIPLES:
+        if selected is not None and key not in selected:
+            continue
+        own = finite(target.get(key))
+        peer = finite(peer_median.get(key))
+        if price is None:
+            skipped.append({"multiple": label, "reason": "target share price missing"})
+            continue
+        if own is None or own <= 0:
+            skipped.append({"multiple": label, "reason": "target multiple is missing or non-positive"})
+            continue
+        if peer is None or peer <= 0:
+            skipped.append({"multiple": label, "reason": "no positive peer median"})
+            continue
+        if key == "ev_ebitda":
+            ev = finite(target.get("enterprise_value"))
+            shares = finite(target.get("shares_outstanding"))
+            mcap = finite(target.get("marketCap"))
+            if ev is None or ev <= 0 or shares is None or shares <= 0 or mcap is None:
+                skipped.append({"multiple": label, "reason": "enterprise value, market cap or share count missing"})
+                continue
+            ebitda = ev / own
+            net_debt = ev - mcap
+            implied = (peer * ebitda - net_debt) / shares
+            inputs = {
+                "ebitda": ebitda, "net_debt": net_debt, "shares_outstanding": shares,
+                "target_multiple": own, "peer_median": peer,
+            }
+        else:
+            implied = price * peer / own
+            inputs = {"price": price, "target_multiple": own, "peer_median": peer}
+        if implied <= 0:
+            skipped.append({"multiple": label, "reason": "implied equity value is not positive"})
+            continue
+        items.append({
+            "multiple": label,
+            "key": key,
+            "implied_price": round(implied, 4),
+            "inputs": inputs,
+        })
+    values = [item["implied_price"] for item in items]
+    average = round(sum(values) / len(values), 4) if values else None
+    return {
+        "price": price,
+        # The quote currency of the target price; the pane must not assume USD.
+        "currency": currency,
+        "items": items,
+        "skipped": skipped,
+        "average": average,
+        "low": min(values) if values else None,
+        "high": max(values) if values else None,
+        "upside_pct": round((average / price - 1.0) * 100.0, 2) if average is not None and price else None,
+        "peer_set": list(peer_symbols),
+        "method": (
+            "implied price = price x peer median / target multiple for P/E, P/S and P/B; "
+            "EV/EBITDA uses (peer median x EBITDA - net debt) / shares, with EBITDA = EV / target EV/EBITDA"
+        ),
+    }
+
+
+def _tiered_headline(item: dict[str, Any]) -> dict[str, Any]:
+    """Flatten one Awareness headline and name its scoring tier (None when unreported)."""
+    flat = _headline(item)
+    return {**flat, "scoring_tier": scoring_tier(flat.get("sentiment_model"))}
 
 
 def _sources(peer_source: str, *, live: bool) -> list[str]:

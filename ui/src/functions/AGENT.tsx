@@ -3,11 +3,11 @@
  * and returns the best one with per-function evidence.
  *
  * HONESTY: the ranking engine is a DETERMINISTIC heuristic, NOT an LLM/AI.
- * The default "Hızlı probe" mode scores candidates using TRANSPARENT SYNTHETIC
- * `agent_fast_probe` payloads — it does NOT execute real per-symbol functions.
- * An opt-in "Canlı çalıştır" mode runs the real functions (slower). The backend
- * already returns honest `method`/`methodology` strings describing which path
- * produced the result; this UI surfaces them rather than overclaiming.
+ * The default mode is a live run: each candidate runs the real read-only
+ * functions. Turning the live run off gives a dry run that scores TRANSPARENT
+ * SYNTHETIC `agent_fast_probe` payloads, which is weak evidence and is labelled
+ * as such. The backend returns honest `method`/`methodology` strings describing
+ * which path produced the result; this UI surfaces them rather than overclaiming.
  *
  * The per-evidence `confidence` is signal DENSITY (keyword-match count, see
  * `_agent_runtime.py`), NOT model/probabilistic uncertainty — it is relabelled
@@ -33,17 +33,21 @@ import {
   Pill,
   Skeleton,
   Sparkline,
+  Tabs,
 } from "@/design-system";
 import {
   parseCandidateText,
   runBestSymbolAgent,
   type AgentCandidateResult,
+  type AgentEvidenceModes,
   type AgentFunctionEvidence,
   type BestSymbolAgentResult,
 } from "@/lib/agent";
 import { navigate } from "@/lib/router";
+import { AgentStudio } from "./agent-studio/AgentStudio";
 import { useWorkspace } from "@/lib/workspace";
 import { formatNumber } from "@/lib/format";
+import { LlmStatusPill } from "./ask-extras/LlmStatusPill";
 import type { FunctionPaneProps } from "./registry-types";
 
 const DEFAULT_CANDIDATES = [
@@ -68,10 +72,11 @@ const SIGNAL_DENSITY_TITLE =
 
 // HONESTY (H1): static pre-run disclosure of HOW the ranker works.
 const STATIC_METHODOLOGY =
-  "This is a DETERMINISTIC heuristic ranker (not AI/LLM). The default " +
-  "\u201cFast probe\u201d mode scores candidates with TRANSPARENT SYNTHETIC " +
-  "probe data \u2014 it does not run real per-symbol function execution. " +
-  "Enable \u201cLive run\u201d mode for real execution (slower).";
+  "This is a DETERMINISTIC heuristic ranker (not AI/LLM). By default " +
+  "“Live run” executes the real read-only functions for each symbol. " +
+  "Turn it off for a dry run that scores TRANSPARENT SYNTHETIC probe data.";
+
+type AgentView = "ranker" | "studio";
 
 function isLiveMethod(method: string | undefined): boolean {
   return Boolean(method && /live/i.test(method));
@@ -80,7 +85,10 @@ function isLiveMethod(method: string | undefined): boolean {
 export function AGENTPane(_props: FunctionPaneProps) {
   const [candidateText, setCandidateText] = useState(DEFAULT_CANDIDATES);
   const [timeout, setTimeoutValue] = useState("12");
-  const [liveMode, setLiveMode] = useState(false);
+  // Live execution is the default: the ranking uses real function outputs.
+  // The synthetic probe remains available as an explicit dry run.
+  const [liveMode, setLiveMode] = useState(true);
+  const [view, setView] = useState<AgentView>("ranker");
   const [state, setState] = useState<LoadState>("idle");
   const [result, setResult] = useState<BestSymbolAgentResult | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -163,6 +171,7 @@ export function AGENTPane(_props: FunctionPaneProps) {
               >
                 {state}
               </Pill>
+              <LlmStatusPill />
               <Pill tone="accent" variant="soft" withDot={false}>
                 {candidates.length} cand
               </Pill>
@@ -196,6 +205,20 @@ export function AGENTPane(_props: FunctionPaneProps) {
           }
         />
         <PaneBody className="u-p-0">
+          <div style={{ padding: "8px 12px 0" }}>
+            <Tabs
+              items={[
+                { id: "ranker", label: "Ranker" },
+                { id: "studio", label: "Agents" },
+              ]}
+              active={view}
+              onChange={(id) => setView(id as AgentView)}
+              variant="segmented"
+              ariaLabel="Symbol agent views"
+            />
+          </div>
+          <AgentStudio hidden={view !== "studio"} />
+          {view === "ranker" && (
           <section className="agent-layout">
             <aside className="agent-aside">
               <label className="agent-candidates-label" htmlFor="agent-candidates">
@@ -216,8 +239,8 @@ export function AGENTPane(_props: FunctionPaneProps) {
                 trailing={<span className="u-text-mute u-text-10">sec</span>}
               />
 
-              {/* H3: live/probe mode toggle, DEFAULT OFF = transparent synthetic
-                  fast probe. Does NOT auto-run; the user clicks Run. */}
+              {/* H3: live/probe mode toggle, DEFAULT ON = real function execution.
+                  Off = transparent synthetic dry run. Does NOT auto-run. */}
               <label className="agent-mode-toggle">
                 <input
                   type="checkbox"
@@ -315,6 +338,15 @@ export function AGENTPane(_props: FunctionPaneProps) {
                   {` · ${resultIsLive ? "live execution" : "fast probe"}`}
                 </div>
               )}
+              {result?.incomplete ? (
+                <div className="agent-summary" role="status" aria-live="polite" data-testid="agent-incomplete">
+                  Time budget reached: {result.skipped_count ?? "some"} function calls were not started, so
+                  those rows are not scored. Run again to fill them (real outputs are cached for 5 minutes).
+                </div>
+              ) : null}
+              {result && result.ranked.length > 0 ? (
+                <EvidenceModeSummary ranked={result.ranked} />
+              ) : null}
 
               {/* DI2: loading skeleton in the results area. */}
               {state === "loading" && (
@@ -347,7 +379,7 @@ export function AGENTPane(_props: FunctionPaneProps) {
               ) : state !== "loading" ? (
                 <Empty
                   title="Ready to scan"
-                  body={`Symbol Agent ranks ${candidates.length} candidates across all local functions; returns a per-symbol score plus per-function evidence. The default mode uses a transparent synthetic probe.`}
+                  body={`Symbol Agent ranks ${candidates.length} candidates across all local functions; returns a per-symbol score plus per-function evidence. Live execution is the default; turn it off for a synthetic dry run.`}
                   action={
                     <button
                       type="button"
@@ -362,6 +394,7 @@ export function AGENTPane(_props: FunctionPaneProps) {
               ) : null}
             </main>
           </section>
+          )}
         </PaneBody>
         <PaneFooter>
           <span>method {result?.method ?? "—"}</span>
@@ -421,7 +454,100 @@ function buildCandidateColumns(
     { key: "fail", header: "fail", width: "52px", numeric: true },
     { key: "fallback", header: "tpl", width: "52px", numeric: true },
     { key: "signal_functions", header: "signals", width: "72px", numeric: true },
+    // Evidence by data mode. "—" means the backend did not report that split (never zero).
+    {
+      key: "modes_live",
+      header: <span title={EVIDENCE_MODE_TITLE}>live</span>,
+      width: "52px",
+      numeric: true,
+      sortValue: (row) => row.modes?.live ?? null,
+      render: (row) => modeCountText(row.modes?.live),
+    },
+    {
+      key: "modes_cached",
+      header: <span title={EVIDENCE_MODE_TITLE}>cached</span>,
+      width: "62px",
+      numeric: true,
+      sortValue: (row) => row.modes?.cached ?? null,
+      render: (row) => modeCountText(row.modes?.cached),
+    },
+    {
+      key: "modes_failed",
+      header: <span title={EVIDENCE_MODE_TITLE}>failed</span>,
+      width: "56px",
+      numeric: true,
+      sortValue: (row) => row.modes?.failed ?? null,
+      render: (row) => modeCountText(row.modes?.failed),
+    },
   ];
+}
+
+const EVIDENCE_MODE_TITLE =
+  "Function rows by data mode. live and cached show — when the backend did not report the split; failed rows are calls that errored.";
+
+/** A count for the evidence columns: an em dash when the backend sent no value. */
+function modeCountText(value: number | null | undefined): string {
+  return typeof value === "number" && Number.isFinite(value) ? value.toLocaleString() : "—";
+}
+
+/** Run-wide evidence totals. A split is summed only when every candidate reported it. */
+function summarizeEvidenceModes(ranked: AgentCandidateResult[]): {
+  live: number | null;
+  cached: number | null;
+  failed: number;
+  synthetic: number;
+  cachedAsOf: string | null;
+} {
+  const withModes = ranked.flatMap((row) => (row.modes ? [row.modes] : []));
+  const sum = (pick: (m: AgentEvidenceModes) => number | null): number | null => {
+    if (withModes.length === 0 || withModes.length !== ranked.length) return null;
+    let total = 0;
+    for (const m of withModes) {
+      const v = pick(m);
+      if (v === null) return null;
+      total += v;
+    }
+    return total;
+  };
+  const stamps = withModes
+    .map((m) => m.cached_as_of)
+    .filter((s): s is string => typeof s === "string" && s.length > 0)
+    .sort();
+  return {
+    live: sum((m) => m.live),
+    cached: sum((m) => m.cached),
+    failed: withModes.reduce((total, m) => total + m.failed, 0),
+    synthetic: withModes.reduce((total, m) => total + m.synthetic, 0),
+    cachedAsOf: stamps[0] ?? null,
+  };
+}
+
+/** One line of run-wide evidence totals by data mode, under the ranking summary. */
+function EvidenceModeSummary({ ranked }: { ranked: AgentCandidateResult[] }) {
+  const totals = summarizeEvidenceModes(ranked);
+  return (
+    <div className="agent-summary" data-testid="agent-evidence-summary">
+      Evidence rows · live {modeCountText(totals.live)} · cached {modeCountText(totals.cached)}
+      {totals.cachedAsOf ? ` (as of ${totals.cachedAsOf})` : ""} · failed{" "}
+      {modeCountText(totals.failed)} · synthetic probe {modeCountText(totals.synthetic)}
+    </div>
+  );
+}
+
+/** A stamp converted to UTC ("2026-11-30 07:00 UTC"), or null when it does not parse. */
+function utcStamp(iso: string): string | null {
+  const t = Date.parse(iso);
+  if (Number.isNaN(t)) return null;
+  return `${new Date(t).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+}
+
+/** "live · 2026-11-30 10:00 UTC", "cached · as of …", "synthetic probe", or "no mode reported" (never a guess). */
+function evidenceDataText(row: AgentFunctionEvidence): string {
+  const when = row.as_of ? utcStamp(row.as_of) : null;
+  if (row.data_mode === "live") return when ? `live · ${when}` : "live";
+  if (row.data_mode === "cached") return when ? `cached · as of ${when}` : "cached";
+  if (row.data_mode === "synthetic") return "synthetic probe";
+  return "no mode reported";
 }
 
 const evidenceColumns: DataGridColumn<AgentFunctionEvidence>[] = [
@@ -454,6 +580,17 @@ const evidenceColumns: DataGridColumn<AgentFunctionEvidence>[] = [
     key: "signals",
     header: "signal",
     render: (row) => <span className="u-mono">{row.signals[0]?.path ?? "-"}</span>,
+  },
+  {
+    // Data mode per row: a live call or the cache (with its fetch time), never a guessed label.
+    key: "data_mode",
+    header: (
+      <span title="Where this row's data came from: a live call, the cache (with the time it was fetched), or no mode reported by the function.">
+        data
+      </span>
+    ),
+    width: "200px",
+    render: (row) => <span className="u-text-11 u-text-mute">{evidenceDataText(row)}</span>,
   },
   {
     key: "elapsed_ms",

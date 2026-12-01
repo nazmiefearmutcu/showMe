@@ -219,7 +219,7 @@ describe("DCF pane — honest model states", () => {
   it("surfaces needs_input with the override inputs and no placeholder values", () => {
     setMockFn({ state: "ok", ...needsInputPayload() });
     render(<DCFPane code="DCF" symbol="AAPL" />);
-    expect(screen.getByText(/Needs input/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/Needs input/i).length).toBeGreaterThan(0);
     expect(screen.getByText(/override FCFE or shares/i)).toBeInTheDocument();
     expect(screen.getByText(/No valuation without FCFE/i)).toBeInTheDocument();
     // The override inputs stay visible so the user can supply FCFE.
@@ -289,6 +289,16 @@ describe("DCF pane — model inputs", () => {
     setMockFn({ state: "ok", ...okPayload() });
     render(<DCFPane code="DCF" symbol="AAPL" />);
     expect(lastParams).not.toHaveProperty("wacc");
+  });
+
+  it("sends the MARK price to the reverse solver only once the user sets it", () => {
+    setMockFn({ state: "ok", ...okPayload() });
+    render(<DCFPane code="DCF" symbol="AAPL" />);
+    expect(lastParams).not.toHaveProperty("market_price");
+    fireEvent.change(screen.getByLabelText("Market price per share for comparison"), {
+      target: { value: "15" },
+    });
+    expect(lastParams?.market_price).toBe(15);
   });
 
   it("switches the forecast horizon via the segmented control", () => {

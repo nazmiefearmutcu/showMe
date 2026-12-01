@@ -1,0 +1,6 @@
+accountingYearMonthNumber|symbolCode|issueName|issuerServicesGroupExchangeCode|marketClassCode|currentShortPositionQuantity|previousShortPositionQuantity|stockSplitFlag|averageDailyVolumeQuantity|daysToCoverQuantity|revisionFlag|changePercent|changePreviousNumber|settlementDate
+20251215|A|Agilent Technologies Inc.|A|NYSE|3320744|3269266||2104746|1.58||1.57|51478|2025-12-15
+20251215|AAPL|Apple Inc. Common Stock|R|NNM|122035714|129458559||41372302|2.95||-5.73|-7422845|2025-12-15
+20251215|DAY|Dayforce, Inc.|A|NYSE|10057863|5463315||4488883|2.24||84.10|4594548|2025-12-15
+20251215|MSFT|Microsoft Corporation Common S|R|NNM|66675893|61948927||23823417|2.80||7.63|4726966|2025-12-15
+20251215|BRKB|BERKSHIRE HATHAWAY Class B|A|NYSE|12386480|13020089||4378262|2.83||-4.87|-633609|2025-12-15

@@ -25,20 +25,11 @@ import {
   StatusDivider,
   StatusSection,
 } from "@/design-system";
-import {
-  formatCurrency,
-  formatNumberFixed,
-  formatSignedCurrency,
-} from "@/lib/format";
+import { formatDeclaredAmount, formatNumberFixed } from "@/lib/format";
 import { useFunction } from "@/lib/useFunction";
 import { useVisibilityTick } from "@/lib/useVisibilityTick";
 import { defaultSymbolForFunction } from "@/lib/symbols";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-  SegmentedControl,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import { usePersistentOption } from "./function-control-state";
 import type { FunctionPaneProps } from "./registry-types";
 
@@ -57,6 +48,18 @@ interface FORM4Row {
   filing_url?: string | null;
   accession?: string | null;
   source_mode?: string | null;
+  transaction_date?: string | null;
+  shares_owned_after?: number | null;
+  aff_10b5_1?: boolean | null;
+}
+
+interface FORM4PlanSales {
+  sales_count?: number;
+  sales_value?: number | null;
+  sales_value_10b5_1?: number | null;
+  flag_unknown_count?: number;
+  unpriced_sales_count?: number;
+  plan_share_pct?: number | null;
 }
 
 interface FORM4Filing {
@@ -70,10 +73,15 @@ interface FORM4Data {
   status?: string;
   data_mode?: string;
   symbol?: string;
+  /** The unit every amount is reported in, declared by the backend; null when undeclared. */
+  currency?: string | null;
   n?: number;
   rows?: FORM4Row[];
   filings?: FORM4Filing[];
   by_month?: { month: string; count: number }[];
+  transactions?: FORM4Row[];
+  plan_sales?: FORM4PlanSales | null;
+  xml_notes?: string[];
   as_of?: string;
   filing_count?: number;
   methodology?: string;
@@ -308,6 +316,100 @@ export function FORM4Pane({ code, symbol }: FunctionPaneProps) {
     rows.length > 0 &&
     rows.every((r) => (r.source_mode ?? "").includes("filing_metadata"));
 
+  // Per-trade rows read from the Form 4 XML (see FORM4 backend form4_xml.py). The
+  // 10b5-1 cell says "not in XML" when the filing carries no flag, never "no".
+  const xmlRows: FORM4Row[] = useMemo(() => payload?.transactions ?? [], [payload]);
+  const planSales = payload?.plan_sales ?? null;
+  const XML_COLS: DataGridColumn<FORM4Row>[] = useMemo(
+    () => [
+      {
+        key: "xml_date",
+        header: "Date",
+        width: 110,
+        sortValue: (r) => r.transaction_date ?? r.filingDate ?? null,
+        render: (r) => (
+          <span style={monoPrimaryStyle}>
+            {String(r.transaction_date ?? r.filingDate ?? "—").slice(0, 10)}
+          </span>
+        ),
+      },
+      {
+        key: "xml_insider",
+        header: "Insider",
+        width: 180,
+        render: (r) => (
+          <span style={r.filer ? monoStrongStyle : monoMutedStyle}>{r.filer ?? "—"}</span>
+        ),
+      },
+      {
+        key: "xml_role",
+        header: "Role",
+        width: 150,
+        render: (r) => <span style={monoMutedStyle}>{r.role ?? "—"}</span>,
+      },
+      {
+        key: "xml_type",
+        header: "Transaction",
+        width: 200,
+        render: (r) => <span className="u-text-mute">{r.transaction ?? "—"}</span>,
+      },
+      {
+        key: "xml_shares",
+        header: "Shares",
+        numeric: true,
+        width: 110,
+        render: (r) => <span style={monoPrimaryStyle}>{fmtNum(r.shares, 0)}</span>,
+      },
+      {
+        key: "xml_price",
+        header: "Price",
+        numeric: true,
+        width: 96,
+        render: (r) => <span style={monoPrimaryStyle}>{fmtNum(r.price, 2)}</span>,
+      },
+      {
+        key: "xml_owned_after",
+        header: "Owned after",
+        numeric: true,
+        width: 124,
+        sortValue: (r) => r.shares_owned_after ?? null,
+        render: (r) => (
+          <span style={monoPrimaryStyle}>{fmtNum(r.shares_owned_after, 0)}</span>
+        ),
+      },
+      {
+        key: "xml_plan",
+        header: "10b5-1",
+        width: 120,
+        render: (r) =>
+          r.aff_10b5_1 === true ? (
+            <Pill tone="accent" variant="soft" withDot={false}>
+              10b5-1 plan
+            </Pill>
+          ) : r.aff_10b5_1 === false ? (
+            <span className="u-text-mute">no</span>
+          ) : (
+            <span className="u-text-mute" title="The Form 4 XML has no 10b5-1 element">
+              not in XML
+            </span>
+          ),
+      },
+      {
+        key: "xml_link",
+        header: "Filing",
+        width: 90,
+        render: (r) =>
+          r.filing_url && r.filing_url.startsWith("https://") ? (
+            <a href={r.filing_url} target="_blank" rel="noopener noreferrer">
+              EDGAR
+            </a>
+          ) : (
+            <span className="u-text-mute">—</span>
+          ),
+      },
+    ],
+    [],
+  );
   const COLS: DataGridColumn<FORM4Row>[] = useMemo(
     () => [
       {
@@ -472,7 +574,7 @@ export function FORM4Pane({ code, symbol }: FunctionPaneProps) {
       </section>
       {netBuckets.length > 0 && (
         <section aria-label="FORM4 monthly net insider flow">
-          <MonthlyNetFlow buckets={netBuckets} />
+          <MonthlyNetFlow buckets={netBuckets} ccy={payload?.currency ?? null} />
         </section>
       )}
       {allMetadataOnly && (
@@ -481,6 +583,32 @@ export function FORM4Pane({ code, symbol }: FunctionPaneProps) {
           shares or prices, not a fabricated table.
         </Pill>
       )}
+      {xmlRows.length > 0 || (payload?.xml_notes?.length ?? 0) > 0 ? (
+        <section aria-label="FORM4 Form 4 XML trades">
+          <div style={noteStyle}>
+            <strong>SEC Form 4 XML trades</strong>
+            {" — "}
+            {planSales ? planSummary(planSales, payload?.currency ?? null) : "no parsed trades"}
+          </div>
+          {payload?.xml_notes && payload.xml_notes.length > 0 ? (
+            <div className="u-text-mute" style={noteStyle}>
+              {payload.xml_notes.join(" · ")}
+            </div>
+          ) : null}
+          {xmlRows.length > 0 ? (
+            <DataGrid
+              columns={XML_COLS}
+              rows={xmlRows}
+              rowKey={(r, i) => `${r.accession ?? ""}-${r.filer ?? ""}-${i}`}
+              density="compact"
+              ariaLabel="FORM4 Form 4 XML trades"
+              defaultSortKey="xml_date"
+              defaultSortDir="descending"
+              keyboardNavigable
+            />
+          ) : null}
+        </section>
+      ) : null}
       <DataGrid
         columns={COLS}
         rows={shown}
@@ -531,12 +659,7 @@ export function FORM4Pane({ code, symbol }: FunctionPaneProps) {
                 onChange={setMonths}
               />
               <LoadStatePill state={state} status={status} />
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                disabled={!effectiveSymbol}
-                title="Refresh Form 4 feed"
-              />
+
             </FunctionControlGroup>
           }
         />
@@ -644,7 +767,7 @@ function MonthlyHistogram({
  * left). Unresolved months render an em-dash and no bar; the row title spells
  * out why (metadata-only filings have no parsed shares × price).
  */
-function MonthlyNetFlow({ buckets }: { buckets: MonthlyNetBucket[] }) {
+function MonthlyNetFlow({ buckets, ccy }: { buckets: MonthlyNetBucket[]; ccy: string | null }) {
   const shown = recentChronological(buckets);
   const maxAbs = shown.reduce(
     (m, b) => (b.net != null ? Math.max(m, Math.abs(b.net)) : m),
@@ -697,7 +820,7 @@ function MonthlyNetFlow({ buckets }: { buckets: MonthlyNetBucket[] }) {
                     ? `${b.missing} buy/sell filing(s) without parsed shares × price`
                     : "no parsed buy/sell rows"
                 }`
-              : `${b.month}: buy ${formatCurrency(b.buy, CURRENCY_OPTS)}, sell ${formatCurrency(b.sell, CURRENCY_OPTS)}, net ${formatSignedCurrency(b.net, CURRENCY_OPTS)}`;
+              : `${b.month}: buy ${fmtMoney(b.buy, ccy)}, sell ${fmtMoney(b.sell, ccy)}, net ${fmtSignedMoney(b.net, ccy)}`;
             return (
               <tr
                 key={b.month}
@@ -708,14 +831,14 @@ function MonthlyNetFlow({ buckets }: { buckets: MonthlyNetBucket[] }) {
                 <th scope="row" style={netMonthStyle}>
                   {b.month}
                 </th>
-                <td style={netMoneyStyle}>{fmtMoney(b.buy)}</td>
-                <td style={netMoneyStyle}>{fmtMoney(b.sell)}</td>
+                <td style={netMoneyStyle}>{fmtMoney(b.buy, ccy)}</td>
+                <td style={netMoneyStyle}>{fmtMoney(b.sell, ccy)}</td>
                 <td style={netCellStyle}>
                   <span
                     data-testid="form4-net-value"
                     style={{ ...netValueStyle, color: tone }}
                   >
-                    {fmtSignedMoney(b.net)}
+                    {fmtSignedMoney(b.net, ccy)}
                   </span>
                   {net != null && (
                     <span style={netBarWrapStyle} aria-hidden="true">
@@ -746,15 +869,35 @@ function MonthlyNetFlow({ buckets }: { buckets: MonthlyNetBucket[] }) {
   );
 }
 
-/** Compact USD for the monthly net table (missing values → em-dash). */
+/**
+ * Insider-trade amounts are in the currency the payload declares (`currency`, set by the backend
+ * from the Form 4 filing unit). A missing declaration is shown as a plain number, never assumed
+ * to be dollars: the amount is never converted or re-labelled.
+ */
 const CURRENCY_OPTS = { compact: true, fractionDigits: 1 } as const;
 
-function fmtMoney(v: number | null): string {
-  return formatCurrency(v, CURRENCY_OPTS);
+function fmtMoney(v: number | null, ccy: string | null): string {
+  return formatDeclaredAmount(v, ccy, CURRENCY_OPTS);
 }
 
-function fmtSignedMoney(v: number | null): string {
-  return formatSignedCurrency(v, CURRENCY_OPTS);
+function fmtSignedMoney(v: number | null, ccy: string | null): string {
+  return formatDeclaredAmount(v, ccy, { ...CURRENCY_OPTS, signed: true });
+}
+
+/** One-line summary of the share of sold value executed under a Rule 10b5-1 plan. */
+export function planSummary(p: FORM4PlanSales, ccy: string | null = null): string {
+  const sales = p.sales_count ?? 0;
+  if (sales === 0) return "no open-market sales among the parsed trades";
+  if (p.plan_share_pct == null) {
+    const unpriced = p.unpriced_sales_count ?? 0;
+    const unflagged = p.flag_unknown_count ?? 0;
+    const reasons = [
+      unflagged > 0 ? `${unflagged} of ${sales} sale(s) carry no 10b5-1 flag in the XML` : null,
+      unpriced > 0 ? `${unpriced} sale(s) have no price in the XML` : null,
+    ].filter((r): r is string => r !== null);
+    return `Rule 10b5-1 share not computed: ${reasons.join("; ") || "sale data incomplete"}`;
+  }
+  return `${p.plan_share_pct.toFixed(1)}% of sold value (${fmtMoney(p.sales_value_10b5_1 ?? null, ccy)} of ${fmtMoney(p.sales_value ?? null, ccy)}) was executed under a Rule 10b5-1 plan`;
 }
 
 function fmtNum(v: unknown, digits: number): string {

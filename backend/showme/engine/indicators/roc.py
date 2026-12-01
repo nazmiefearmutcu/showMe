@@ -13,6 +13,19 @@ import pandas as pd
 from showme.engine.indicators.base import BaseIndicator, IndicatorResult, Signal
 
 
+def roc_series(close: pd.Series, period: int = 12) -> pd.Series:
+    """Rate of change in percent per bar: ``100 * (close - close[n]) / close[n]``.
+
+    A zero prior close yields NaN (a gap), never an infinite reading. Shared by
+    :class:`ROCIndicator` and the TECH per-bar series.
+    """
+    # Per FUNC-07 P1: replace 0 prev-close with NaN so divisions yield NaN
+    # instead of inf — otherwise ROC > strong_threshold fires a fake
+    # STRONG_BUY on the first non-zero bar after a zero close.
+    prev_close = close.shift(period).replace(0, np.nan)
+    return ((close - prev_close) / prev_close) * 100.0
+
+
 class ROCIndicator(BaseIndicator):
     @property
     def name(self) -> str:
@@ -27,8 +40,7 @@ class ROCIndicator(BaseIndicator):
         # Per FUNC-07 P1: replace 0 prev-close with NaN so divisions yield NaN
         # instead of inf — otherwise ROC > strong_threshold fires a fake
         # STRONG_BUY on the first non-zero bar after a zero close.
-        prev_close = close.shift(period).replace(0, np.nan)
-        roc = ((close - prev_close) / prev_close) * 100.0
+        roc = roc_series(close, period)
 
         if len(roc) < 2:
             return self._make_result(Signal.NEUTRAL, "ROC data insufficient")

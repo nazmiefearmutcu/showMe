@@ -25,12 +25,14 @@
  */
 import { lazy, Suspense, useEffect, useRef } from "react";
 import {
+  PaneRestoreKeyContext,
   useWorkspace,
   type LeafNode,
   type SplitNode,
   type WorkspaceNode,
 } from "@/lib/workspace";
 import { resolvePane } from "@/functions/registry";
+import { useDisplayCurrencyRevision } from "@/lib/display-currency";
 import {
   CRITICAL_CODES,
   isCriticalCode,
@@ -44,6 +46,9 @@ import { Skeleton } from "@/design-system";
 import "@/styles/workspace-ux.css";
 import { PaneChrome } from "./PaneChrome";
 import { PaneErrorBoundary } from "./PaneErrorBoundary";
+import { WorkspaceGrid } from "./WorkspaceGrid";
+import { PaneVisibilityContext, usePaneIntersection } from "@/lib/pane-visibility";
+import { PaneLeafContext } from "@/lib/pane-leaf";
 
 const Welcome = lazy(() => import("@/panes/Welcome").then((m) => ({ default: m.Welcome })));
 const Preferences = lazy(() =>
@@ -115,10 +120,17 @@ export function Workspace() {
 
 function Node({ node }: { node: WorkspaceNode }) {
   if (node.kind === "leaf") return <Leaf node={node} />;
+  if (node.kind === "grid") {
+    return <WorkspaceGrid node={node} renderTile={(tile) => <Leaf node={tile} />} />;
+  }
   return <Split node={node} />;
 }
 
 function Leaf({ node }: { node: LeafNode }) {
+  const visibility = usePaneIntersection();
+  // Display-currency changes re-render every open pane, so amounts switch at
+  // once; panes re-read formatCurrency on that render.
+  useDisplayCurrencyRevision();
   const focusedId = useWorkspace((s) => s.focusedId);
   const setFocused = useWorkspace((s) => s.setFocused);
   const isFocused = focusedId === node.id;
@@ -140,7 +152,8 @@ function Leaf({ node }: { node: LeafNode }) {
   void isCritical;
   const isDesignLeaf = node.code === "PREF";
   return (
-    <div
+    <PaneVisibilityContext.Provider value={visibility.visible}><div
+      ref={visibility.ref}
       onMouseDownCapture={() => setFocused(node.id)}
       className={`ws-leaf${isFocused ? " ws-leaf--focused" : ""}${isDesignLeaf ? " ws-leaf--design" : ""}`}
     >
@@ -153,9 +166,13 @@ function Leaf({ node }: { node: LeafNode }) {
         />
       )}
       <div className="ws-leaf__body">
-        <PaneContent leafId={node.id} code={node.code} symbol={node.symbol} />
+        <PaneRestoreKeyContext.Provider value={node.restoreKey ?? null}>
+          <PaneLeafContext.Provider value={node.id}>
+            <PaneContent leafId={node.id} code={node.code} symbol={node.symbol} />
+          </PaneLeafContext.Provider>
+        </PaneRestoreKeyContext.Provider>
       </div>
-    </div>
+    </div></PaneVisibilityContext.Provider>
   );
 }
 

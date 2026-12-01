@@ -39,6 +39,13 @@ SERVER_NATIVE_CODES = frozenset({"GP", "HP"})
 
 Source = tuple[str, str, str]  # (source text, "file.py", class name)
 
+# MAP's dispatcher forwards its params into these modules. Include the actual
+# implementations in the parameter scan so a module boundary is not mistaken
+# for an ignored UI filter. The original source still owns placeholder checks.
+_PARAM_DELEGATES = {
+    "MAP": ("showme.engine.functions.screen.market_map", "showme.engine.functions.screen.market_map_history"),
+}
+
 
 def registry_sources() -> tuple[dict[str, Source], dict[str, str]]:
     """``({CODE: (text, "file.py", ClassName)}, {module: import error})``.
@@ -104,7 +111,8 @@ def offline_findings_for(
         text, filename, class_name = source
         items += truth.scan_source_placeholders(text, filename, cfg=cfg, class_name=class_name)
         code = str(entry.get("code", "")).upper()
-        reads = truth.handler_param_reads(text, class_name=class_name)
+        delegated = [inspect.getsource(importlib.import_module(name)) for name in _PARAM_DELEGATES.get(code, ())]
+        reads = truth.handler_param_reads("\n".join([text, *delegated]), class_name=class_name)
         inputs = manifest_inputs(code)
         if inputs:
             items += truth.check_manifest_inputs(code, inputs, reads, cfg=cfg)

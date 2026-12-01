@@ -60,7 +60,7 @@ def parse_day(value: Any) -> date | None:
 def parse_int(value: Any, *, default: int, floor: int, ceiling: int) -> int:
     try:
         parsed = int(float(str(value).strip()))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         parsed = default
     return max(floor, min(ceiling, parsed))
 

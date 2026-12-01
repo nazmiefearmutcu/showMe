@@ -14,7 +14,7 @@
  * never fabricates a grid of zeros. Grid cells whose fair value is null
  * render as "—".
  */
-import { useMemo, type CSSProperties } from "react";
+import { useEffect, useMemo, useState, type CSSProperties } from "react";
 import {
   DataGrid,
   type DataGridColumn,
@@ -31,21 +31,17 @@ import {
 } from "@/design-system";
 import { useFunction } from "@/lib/useFunction";
 import { defaultSymbolForFunction } from "@/lib/symbols";
+import { Histogram } from "@/viz";
 import { useLiveQuote } from "@/lib/market-data";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-  SegmentedControl,
-} from "./function-controls";
+import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "./function-controls";
 import {
   buildGridCsv,
   downloadGridCsv,
   gridCsvFilename,
   type GridCsvColumn,
 } from "@/design-system/grid-csv";
-import { usePersistentNumber, usePersistentOption } from "./function-control-state";
-import { NumberField } from "./DDM";
+import { usePersistentNumber, usePersistentOption, usePersistentString } from "./function-control-state";
+import { NumberField, numFieldLabelStyle, numFieldStyle, numInputStyle } from "./DDM";
 import type { FunctionPaneProps } from "./registry-types";
 
 interface DCFSGridCell {
@@ -76,6 +72,8 @@ interface DCFSData {
   grid?: DCFSGridCell[];
   surface?: DCFSGridCell[];
   tornado?: DCFSTornadoRow[];
+  simulation?: DCFSSimulation;
+  as_of?: string | null;
   methodology?: string;
 }
 
@@ -86,6 +84,33 @@ const YEARS_OPTIONS = [
   { value: 10, label: "10y" },
 ] as const;
 const YEARS_IDS = YEARS_OPTIONS.map((o) => o.value);
+const SAMPLE_OPTIONS = [
+  { value: 1000, label: "1k" },
+  { value: 2000, label: "2k" },
+  { value: 5000, label: "5k" },
+] as const;
+const SAMPLE_IDS = SAMPLE_OPTIONS.map((o) => o.value);
+/** Fixed seed: the same seed and inputs reproduce the band exactly. Shown in the band. */
+const SIM_SEED = 42;
+
+interface DCFSSimulation {
+  status?: string;
+  reason?: string | null;
+  label?: string;
+  seed?: number;
+  samples?: number;
+  growth_sd?: number;
+  growth_sd_source?: string;
+  dimensions?: string[];
+  margin_sampled?: boolean;
+  margin_base?: number | null;
+  margin_mean?: number | null;
+  margin_sd?: number | null;
+  margin_sd_source?: string | null;
+  percentiles?: Record<string, number> | null;
+  probability_value_positive?: number | null;
+  samples_per_share?: number[] | null;
+}
 
 export function DCFSPane({ code, symbol }: FunctionPaneProps) {
   // 0 = no override (backend falls back to the live cost of equity / provider FCFE).
@@ -96,14 +121,37 @@ export function DCFSPane({ code, symbol }: FunctionPaneProps) {
     YEARS_IDS,
     5,
   );
+  // Simulation band: growth spread (decimal) and draw count. The seed is fixed.
+  const [mcSd, setMcSd] = usePersistentNumber("showme.dcfs.mcSd", 0.02);
+  // Margin sampling is off until a base FCFE margin is entered (0 = off).
+  const [marginBase, setMarginBase] = usePersistentNumber("showme.dcfs.marginBase", 0);
+  const [mcMarginSd, setMcMarginSd] = usePersistentNumber("showme.dcfs.mcMarginSd", 0);
+  // Margin centre for the sampled margin, stored as text so "" can mean "same as the base margin".
+  const [mcMarginMeanText, setMcMarginMeanText] = usePersistentString("showme.dcfs.mcMarginMean", "");
+  const mcMarginMean = parseMarginMean(mcMarginMeanText);
+  const [mcSamples, setMcSamples] = usePersistentOption<number>(
+    "showme.dcfs.mcSamples",
+    SAMPLE_IDS,
+    2000,
+  );
   const effectiveSymbol = symbol || defaultSymbolForFunction(code, ["EQUITY"]);
   const params = useMemo(
     () => ({
       years,
+      mc_growth_sd: mcSd,
+      mc_samples: mcSamples,
+      mc_seed: SIM_SEED,
+      ...(marginBase > 0
+        ? {
+            margin_base: marginBase,
+            mc_margin_sd: mcMarginSd,
+            ...(mcMarginMean != null ? { mc_margin_mean: mcMarginMean } : {}),
+          }
+        : {}),
       ...(wacc > 0 ? { wacc } : {}),
       ...(fcfe > 0 ? { fcfe } : {}),
     }),
-    [years, wacc, fcfe],
+    [years, wacc, fcfe, mcSd, mcSamples, marginBase, mcMarginSd, mcMarginMean],
   );
   const { state, data, error, refetch } = useFunction<DCFSData>({
     code,
@@ -242,6 +290,22 @@ export function DCFSPane({ code, symbol }: FunctionPaneProps) {
       </section>
       <Heatmap payload={payload} spot={price} />
       <Tornado rows={payload?.tornado ?? []} />
+      <SimulationBand
+        simulation={payload?.simulation as DCFSSimulation | undefined}
+        base={hasBase ? (payload!.base_fair_value as number) : null}
+        growthSd={mcSd}
+        onGrowthSd={setMcSd}
+        marginBase={marginBase}
+        onMarginBase={setMarginBase}
+        marginSd={mcMarginSd}
+        onMarginSd={setMcMarginSd}
+        marginMean={mcMarginMean}
+        onMarginMean={(v) => setMcMarginMeanText(v == null ? "" : String(v))}
+        samples={mcSamples}
+        onSamples={setMcSamples}
+        asOf={payload?.as_of ?? null}
+        symbol={effectiveSymbol}
+      />
     </div>
   );
 
@@ -293,12 +357,7 @@ export function DCFSPane({ code, symbol }: FunctionPaneProps) {
                 CSV
               </button>
               <LoadStatePill state={state} status={status} />
-              <RefreshButton
-                loading={state === "loading"}
-                onClick={refetch}
-                disabled={!effectiveSymbol}
-                title="Recompute DCF sensitivity"
-              />
+
             </FunctionControlGroup>
           }
         />
@@ -317,6 +376,168 @@ export function DCFSPane({ code, symbol }: FunctionPaneProps) {
         </PaneFooter>
       </Pane>
     </div>
+  );
+}
+
+/* ── Seeded simulation band ─────────────────────────────────────── */
+
+function SimulationBand({
+  simulation,
+  base,
+  growthSd,
+  onGrowthSd,
+  marginBase,
+  onMarginBase,
+  marginSd,
+  onMarginSd,
+  marginMean,
+  onMarginMean,
+  samples,
+  onSamples,
+  asOf,
+  symbol,
+}: {
+  simulation: DCFSSimulation | undefined;
+  base: number | null;
+  growthSd: number;
+  onGrowthSd: (v: number) => void;
+  marginBase: number;
+  onMarginBase: (v: number) => void;
+  marginSd: number;
+  onMarginSd: (v: number) => void;
+  marginMean: number | null;
+  onMarginMean: (v: number | null) => void;
+  samples: number;
+  onSamples: (v: number) => void;
+  asOf: string | null;
+  symbol: string;
+}) {
+  const p = simulation?.percentiles ?? null;
+  const draws = simulation?.samples_per_share ?? [];
+  const ok = simulation?.status === "ok" && p != null && draws.length > 0;
+  const refLines = [
+    ...(p
+      ? [
+          { value: p.p5, label: "P5" },
+          { value: p.p50, label: "P50" },
+          { value: p.p95, label: "P95" },
+        ]
+      : []),
+    ...(typeof base === "number" && Number.isFinite(base)
+      ? [{ value: base, label: "Base", color: "var(--warn)" }]
+      : []),
+  ];
+  return (
+    <section aria-label="DCFS simulated band">
+      <div
+        style={{
+          display: "flex",
+          flexWrap: "wrap",
+          alignItems: "center",
+          gap: 10,
+          justifyContent: "space-between",
+        }}
+      >
+        <SectionTitle>Simulated band: seeded percentiles of value per share</SectionTitle>
+        <FunctionControlGroup>
+          <NumberField
+            label="σ growth"
+            ariaLabel="Growth spread for the simulation band"
+            value={growthSd}
+            min={0}
+            max={0.5}
+            step={0.005}
+            onCommit={onGrowthSd}
+          />
+          <NumberField
+            label="base margin"
+            ariaLabel="Base FCFE margin for the simulation band"
+            value={marginBase}
+            min={0}
+            max={1}
+            step={0.005}
+            onCommit={onMarginBase}
+          />
+          <NumberField
+            label="σ margin"
+            ariaLabel="Margin spread for the simulation band"
+            value={marginSd}
+            min={0}
+            max={1}
+            step={0.005}
+            onCommit={onMarginSd}
+          />
+          <MarginMeanField base={marginBase} mean={marginMean} onCommit={onMarginMean} />
+          <SegmentedControl
+            label="draws"
+            value={samples}
+            options={SAMPLE_OPTIONS}
+            onChange={onSamples}
+            title="Simulation draws"
+          />
+        </FunctionControlGroup>
+      </div>
+      {!ok ? (
+        <span className="u-text-mute">
+          {simulation?.reason ?? "No simulation band returned for these inputs."}
+        </span>
+      ) : (
+        <div style={{ display: "grid", gap: 8, minWidth: 0 }}>
+          <p style={{ margin: 0, fontSize: 11, color: "var(--text-mute)" }}>
+            {`Seed ${simulation?.seed ?? SIM_SEED} · ${simulation?.samples ?? draws.length} draws · growth σ ${(
+              (simulation?.growth_sd ?? 0) * 100
+            ).toFixed(1)}% (${simulation?.growth_sd_source === "input" ? "set here" : "default"})${
+              simulation?.margin_sampled
+                ? ` · margin base ${((simulation.margin_base ?? 0) * 100).toFixed(1)}% · margin σ ${(
+                    (simulation.margin_sd ?? 0) * 100
+                  ).toFixed(1)}% (${simulation.margin_sd_source === "input" ? "set here" : "default"}) · margin mean ${(
+                    (simulation.margin_mean ?? 0) * 100
+                  ).toFixed(1)}% (${marginMean != null ? "set here" : "base"})`
+                : ""
+            }. ${simulation?.label ?? ""}${symbol ? ` Symbol ${symbol}.` : ""}`}
+          </p>
+          <div
+            style={{
+              display: "flex",
+              flexWrap: "wrap",
+              gap: 14,
+              fontFamily: "JetBrains Mono, monospace",
+              fontVariantNumeric: "tabular-nums",
+              fontSize: "var(--font-size-md)",
+            }}
+          >
+            {(["p5", "p25", "p50", "p75", "p95"] as const).map((k) => (
+              <span key={k} aria-label={`${k.toUpperCase()} value per share`}>
+                <span className="u-text-mute">{k.toUpperCase()} </span>
+                {fmtMoney(p?.[k])}
+              </span>
+            ))}
+            <span>
+              <span className="u-text-mute">above zero </span>
+              {typeof simulation?.probability_value_positive === "number"
+                ? `${(simulation.probability_value_positive * 100).toFixed(0)}%`
+                : "—"}
+            </span>
+          </div>
+          <Histogram
+            values={draws}
+            bins="auto"
+            refLines={refLines}
+            height={180}
+            title="Simulated value per share"
+            source="DCF per-share path, seeded simulation"
+            asOf={asOf ?? undefined}
+            exportName={`dcfs-simulation-${symbol || "grid"}`}
+            testId="dcfs-simulation-histogram"
+          />
+          <span className="u-text-mute" style={{ fontSize: "var(--font-size-2xs)" }}>
+            {`A simulation of ${
+              simulation?.margin_sampled ? "the growth and margin assumptions" : "the growth assumption"
+            }, not a forecast. The seed stays ${SIM_SEED}; change the spreads, base margin or draws above.`}
+          </span>
+        </div>
+      )}
+    </section>
   );
 }
 
@@ -522,6 +743,72 @@ function fmtPct(v: unknown): string {
 function fmtSignedPct(v: number): string {
   if (!Number.isFinite(v)) return "—";
   return `${v >= 0 ? "+" : ""}${v.toFixed(2)}%`;
+}
+
+/**
+ * Margin centre for the simulation band. Blank (or typing the base margin) means "follow the
+ * base margin", so changing the base margin keeps moving the centre; clearing the field never
+ * sets a zero centre by accident.
+ */
+function MarginMeanField({
+  base,
+  mean,
+  onCommit,
+}: {
+  base: number;
+  mean: number | null;
+  onCommit: (next: number | null) => void;
+}) {
+  const shown = mean ?? base;
+  const [draft, setDraft] = useState(() => String(shown));
+  useEffect(() => {
+    setDraft(String(shown));
+  }, [shown]);
+  const commit = () => {
+    const trimmed = draft.trim();
+    let next: number | null;
+    if (trimmed === "") {
+      next = null;
+    } else {
+      const n = Number(trimmed);
+      if (!Number.isFinite(n)) {
+        setDraft(String(shown));
+        return;
+      }
+      const clamped = Math.min(1, Math.max(-1, n));
+      next = clamped === base ? null : clamped;
+    }
+    setDraft(String(next ?? base));
+    if (next !== mean) onCommit(next);
+  };
+  return (
+    <label className="fn-numfield" style={numFieldStyle}>
+      <span style={numFieldLabelStyle}>margin mean</span>
+      <input
+        type="number"
+        aria-label="Margin mean for the simulation band"
+        value={draft}
+        min={-1}
+        max={1}
+        step={0.005}
+        placeholder={String(base)}
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") e.currentTarget.blur();
+          if (e.key === "Escape") setDraft(String(shown));
+        }}
+        style={numInputStyle}
+      />
+    </label>
+  );
+}
+
+/** Parses the stored margin centre; "" or a non-finite value means "use the base margin". */
+function parseMarginMean(text: string): number | null {
+  if (text.trim() === "") return null;
+  const n = Number(text);
+  return Number.isFinite(n) ? n : null;
 }
 
 function SectionTitle({ children }: { children: string }) {

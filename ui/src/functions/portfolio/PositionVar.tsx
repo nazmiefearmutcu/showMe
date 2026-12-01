@@ -15,14 +15,10 @@ import {
   PaneBody,
   PaneFooter,
   PaneHeader,
+  Pill,
 } from "@/design-system";
 import { useFunction } from "@/lib/useFunction";
-import {
-  FunctionControlGroup,
-  LoadStatePill,
-  RefreshButton,
-  SegmentedControl,
-} from "../function-controls";
+import { FunctionControlGroup, LoadStatePill, SegmentedControl } from "../function-controls";
 import type { FunctionPaneProps } from "../registry-types";
 import {
   asRows,
@@ -51,6 +47,15 @@ interface PvarPayload {
   expected_shortfall_pct?: number | null;
   parametric_var_dollar?: number | null;
   historical_var_dollar?: number | null;
+  monte_carlo_var_dollar?: number | null;
+  monte_carlo_seed?: number | null;
+  monte_carlo_n_sims?: number | null;
+  monte_carlo_error?: string | null;
+  var_estimates?: Partial<Record<FourWayKey, number | null>> | null;
+  estimator_n?: number | null;
+  disagreement?: boolean | null;
+  disagreement_ratio?: number | null;
+  disagreement_threshold?: number | null;
   portfolio_total_notional?: number | null;
   portfolio_annualized_vol?: number | null;
   positions_analyzed?: number;
@@ -214,9 +219,42 @@ const COMPONENT_COLUMNS: DataGridColumn<Row>[] = [
   },
 ];
 
+type FourWayKey = "parametric" | "historical" | "monte_carlo" | "cornish_fisher";
+
+/** The four estimates shown side by side, in the order the backend computes them. */
+const FOUR_WAY_ESTIMATES: ReadonlyArray<{
+  key: FourWayKey;
+  label: string;
+  title: (payload: PvarPayload | undefined) => string;
+}> = [
+  {
+    key: "parametric",
+    label: "Parametric VaR",
+    title: () => "Variance-covariance (Gaussian) VaR over the requested horizon",
+  },
+  {
+    key: "historical",
+    label: "Historical VaR",
+    title: () => "Empirical loss quantile of the realised portfolio P&L",
+  },
+  {
+    key: "monte_carlo",
+    label: "Monte Carlo VaR",
+    title: (payload) =>
+      payload?.monte_carlo_seed != null && payload?.monte_carlo_n_sims != null
+        ? `Seeded Student-t simulation matched to the sample moments (seed ${payload.monte_carlo_seed}, ${payload.monte_carlo_n_sims.toLocaleString("en-US")} draws)`
+        : "Seeded Student-t simulation matched to the sample moments; needs at least 60 P&L observations",
+  },
+  {
+    key: "cornish_fisher",
+    label: "Cornish-Fisher VaR",
+    title: () => "Skew- and kurtosis-adjusted VaR; its expected shortfall is the historical tail",
+  },
+];
+
 export function PositionVarPane({ code }: FunctionPaneProps) {
   // PVAR#2-RQ: mirrors the backend default (pvar_seed method="historical").
-  const [method, setMethod] = useState<"parametric" | "historical">("historical");
+  const [method, setMethod] = useState<"parametric" | "historical" | "monte_carlo">("historical");
   // Initial value mirrors the backend default (pvar_seed confidence_level 0.99).
   const [confidence, setConfidence] = useState<0.95 | 0.99>(0.99);
   const [live, setLive] = useState(true);
@@ -250,6 +288,21 @@ export function PositionVarPane({ code }: FunctionPaneProps) {
   const confidenceLabel =
     typeof payload?.confidence_level === "number" ? `${Math.round(payload.confidence_level * 100)}%` : "—";
   const horizon = str(payload?.horizon) ?? "—";
+  const estimates = payload?.var_estimates ?? null;
+  const disagreement = typeof payload?.disagreement === "boolean" ? payload.disagreement : null;
+  const disagreementRatio =
+    typeof payload?.disagreement_ratio === "number" ? payload.disagreement_ratio : null;
+  const disagreementThreshold =
+    typeof payload?.disagreement_threshold === "number" ? payload.disagreement_threshold : null;
+  const disagreementTitle =
+    disagreementRatio != null
+      ? "Widest / narrowest estimate " +
+        disagreementRatio.toFixed(2) +
+        "x, above the " +
+        String(disagreementThreshold ?? "—") +
+        "x threshold"
+      : "The estimates straddle zero: one says loss, another says gain";
+  const monteCarloError = str(payload?.monte_carlo_error);
 
   const exceptions = useMemo(
     () => deriveVarExceptions(histogram, varDollar),
@@ -310,16 +363,6 @@ export function PositionVarPane({ code }: FunctionPaneProps) {
                   value: fmtPct(payload?.portfolio_annualized_vol, { fromFraction: true }),
                 },
                 {
-                  key: "parametric",
-                  label: "Parametric VaR",
-                  value: fmtMoney(payload?.parametric_var_dollar),
-                },
-                {
-                  key: "historical",
-                  label: "Historical VaR",
-                  value: fmtMoney(payload?.historical_var_dollar),
-                },
-                {
                   key: "positions",
                   label: "Positions / samples",
                   value: `${payload?.positions_analyzed ?? rows.length} / ${payload?.samples ?? "—"}`,
@@ -333,6 +376,38 @@ export function PositionVarPane({ code }: FunctionPaneProps) {
                 },
               ]}
             />
+          </section>
+
+          <section className="portfolio-analytics-summary" aria-label="Four VaR estimates">
+            <SectionHead
+              title="Four VaR estimates"
+              meta={`${confidenceLabel} confidence · n = ${payload?.estimator_n ?? "—"} P&L observations`}
+            />
+            {disagreement === true ? (
+              <span title={disagreementTitle}>
+                <Pill tone="warn">estimators disagree</Pill>
+              </span>
+            ) : disagreement === false ? (
+              <Pill tone="muted">estimators agree</Pill>
+            ) : (
+              <Pill tone="muted">agreement not assessed (fewer than two estimates)</Pill>
+            )}
+            <div className="portfolio-analytics-summary__metrics">
+              {FOUR_WAY_ESTIMATES.map((est) => {
+                const value = estimates?.[est.key];
+                return (
+                  <div key={est.key} className="portfolio-analytics-metric" title={est.title(payload)}>
+                    <span>{est.label}</span>
+                    <strong>{fmtMoney(value)}</strong>
+                  </div>
+                );
+              })}
+            </div>
+            {monteCarloError ? (
+              <p className="portfolio-analytics-muted" style={{ margin: "6px 0 0" }}>
+                {monteCarloError}
+              </p>
+            ) : null}
           </section>
 
           <WarningStrip warnings={warnings} />
@@ -417,7 +492,11 @@ export function PositionVarPane({ code }: FunctionPaneProps) {
               <SegmentedControl
                 label="METHOD"
                 value={method}
-                options={["parametric", "historical"]}
+                options={[
+                  { value: "parametric", label: "parametric" },
+                  { value: "historical", label: "historical" },
+                  { value: "monte_carlo", label: "monte carlo" },
+                ]}
                 onChange={setMethod}
               />
               <SegmentedControl
@@ -439,11 +518,7 @@ export function PositionVarPane({ code }: FunctionPaneProps) {
                 {live ? "LIVE" : "MODEL"}
               </button>
               <LoadStatePill state={state} status={status} />
-              <RefreshButton
-                loading={state === "loading"}
-                busy={state === "refreshing" || state === "loading"}
-                onClick={refetch}
-              />
+
             </FunctionControlGroup>
           }
         />
