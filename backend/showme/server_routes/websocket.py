@@ -512,6 +512,11 @@ def register(app: FastAPI, deps: AppDeps) -> None:
                     incoming = asyncio.create_task(sub.queue.get())
                     done, _ = await asyncio.wait({watcher, incoming}, return_when=asyncio.FIRST_COMPLETED)
                     if watcher in done:
+                        message = watcher.result()
+                        if isinstance(message, dict) and message.get("type") == "websocket.receive":
+                            # A frame from the client on this push-only channel ends the session; close
+                            # it cleanly instead of leaving the socket open with no handler.
+                            await websocket.close(code=1000)
                         return
                     await websocket.send_json(incoming.result())
                     WS_TOPICS.publish(TOPIC_TRADING_ORDERS)

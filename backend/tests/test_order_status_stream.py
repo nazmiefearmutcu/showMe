@@ -234,6 +234,8 @@ def test_alpaca_run_authenticates_subscribes_and_publishes_fills():
 
 
 def test_websocket_route_sends_hello_then_pushes_paper_fill(monkeypatch):
+    from starlette.websockets import WebSocketDisconnect
+
     from showme.server import build_app
 
     monkeypatch.setenv("SHOWME_WS_REQUIRE_ORIGIN", "0")
@@ -247,6 +249,11 @@ def test_websocket_route_sends_hello_then_pushes_paper_fill(monkeypatch):
             assert hello["alpaca"]["state"] == "not_configured"
             asyncio.run(PaperBroker().submit_order(symbol="QQQ", side="buy", quantity=1, notes="last:400"))
             event = socket.receive_json()
+            # End the session from the client and wait for the server to close: the test client cancels
+            # the app on exit, so leaving while the handler is still running is a teardown race.
+            socket.send_text("bye")
+            with pytest.raises(WebSocketDisconnect):
+                socket.receive_json()
     assert event["type"] == "order"
     assert event["state"] == "filled"
     assert event["symbol"] == "QQQ"

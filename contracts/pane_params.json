@@ -2306,7 +2306,7 @@
       "why": "code not resolvable to a registry entry"
     },
     {
-      "where": "ui/src/functions/awareness/StoryRow.tsx:181",
+      "where": "ui/src/functions/awareness/StoryRow.tsx:199",
       "why": "code not resolvable to a registry entry"
     },
     {
