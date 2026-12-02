@@ -229,8 +229,12 @@ def test_mining_loop_screens_parses_evaluates_and_gates_out_of_sample():
     assert accepted["rank(returns)"]["test"]["ic"]["mean"] > 0.0
     assert accepted["rank(-returns)"]["test"]["ic"]["mean"] < 0.0
 
-    # Selection uses train |IC| only, over the accepted candidates, top two.
-    ranked = sorted(accepted.values(), key=lambda r: -abs(r["train"]["ic"]["mean"]))
+    # Selection uses train |IC| only, over the accepted candidates, top two. |IC| is compared at
+    # 10 decimals and ties keep the proposal order: rank(returns) and rank(-returns) tie up to
+    # rounding noise that differs by platform.
+    proposed = ["rank(returns)", "rank(-returns)", "close +", "rank(volume)", "ts_mean(returns, 3)"]
+    ranked = sorted(accepted.values(), key=lambda r: (round(abs(r["train"]["ic"]["mean"]), 10),
+                                                      -proposed.index(r["expression"])), reverse=True)
     assert out["selected"] == [ranked[0]["expression"], ranked[1]["expression"]]
     assert {r["expression"] for r in out["candidates"] if r["selected"]} == set(out["selected"])
 
@@ -305,8 +309,10 @@ def test_selection_never_uses_the_test_window():
     close = _momentum_panel()
     out = _run(close, _stub(expressions=["rank(returns)", "rank(-returns)"]), n=2, top_k=1)
     assert out["candidates"], out
-    best_train = max(out["candidates"], key=lambda r: abs(r["train"]["ic"]["mean"]))
-    assert out["selected"] == [best_train["expression"]]
+    # The twins tie on train |IC| at 10 decimals, so the first proposed one is selected.
+    best = max(round(abs(r["train"]["ic"]["mean"]), 10) for r in out["candidates"])
+    first_best = next(r for r in out["candidates"] if round(abs(r["train"]["ic"]["mean"]), 10) == best)
+    assert out["selected"] == [first_best["expression"]] == ["rank(returns)"]
 
 
 def test_short_walk_forward_history_is_reported_not_scored():
@@ -520,4 +526,18 @@ def test_a_constant_signal_has_no_ic_on_any_platform():
     assert fl.pearson(forward, flat) is None
     assert _mean_ic_numpy(np.tile(flat, (4, 1)), np.tile(forward, (4, 1))) is None
     assert fl.pearson(forward, forward[::-1]) is not None
+
+
+def test_sign_flipped_twins_keep_proposal_order_whatever_the_last_bits():
+    """rank(x) and rank(-x) tie on |IC| up to rounding noise; the noise must not reorder them."""
+    from showme.engine.services.factor_mining import _strength_key
+
+    def row(name, mean):
+        return {"expression": name, "train": {"ic": {"mean": mean}}}
+
+    for noise in (3e-17, -3e-17):
+        rows = [row("rank(returns)", 0.16886920902782482), row("rank(-returns)", -(0.16886920902782482 + noise)),
+                row("weak", 0.05)]
+        rows.sort(key=_strength_key)
+        assert [r["expression"] for r in rows] == ["rank(returns)", "rank(-returns)", "weak"]
 

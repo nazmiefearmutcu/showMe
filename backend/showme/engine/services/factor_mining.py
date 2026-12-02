@@ -313,6 +313,18 @@ def _mean(stats: dict[str, Any] | None) -> float | None:
     return float(value) if value is not None else None
 
 
+def _strength_key(row: dict[str, Any]) -> float:
+    """Sort key: strongest training |IC| first, compared at 10 decimals.
+
+    A sign-flipped twin (rank(x) and rank(-x)) has the same |IC| up to the last bits, and
+    those bits differ between platforms and Python versions (3.12 sums floats with
+    compensation). Rounding makes such ties exact, so the stable sort keeps the proposal
+    order everywhere. The order matters: the holdout stage hands out the seeded null
+    draws in this order, and the selection takes the first ``top_k``.
+    """
+    return -round(abs(_mean(row["train"]) or 0.0), 10)
+
+
 def _sign(value: float | None) -> int:
     if value is None or value == 0:
         return 0
@@ -661,7 +673,7 @@ async def run_mining(
         out["reason"] = "No candidate parsed and evaluated to a usable IC on the purged folds."
         return out
 
-    accepted.sort(key=lambda r: -abs(_mean(r["train"]) or 0.0))
+    accepted.sort(key=_strength_key)
     chosen = accepted[: max(1, min(int(top_k), MAX_TOP_K))] if accepted else []
     for row in chosen:
         row["selected"] = True
@@ -838,7 +850,7 @@ async def run_rounds(
                     )
                     rejected_all.append(row)
             accepted_all = confirmed
-        accepted_all.sort(key=lambda r: -abs(_mean(r["train"]) or 0.0))
+        accepted_all.sort(key=_strength_key)
         chosen = accepted_all[:keep_n]
         chosen_ids = {id(row) for row in chosen}
         for row in accepted_all:
