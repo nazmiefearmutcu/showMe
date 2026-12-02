@@ -641,7 +641,9 @@ class YFinanceAdapter(BaseDataSource):
             fetched_at=utcnow(),
             extras={"raw": raw},
         )
-        if not include_recommendations:
+        # An empty profile is a failed fetch (yfinance swallows its HTTP errors); caching it
+        # would keep the outage on screen for 12 hours after the network is back.
+        if not include_recommendations and info:
             self._info_cache[sym] = (utcnow(), rd)
         return rd
 

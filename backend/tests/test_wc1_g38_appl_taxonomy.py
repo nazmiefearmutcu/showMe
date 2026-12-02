@@ -237,7 +237,7 @@ def test_template_sources_omit_the_crosswalk_when_none_is_bundled() -> None:
 def test_empty_yfinance_profile_is_provider_unavailable_not_live() -> None:
     """yfinance turns a refused connection into an empty profile; that is an outage, not live data."""
     empty = SimpleNamespace(sector=None, industry=None, country=None, currency=None, exchange=None,
-                            raw={"info_error": "Connection refused"})
+                            extras={"raw": {"info_error": "Connection refused"}})
     fn = APPLFunction(FunctionDeps(yfinance=_FakeYfinance(empty), sec_edgar=_FakeSec()))
     result = _run(fn.execute(AAPL))
     assert result.metadata["live"] is False

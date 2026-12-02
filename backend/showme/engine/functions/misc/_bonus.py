@@ -708,7 +708,8 @@ class APPLFunction(BaseFunction):
             # yfinance swallows its own HTTP errors and hands back an empty profile (a refused
             # connection does this instantly), so an answer with no classification field is
             # an outage, not live data.
-            info_error = str((getattr(rd, "raw", None) or {}).get("info_error") or "").strip()
+            raw_info = (getattr(rd, "extras", None) or {}).get("raw") or {}
+            info_error = str(raw_info.get("info_error") or "").strip()
             reason = ("yfinance returned no sector, industry, country or exchange"
                       + (f" ({info_error})" if info_error else "") + "; no live classification returned")
             template = _taxonomy_template(instrument, "provider_unavailable", reason)
