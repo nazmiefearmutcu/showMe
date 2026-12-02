@@ -1,12 +1,12 @@
 # showMe
 
 <p align="center">
-  <img src="docs/assets/hero.svg" alt="showMe — a financial terminal for macOS" width="100%">
+  <img src="docs/assets/hero.svg" alt="showMe — a local financial terminal" width="100%">
 </p>
 
 <p align="center">
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/github/license/nazmiefearmutcu/showMe?color=blue"></a>
-  <img alt="Platform: macOS ARM64" src="https://img.shields.io/badge/platform-macOS%20ARM64-lightgrey?logo=apple&logoColor=white">
+  <img alt="Platform: Windows x64 | macOS ARM64 (source)" src="https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20ARM64%20(source)-lightgrey">
   <img alt="Shell: Tauri 2" src="https://img.shields.io/badge/shell-Tauri%202-24c8db?logo=tauri&logoColor=white">
   <img alt="UI: React 18" src="https://img.shields.io/badge/ui-React%2018-61dafb?logo=react&logoColor=white">
   <img alt="Engine: Python 3.11+" src="https://img.shields.io/badge/engine-Python%203.11%2B-3776ab?logo=python&logoColor=white">
@@ -15,7 +15,7 @@
 
 showMe is a local financial terminal for market research, scanning and portfolio analysis. A command palette opens tools by short function codes, while a Python backend retrieves data and performs the calculations.
 
-The native release workflow targets **macOS on Apple Silicon**. The repository also includes Windows configuration and development scripts; their presence does not establish a tested Windows release.
+Published releases ship a **Windows x64** installer, built with `packaging/build_windows.ps1`. The automated release workflow is set up for **macOS on Apple Silicon**, but no macOS build has been published yet; on a Mac, build from source.
 
 ## What you can do
 
@@ -107,7 +107,7 @@ FinBERT sentiment and Whisper transcription use local model inference and may do
 
 ## Get started
 
-Download available native builds from [Releases](https://github.com/nazmiefearmutcu/showMe/releases). The automated release configuration packages Apple Silicon macOS builds.
+Download the Windows x64 installer (`showMe_<version>_x64-setup.exe`) from [Releases](https://github.com/nazmiefearmutcu/showMe/releases). macOS builds are not published yet; the build steps below cover both platforms.
 
 For source development, install **Node.js 24**, **Python 3.11+**, **uv**, a **Rust toolchain** and the native build tools required by Tauri. On macOS, install the Xcode command-line tools.
 

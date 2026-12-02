@@ -8,10 +8,11 @@
 #
 # Everything ignored here was checked with `cargo tree -i <crate> --target all`
 # and is either not compiled into the shipped binary or not reachable from
-# attacker-controlled input. showMe ships macOS/aarch64-apple-darwin ONLY
-# (release.yml builds that single target; the README states there is no
-# Windows/Linux/Intel build), but Cargo.lock is platform-agnostic, so
-# cargo-audit sees every platform's dependency tree regardless.
+# attacker-controlled input. Shipped targets: every published release so far is
+# a Windows x64 installer (packaging/build_windows.ps1), and release.yml is set
+# up for macOS/aarch64-apple-darwin. Cargo.lock is platform-agnostic, so
+# cargo-audit also sees the Linux tree, which is never shipped. Re-checked for
+# both shipped targets on 2026-12-02.
 #
 # Two advisories found in the same pass were REAL and were fixed by updating
 # the lockfile rather than ignored:
@@ -26,8 +27,10 @@ ignore = [
   # attribute scan on hostile XML). Patched in >=0.41.0, but both parents pin
   # below that, so clearing these is blocked on an upstream bump.
   #   quick-xml 0.37.5 <- tauri-winrt-notification <- notify-rust
-  #                    <- tauri-plugin-notification  — WINDOWS-ONLY, never
-  #     compiled into the macOS binary.
+  #                    <- tauri-plugin-notification  — compiled into the
+  #     Windows build, but tauri-winrt-notification 0.7.2 only calls
+  #     quick_xml::escape::escape (9 call sites, building toast XML) and never
+  #     uses the XML reader, so these parser-side advisories are unreachable.
   #   quick-xml 0.39.4 <- plist <- tauri             — parses Apple property
   #     lists (the app's own Info.plist / bundle metadata), not attacker-
   #     supplied XML. showMe's own source calls neither quick_xml nor plist.
@@ -35,7 +38,7 @@ ignore = [
   "RUSTSEC-2026-0195",  # quick-xml unbounded namespace-declaration allocation
 
   # ── GTK 0.18 stack: Tauri's LINUX backend. Present in Cargo.lock, never
-  # built for aarch64-apple-darwin. Unmaintained-crate notices, not CVEs.
+  # built for Windows or macOS. Unmaintained-crate notices, not CVEs.
   "RUSTSEC-2024-0411",  # gdkwayland-sys unmaintained
   "RUSTSEC-2024-0412",  # gdk unmaintained
   "RUSTSEC-2024-0413",  # atk unmaintained
