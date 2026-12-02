@@ -259,6 +259,10 @@ class CSRCFunction(BaseFunction):
         # wb1-g17 / CSRC#5: as_of is the newest provider quote time across the
         # scanned contracts; null when no provider stamped one (reference rows).
         result.data["as_of"] = _most_as_of(rows)
+        if "yfinance" not in sources:
+            # No live quote landed (reference mode, or the provider failed): the rows are the
+            # curated universe, not a market feed.
+            result.metadata["data_mode"] = "reference"
         return result
 
 

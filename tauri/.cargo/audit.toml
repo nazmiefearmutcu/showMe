@@ -59,4 +59,37 @@ ignore = [
   "RUSTSEC-2025-0081",  # unic-char-property unmaintained
   "RUSTSEC-2025-0098",  # unic-ucd-version unmaintained
   "RUSTSEC-2025-0100",  # unic-ucd-ident unmaintained
+
+  # ── 2026-12-02 pass (first run on macos-15). Since v0.3.0 a Windows NSIS build
+  # ships too, so these were checked for windows AND macos. Fixed in the lockfile
+  # instead of ignored: cookie 0.18.3, quinn-proto 0.11.19, quinn-udp 0.5.16,
+  # rustls 0.23.47, rustls-webpki 0.103.17, url 2.5.9, webpki-roots and
+  # webpki-root-certs 1.0.12, tokio 1.54.1, event-listener 5.4.2, rustix 1.1.6,
+  # and the yanked async-executor / chacha20.
+  #
+  # zip 4.6.1 <- tauri-plugin-updater (2.10.1; the newest release compatible with
+  # tauri 2.11, 2.12.0, still pins zip 4.x). Fixed only in zip >= 9. The updater
+  # unzips only on Windows, only a .zip update artifact, and only after
+  # Update::download has checked the minisign signature against the pubkey in
+  # tauri.conf.json (showMe calls download_and_install; tauri/src/commands.rs).
+  # A hostile archive would need the release signing key. Drop these when the
+  # updater moves to zip >= 9.
+  "RUSTSEC-2026-0367",  # zip SUID/SGID bits preserved on extract
+  "RUSTSEC-2026-0368",  # zip extract creates symlinks pointing outside the target
+  "RUSTSEC-2026-0369",  # zip extract applies Unix permissions through symlinks
+  "RUSTSEC-2026-0429",  # zip extract aborts on a huge symlink entry
+  "RUSTSEC-2026-0545",  # zip AES entries without MAC check on short data
+  "RUSTSEC-2026-0548",  # zip ZipStreamReader local-header vs central-directory names
+  # rkyv 0.7.46 <- rust_decimal's optional `rkyv` feature, which nothing enables:
+  # `cargo tree -i rkyv --target all -e all` is empty, so it is never compiled.
+  "RUSTSEC-2026-0235",  # rkyv archive validation
+  # Unmaintained notices, not vulnerabilities:
+  #   chrono <- serde_with's optional chrono feature; not compiled (cargo tree -i
+  #     chrono --target all is empty).
+  #   zbus_names / zvariant / zvariant_derive <- zbus <- notify-rust: the LINUX
+  #     D-Bus notification backend, never built for windows or macos.
+  "RUSTSEC-2026-0543",  # chrono unmaintained
+  "RUSTSEC-2026-0370",  # zvariant unmaintained
+  "RUSTSEC-2026-0371",  # zbus_names unmaintained
+  "RUSTSEC-2026-0372",  # zvariant_derive unmaintained
 ]

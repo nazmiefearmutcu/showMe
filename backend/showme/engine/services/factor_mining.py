@@ -337,7 +337,11 @@ def _mean_ic_numpy(signal: np.ndarray, forward: np.ndarray, min_names: int = 5) 
     cov = (ds * df).sum(axis=1)
     vs = (ds * ds).sum(axis=1)
     vf = (df * df).sum(axis=1)
-    valid = (cnt >= min_names) & (vs > 0) & (vf > 0)
+    # A constant side is tested by value equality, as in factor_lab.pearson: the variance of
+    # identical floats can be a rounding residue, not zero.
+    s_varies = np.where(mask, signal, -np.inf).max(axis=1) > np.where(mask, signal, np.inf).min(axis=1)
+    f_varies = np.where(mask, forward, -np.inf).max(axis=1) > np.where(mask, forward, np.inf).min(axis=1)
+    valid = (cnt >= min_names) & (vs > 0) & (vf > 0) & s_varies & f_varies
     if not valid.any():
         return None
     ic = cov[valid] / np.sqrt(vs[valid] * vf[valid])

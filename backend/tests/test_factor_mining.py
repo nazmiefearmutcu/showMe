@@ -507,3 +507,17 @@ def test_model_call_stays_inside_the_client_request_limit(monkeypatch):
     assert seen["timeout"] == factm.MODEL_TIMEOUT_SECONDS
     assert seen["timeout"] <= 30.0
     assert out.tokens_in == 3 and out.tokens_out == 4
+
+
+def test_a_constant_signal_has_no_ic_on_any_platform():
+    """Identical floats can leave a ~1e-17 std; that residue must not become an IC."""
+    from showme.engine.services import factor_lab as fl
+    from showme.engine.services.factor_mining import _mean_ic_numpy
+
+    flat = np.full(12, 6.5 / 12)  # a percentile rank of twelve tied names
+    forward = np.linspace(-0.02, 0.03, 12)
+    assert fl.pearson(flat, forward) is None
+    assert fl.pearson(forward, flat) is None
+    assert _mean_ic_numpy(np.tile(flat, (4, 1)), np.tile(forward, (4, 1))) is None
+    assert fl.pearson(forward, forward[::-1]) is not None
+

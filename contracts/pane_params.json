@@ -2290,26 +2290,6 @@
       "why": "params expression not resolvable (Identifier)"
     },
     {
-      "where": "ui/src/functions/anr_pane/index.tsx:120",
-      "why": "code not resolvable to a registry entry"
-    },
-    {
-      "where": "ui/src/functions/awareness/FeedGeoMap.tsx:97",
-      "why": "params expression not resolvable (BinaryExpression)"
-    },
-    {
-      "where": "ui/src/functions/awareness/NearbyInfra.tsx:131",
-      "why": "code not resolvable to a registry entry"
-    },
-    {
-      "where": "ui/src/functions/awareness/StoryDrawer.tsx:107",
-      "why": "code not resolvable to a registry entry"
-    },
-    {
-      "where": "ui/src/functions/awareness/StoryRow.tsx:199",
-      "why": "code not resolvable to a registry entry"
-    },
-    {
       "where": "ui/src/functions/BTFW.batch-panel.tsx:85",
       "why": "params expression not resolvable (Identifier)"
     },
@@ -2320,14 +2300,6 @@
     {
       "where": "ui/src/functions/CIDX.saved.tsx:89",
       "why": "params expression not resolvable (CallExpression)"
-    },
-    {
-      "where": "ui/src/functions/commodity-spot.tsx:164",
-      "why": "code not resolvable to a registry entry"
-    },
-    {
-      "where": "ui/src/functions/commodity-spot.tsx:177",
-      "why": "code not resolvable to a registry entry"
     },
     {
       "where": "ui/src/functions/CRVF.tsx:189",
@@ -2370,6 +2342,10 @@
       "why": "params expression not resolvable (Identifier)"
     },
     {
+      "where": "ui/src/functions/POLY-detail.tsx:1565",
+      "why": "code not resolvable to a registry entry"
+    },
+    {
       "where": "ui/src/functions/POLY-detail.tsx:413",
       "why": "code not resolvable to a registry entry"
     },
@@ -2398,19 +2374,11 @@
       "why": "code not resolvable to a registry entry"
     },
     {
-      "where": "ui/src/functions/POLY-detail.tsx:1565",
-      "why": "code not resolvable to a registry entry"
-    },
-    {
       "where": "ui/src/functions/POLY-kalshi-detail.tsx:115",
       "why": "code not resolvable to a registry entry"
     },
     {
       "where": "ui/src/functions/PORT.tsx:802",
-      "why": "params expression not resolvable (Identifier)"
-    },
-    {
-      "where": "ui/src/functions/portfolio/PerformanceAttribution.tsx:224",
       "why": "params expression not resolvable (Identifier)"
     },
     {
@@ -2447,6 +2415,38 @@
     },
     {
       "where": "ui/src/functions/WBDA.tsx:245",
+      "why": "params expression not resolvable (Identifier)"
+    },
+    {
+      "where": "ui/src/functions/anr_pane/index.tsx:120",
+      "why": "code not resolvable to a registry entry"
+    },
+    {
+      "where": "ui/src/functions/awareness/FeedGeoMap.tsx:97",
+      "why": "params expression not resolvable (BinaryExpression)"
+    },
+    {
+      "where": "ui/src/functions/awareness/NearbyInfra.tsx:131",
+      "why": "code not resolvable to a registry entry"
+    },
+    {
+      "where": "ui/src/functions/awareness/StoryDrawer.tsx:107",
+      "why": "code not resolvable to a registry entry"
+    },
+    {
+      "where": "ui/src/functions/awareness/StoryRow.tsx:199",
+      "why": "code not resolvable to a registry entry"
+    },
+    {
+      "where": "ui/src/functions/commodity-spot.tsx:164",
+      "why": "code not resolvable to a registry entry"
+    },
+    {
+      "where": "ui/src/functions/commodity-spot.tsx:177",
+      "why": "code not resolvable to a registry entry"
+    },
+    {
+      "where": "ui/src/functions/portfolio/PerformanceAttribution.tsx:224",
       "why": "params expression not resolvable (Identifier)"
     },
     {

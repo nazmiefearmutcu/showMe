@@ -100,6 +100,11 @@ def pearson(a: np.ndarray, b: np.ndarray) -> float | None:
     """Pearson correlation of two equal-length vectors; None when undefined."""
     if len(a) < 3 or len(a) != len(b):
         return None
+    # A constant side has no correlation. Test equality of the values (max == min), not
+    # std == 0: identical floats can leave a ~1e-17 std after the mean is rounded, and
+    # correlating that residue yields a platform-dependent "IC" made of rounding noise.
+    if np.ptp(a) == 0.0 or np.ptp(b) == 0.0:
+        return None
     if np.std(a) == 0.0 or np.std(b) == 0.0:
         return None
     return _finite_or_none(np.corrcoef(a, b)[0, 1])

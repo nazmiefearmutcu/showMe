@@ -243,3 +243,7 @@ def test_price_history_alias_fallback_stays_honest(
     assert "indicators" not in data
     assert result.metadata["deep_history"] is False
     assert any("no price history" in warning for warning in result.warnings)
+    # Every provider failing is an outage, never an "ok" empty chart.
+    assert data["status"] == "provider_unavailable"
+    assert result.metadata["data_mode"] == "provider_unavailable"
+    assert result.metadata["fallback"] is True

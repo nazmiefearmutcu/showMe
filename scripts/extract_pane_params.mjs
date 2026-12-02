@@ -46,7 +46,8 @@ for (const m of registry.matchAll(/^\s+"?([A-Z][A-Z0-9_]*)"?:\s*(\w+),\s*$/gm)) 
 
 // ── helpers ──────────────────────────────────────────────────────────────
 function walk(dir, out = []) {
-  for (const name of readdirSync(dir)) {
+  // readdir order is the file system's (NTFS sorts, ext4 does not): sort so every OS emits the same file.
+  for (const name of readdirSync(dir).sort()) {
     const p = join(dir, name);
     if (statSync(p).isDirectory()) walk(p, out);
     else if (/\.(tsx|ts)$/.test(name) && !/\.test\.|\.spec\./.test(name)) out.push(p);
@@ -359,4 +360,6 @@ for (const [code, v] of [...result.entries()].sort()) {
   codes[code] = { keys: [...v.keys].sort(), conditional: [...v.conditional].sort(), dynamic: v.dynamic,
     files: [...v.files].sort() };
 }
+const byText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+unresolved.sort((a, b) => byText(a.where, b.where) || byText(a.why, b.why));
 process.stdout.write(JSON.stringify({ codes, unresolved }, null, 2) + "\n");

@@ -761,13 +761,22 @@ async def _execute_price_history_alias(
                 break
         except Exception as exc:  # noqa: BLE001
             warnings.append(f"{name}: {str(exc) or type(exc).__name__}")
+    # No bars: a provider error (or every provider failing) is an outage; adapters that all
+    # answered with nothing is an empty result. Either way the chart is not "ok".
+    failed = bool(warnings)
     if not rows:
         warnings.append("no price history")
+    no_rows_status = "provider_unavailable" if failed else "empty"
     FunctionResult = registry_mod.FunctionResult
     return FunctionResult(
         code=code,
         instrument=instrument,
         data={
+            **({} if rows else {
+                "status": no_rows_status,
+                "reason": f"no price history for {getattr(instrument, 'symbol', None) or 'this symbol'}"
+                          + (" (every provider failed)" if failed else ""),
+            }),
             "ohlcv": rows,
             "bars": rows,
             "rows": rows,
@@ -792,6 +801,7 @@ async def _execute_price_history_alias(
             "bars_returned": len(rows),
             "deep_history": False,
             "selection_reason": "adapter_fallback",
+            **({} if rows else {"data_mode": no_rows_status, "fallback": failed}),
         },
     )
 
