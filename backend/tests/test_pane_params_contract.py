@@ -19,7 +19,11 @@ from showme.audit import gate, truth
 SCRIPT = truth.REPO_ROOT / "scripts" / "extract_pane_params.mjs"
 
 
+# The extractor parses the panes with the UI's own `typescript` package. CI's Python job has
+# Node but no npm install, so it skips here; the UI job runs the same freshness check.
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not installed")
+@pytest.mark.skipif(not (truth.REPO_ROOT / "node_modules" / "typescript").exists(),
+                    reason="UI dependencies not installed (npm ci); the CI ui job checks this")
 def test_pane_params_contract_is_fresh():
     proc = subprocess.run(["node", str(SCRIPT)], cwd=truth.REPO_ROOT, capture_output=True,
                           text=True, encoding="utf-8", timeout=120)

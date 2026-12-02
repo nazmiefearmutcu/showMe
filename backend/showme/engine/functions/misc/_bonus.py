@@ -704,6 +704,22 @@ class APPLFunction(BaseFunction):
                 metadata={"live": False, "fallback": True, "data_mode": "reference",
                           "provider_errors": [f"yfinance: {str(exc) or type(exc).__name__}"]},
             )
+        if not any((rd.sector, rd.industry, rd.country, rd.exchange)):
+            # yfinance swallows its own HTTP errors and hands back an empty profile (a refused
+            # connection does this instantly), so an answer with no classification field is
+            # an outage, not live data.
+            info_error = str((getattr(rd, "raw", None) or {}).get("info_error") or "").strip()
+            reason = ("yfinance returned no sector, industry, country or exchange"
+                      + (f" ({info_error})" if info_error else "") + "; no live classification returned")
+            template = _taxonomy_template(instrument, "provider_unavailable", reason)
+            return FunctionResult(
+                code=self.code,
+                instrument=instrument,
+                data=template,
+                sources=_appl_template_sources(template),
+                metadata={"live": False, "fallback": True, "data_mode": "reference",
+                          "provider_errors": [f"yfinance: {reason}"]},
+            )
         profile = reference_profile(instrument.symbol)
         rows = _taxonomy_rows(instrument, rd.sector, rd.industry, rd.country, rd.currency, rd.exchange, profile)
         # APPL#2: the GICS/NAICS/ICB crosswalk is bundled per symbol only.

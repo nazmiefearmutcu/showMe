@@ -49,7 +49,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v6
         with:
-          node-version: "20"
+          node-version: "24"
           cache: npm
           cache-dependency-path: package-lock.json
       - name: Install root + UI deps
@@ -59,11 +59,28 @@ jobs:
         run: |
           npx tsc --noEmit
           npm run build
+      - name: Pane params contract is fresh
+        # backend/tests/test_pane_params_contract.py skips in the python job (no npm
+        # install there), so the freshness check runs here against the same file.
+        run: |
+          node scripts/extract_pane_params.mjs > "$RUNNER_TEMP/pane_params.json"
+          node -e '
+            const fs = require("fs");
+            const committed = JSON.parse(fs.readFileSync("contracts/pane_params.json", "utf8"));
+            const current = JSON.parse(fs.readFileSync(process.env.RUNNER_TEMP + "/pane_params.json", "utf8"));
+            if (JSON.stringify(committed) !== JSON.stringify(current)) {
+              console.error("contracts/pane_params.json is stale; regenerate with node scripts/extract_pane_params.mjs > contracts/pane_params.json");
+              process.exit(1);
+            }'
       - name: Vitest (with coverage)
         # Agent J 2026-05-23: coverage thresholds calibrated in
         # ui/vite.config.ts. Vitest fails the run when global lines /
         # functions / branches / statements dip below the gates.
         working-directory: ui
+        env:
+          # One fork ran the whole suite (1100+ files with v8 coverage) into the ~4 GB default
+          # heap and died; the runner has 16 GB.
+          NODE_OPTIONS: --max-old-space-size=6144
         run: npm run test:coverage
       - name: Upload UI coverage artifact
         if: always()
@@ -81,7 +98,7 @@ jobs:
         run: npm audit --omit=dev --audit-level=high
 
   rust:
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -109,8 +126,8 @@ jobs:
         # every workflow that actually ships an app bundles the real ones. The
         # `ui` job type-checks, builds and tests the frontend for real.
         run: |
-          mkdir -p tauri/binaries/showme-backend
-          touch tauri/binaries/showme-backend/.gitkeep
+          mkdir -p tauri/binaries/showme-backend tauri/binaries/awareness-markets
+          touch tauri/binaries/showme-backend/.gitkeep tauri/binaries/awareness-markets/.gitkeep
           mkdir -p ui/dist
           [ -f ui/dist/index.html ] || echo '<!doctype html><title>ci placeholder</title>' > ui/dist/index.html
       - name: Cargo check
@@ -138,13 +155,13 @@ jobs:
     # TEST-01/03 — wire a fast Playwright smoke spec into PR CI. The
     # full 144-function audit is gated behind a manual `workflow_dispatch`
     # so we don't bog down PRs.
-    runs-on: macos-14
+    runs-on: macos-15
     needs: [python, ui, rust]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v6
         with:
-          node-version: "20"
+          node-version: "24"
           cache: npm
           cache-dependency-path: package-lock.json
       - uses: actions/setup-python@v6
@@ -192,7 +209,7 @@ jobs:
     # itself — otherwise it remains a manual escape hatch via the
     # `workflow_dispatch` event below. The job also runs on every push
     # to `main` so we always know the latest tip is audit-clean.
-    runs-on: macos-14
+    runs-on: macos-15
     needs: [python, ui, rust]
     if: |
       github.event_name == 'workflow_dispatch' ||
@@ -217,7 +234,7 @@ jobs:
               - '.github/workflows/ci.yml'
       - uses: actions/setup-node@v6
         with:
-          node-version: "20"
+          node-version: "24"
           cache: npm
           cache-dependency-path: package-lock.json
       - uses: actions/setup-python@v6
