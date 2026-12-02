@@ -77,7 +77,8 @@ test("settings has readable vertical list navigation at desktop and narrow width
       const rect = tab.getBoundingClientRect();
       return { x: rect.x, y: rect.y, width: rect.width, height: rect.height, clipped: tab.scrollWidth > tab.clientWidth + 1 };
     }));
-    expect(boxes).toHaveLength(7);
+    // One tab per Preferences section (13 since the general/voice/llm/mcp/... sections landed).
+    expect(boxes).toHaveLength(13);
     for (const [index, box] of boxes.entries()) {
       expect(box.height).toBeGreaterThanOrEqual(40);
       expect(box.height).toBeLessThan(65);
@@ -90,8 +91,8 @@ test("settings has readable vertical list navigation at desktop and narrow width
   await expect(nav.getByRole("tab", { name: "Streams", exact: true })).toHaveAttribute("aria-selected", "true");
   await expect(page.getByRole("tabpanel")).toHaveAttribute("id", "prefs-panel-streams");
   await page.keyboard.press("ArrowDown");
-  await expect(nav.getByRole("tab", { name: "Secrets", exact: true })).toBeFocused();
-  await expect(nav.getByRole("tab", { name: "Secrets", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(nav.getByRole("tab", { name: "Voice", exact: true })).toBeFocused();
+  await expect(nav.getByRole("tab", { name: "Voice", exact: true })).toHaveAttribute("aria-selected", "true");
 });
 
 test("unified map drills through countries and crypto, retains missing weights in a table, and supports keyboard navigation", async ({ page }) => {

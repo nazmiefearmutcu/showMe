@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
+import { waitForShellReady } from "./_fixtures/shell-ready";
 
 /**
  * Hermetic smoke specs for the showMe Tauri shell.
@@ -104,16 +105,19 @@ test.describe("showMe shell smoke", () => {
   test("Welcome screen loads", async ({ page }) => {
     await page.goto("/");
     await expect(page.locator("body")).toBeVisible();
-    // Splash → welcome should mount within 5s after the function index
-    // resolves.
-    await expect(page.locator("body")).not.toContainText("loading", { timeout: 5_000 });
+    // Splash → welcome once the function index resolves. (Panels may still show
+    // their own loading skeletons: the brief retries a warming cache for ~50 s by
+    // design, so "no 'loading' text anywhere" is not a boot signal.)
+    await waitForShellReady(page);
+    // The workspace landmark (panes such as HOME paint their own inner <main>).
+    await expect(page.locator("#main")).toBeVisible();
   });
 
   test("function index resolves with stubbed payload", async ({ page }) => {
     await page.goto("/");
-    // Statusbar rendering of FN count is the canonical signal that the
-    // index merge completed.
-    await expect(page.locator("body")).toContainText(/FN\s*\d+/i, { timeout: 8_000 });
+    // The splash hands over only once the backend function index has merged
+    // (the stubbed /api/health reports a healthy sidecar, so no fallback applies).
+    await waitForShellReady(page);
   });
 
   test("command palette opens via ⌘K", async ({ page }) => {
@@ -122,7 +126,7 @@ test.describe("showMe shell smoke", () => {
     // the Palette component has mounted (which is when its keydown
     // listener attaches). Without this, `Meta+K` races React's effect
     // and the keypress is silently dropped.
-    await expect(page.locator("body")).toContainText(/FN\s*\d+/i, { timeout: 8_000 });
+    await waitForShellReady(page);
     await expect(page.getByLabel(/Open command palette/i).first()).toBeVisible({ timeout: 4_000 });
     // Focus the page body so the keypress isn't absorbed by Playwright's
     // default focus-to-noop behavior.
@@ -136,7 +140,7 @@ test.describe("showMe shell smoke", () => {
 
   test("command palette filters by substring", async ({ page }) => {
     await page.goto("/");
-    await expect(page.locator("body")).toContainText(/FN\s*\d+/i, { timeout: 8_000 });
+    await waitForShellReady(page);
     // Use the dedicated open button — this is the more direct way to
     // exercise the palette filter path and avoids the keyboard-race.
     await page.getByLabel(/Open command palette/i).first().click();

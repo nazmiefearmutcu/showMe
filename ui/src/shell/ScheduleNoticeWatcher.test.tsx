@@ -43,6 +43,19 @@ describe("ScheduleNoticeWatcher", () => {
     expect(container.innerHTML).toBe("");
   });
 
+  it("keeps the shell alive when the hook is handed something that is not a list", async () => {
+    // A malformed read used to reach useScheduleDoneNotices as undefined and crash the app.
+    vi.mocked(studio.listStudioSchedules).mockResolvedValueOnce(
+      undefined as unknown as studio.StudioSchedule[],
+    );
+    const { container } = render(<ScheduleNoticeWatcher />);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(container.innerHTML).toBe("");
+    expect(center.sendDesktopNotification).not.toHaveBeenCalled();
+  });
+
   it("survives a failed schedule read without announcing anything", async () => {
     vi.mocked(studio.listStudioSchedules).mockRejectedValueOnce(new Error("sidecar down"));
     render(<ScheduleNoticeWatcher />);

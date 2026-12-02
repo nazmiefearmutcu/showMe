@@ -22,8 +22,12 @@ vi.mock("@/lib/order-stream", async (importOriginal) => {
   };
 });
 
-vi.mock("@/lib/useFunction", () => ({
-  useFunction: () => ({
+vi.mock("@/lib/useFunction", () => {
+  // One result object for every render, like the real hook's cached state. A fresh object
+  // per call re-ran AIM's [data] effect (setPollAt(Date.now())) on every render, a loop that
+  // only settles when two renders land in the same millisecond: never under v8 coverage,
+  // where this file ran the CI worker out of heap.
+  const result = {
     state: "ok",
     data: {
       data: {
@@ -56,8 +60,9 @@ vi.mock("@/lib/useFunction", () => ({
     },
     error: null,
     refetch: vi.fn(),
-  }),
-}));
+  };
+  return { useFunction: () => result };
+});
 
 vi.mock("@/lib/useVisibilityTick", () => ({
   useVisibilityTick: () => 0,

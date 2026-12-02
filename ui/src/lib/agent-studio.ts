@@ -201,9 +201,21 @@ function send(method: string, body?: unknown): RequestInit {
   };
 }
 
+/**
+ * The list a sidecar response carries under ``key``. A response without that array (an
+ * older sidecar, an error body) is a failed read, not an empty list: callers already
+ * handle a rejected read, while ``undefined`` crashed the shell at boot (the schedule
+ * notice watcher runs on every launch).
+ */
+function listOf<T>(res: unknown, key: string): T[] {
+  const rows = res && typeof res === "object" ? (res as Record<string, unknown>)[key] : undefined;
+  if (!Array.isArray(rows)) throw new Error(`the sidecar response has no ${key} list`);
+  return rows as T[];
+}
+
 export async function listStudioAgents(): Promise<StudioAgent[]> {
   const res = await sidecarFetch<{ agents: StudioAgent[] }>(`${BASE}/agents`);
-  return res.agents;
+  return listOf<StudioAgent>(res, "agents");
 }
 
 export async function saveStudioAgent(
@@ -232,7 +244,7 @@ export async function importStudioAgents(payload: unknown): Promise<StudioAgent[
     `${BASE}/agents/import`,
     json(payload),
   );
-  return res.agents;
+  return listOf<StudioAgent>(res, "agents");
 }
 
 export async function testStudioAgent(
@@ -426,7 +438,7 @@ export async function clearStudioMemory(): Promise<number> {
 
 export async function listStudioSchedules(): Promise<StudioSchedule[]> {
   const res = await sidecarFetch<{ schedules: StudioSchedule[] }>(`${BASE}/schedules`);
-  return res.schedules;
+  return listOf<StudioSchedule>(res, "schedules");
 }
 
 export async function createStudioSchedule(input: {
@@ -491,7 +503,7 @@ export async function listStudioScheduleRuns(id: string): Promise<StudioRun[]> {
   const res = await sidecarFetch<{ runs: StudioRun[] }>(
     `${BASE}/schedules/${encodeURIComponent(id)}/runs?limit=50`,
   );
-  return res.runs;
+  return listOf<StudioRun>(res, "runs");
 }
 
 export async function listStudioWorkflows(): Promise<StudioWorkflow[]> {

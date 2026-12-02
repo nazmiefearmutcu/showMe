@@ -19,6 +19,7 @@
  *      reach the input — a strict signal that input routing isn't stuck.
  */
 import { expect, test } from "@playwright/test";
+import { waitForShellReady } from "./_fixtures/shell-ready";
 import { seedBrowserShellLocalStorage, stubSidecar } from "./_fixtures/stub-sidecar";
 
 test.describe("theme transition recovery", () => {
@@ -30,19 +31,13 @@ test.describe("theme transition recovery", () => {
   test("rapid theme toggles never leave the overlay hit-testable", async ({ page }) => {
     await page.goto("/");
     // Wait for the shell to settle before we start hammering — the
-    // statusbar FN count is the cheapest "boot done" signal, but the
+    // shell-ready signal (see _fixtures/shell-ready.ts), because the
     // boot intro splash (`aria-label="showMe loading"`) keeps its
     // `pointer-events: auto` invariant on top of the workspace until
     // its leave animation completes (~2.3s). Without waiting for the
     // splash to detach, our theme-toggle click would be intercepted
     // by the splash and not by the actual button.
-    await expect(page.locator("body")).toContainText(/FN\s*\d+/i, {
-      timeout: 8_000,
-    });
-    await expect(page.locator('[aria-label="showMe loading"]')).toHaveCount(
-      0,
-      { timeout: 6_000 },
-    );
+    await waitForShellReady(page);
 
     // The theme button has aria-label "Toggle theme (currently <Preset>)".
     // Playwright's `getByRole({ name })` accessible-name resolution misses

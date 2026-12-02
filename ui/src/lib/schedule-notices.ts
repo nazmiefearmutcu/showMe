@@ -73,7 +73,7 @@ export function useScheduleDoneNotices(schedules: StudioSchedule[]): void {
 
   useEffect(() => {
     let alive = true;
-    const watched = schedules.filter((s) => s.notify_on_done);
+    const watched = (Array.isArray(schedules) ? schedules : []).filter((s) => s.notify_on_done);
     void Promise.all(
       watched.map((schedule) =>
         listStudioScheduleRuns(schedule.id).then(
