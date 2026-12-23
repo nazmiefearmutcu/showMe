@@ -37885,7 +37885,7 @@ const SettingsData = DESIGN_WINDOW.SettingsData = function SettingsData({ theme 
           </div>
           <div className="sm-set__field">
             <span className="l">Engine root<small>where the ShowMe data engine binary lives</small></span>
-            <span className="v"><code>/Users/nazmi/Library/Application Support/ShowMe/engine</code></span>
+            <span className="v"><code>/Users/owner/Library/Application Support/ShowMe/engine</code></span>
             <span className="actions">
               <button className="sm-set__btn">Reveal</button>
               <button className="sm-set__btn">Open</button>
@@ -38014,7 +38014,7 @@ const SettingsStreams = DESIGN_WINDOW.SettingsStreams = function SettingsStreams
             <div className="line"><span className="ts">14:12:42</span><span className="ev ok">OPEN</span><span>squawk · WebSocket negotiated · gzip · binary frames</span></div>
             <div className="line"><span className="ts">14:08:18</span><span className="ev info">INFO</span><span>quotes · L1 subscribe · NVDA AAPL MSFT META …</span></div>
             <div className="line"><span className="ts">14:00:04</span><span className="ev ok">OPEN</span><span>sidecar · WebSocket /stream · accepted · v3.0.4</span></div>
-            <div className="line"><span className="ts">14:00:02</span><span className="ev info">INFO</span><span>session · start · user nazmi · trace 9f2e</span></div>
+            <div className="line"><span className="ts">14:00:02</span><span className="ev info">INFO</span><span>session · start · user owner · trace 9f2e</span></div>
           </div>
         </div>
 
@@ -38204,7 +38204,7 @@ const SettingsMigration = DESIGN_WINDOW.SettingsMigration = function SettingsMig
           </div>
           <div className="sm-set__field">
             <span className="l">Source path<small>auto-detected ShowMe 0.00 location</small></span>
-            <span className="v"><code>/Users/nazmi/Library/Application Support/ShowMe-Legacy</code></span>
+            <span className="v"><code>/Users/owner/Library/Application Support/ShowMe-Legacy</code></span>
             <span className="actions">
               <button className="sm-set__btn">Reveal</button>
               <button className="sm-set__btn">Change</button>

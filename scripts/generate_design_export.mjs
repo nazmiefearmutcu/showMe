@@ -6,7 +6,7 @@ import postcss from "postcss";
 const ROOT = resolve(new URL("..", import.meta.url).pathname);
 const DESIGN_SRC =
   process.env.SHOWME_DESIGN_SRC ||
-  "/Users/nazmi/Desktop/ShowMe_Designs_2026-05-16/conversation-2-ShowMe-0.01-019e2b82/src";
+  "/Users/owner/Desktop/ShowMe_Designs_2026-05-16/conversation-2-ShowMe-0.01-019e2b82/src";
 const OUT_DIR = resolve(ROOT, "ui/src/design-export");
 const OUT_TSX = join(OUT_DIR, "showme-design-export.tsx");
 const OUT_CSS = join(OUT_DIR, "showme-design-export.css");

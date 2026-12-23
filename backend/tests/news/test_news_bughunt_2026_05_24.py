@@ -1,7 +1,7 @@
 """Regression tests for the 2026-05-24 news-engine BugHunt.
 
 Each test pins a HIGH or MEDIUM-impact bug from
-``/Users/nazmi/Desktop/showme_bughunt_2026-05-24/SHOWME_BUGHUNT_REPORT.md``
+``/Users/owner/Desktop/showme_bughunt_2026-05-24/SHOWME_BUGHUNT_REPORT.md``
 (Theme 5). The contract assertions are kept tight on PURPOSE — a future
 refactor that re-introduces the old behaviour must break exactly one of
 these tests, not silently regress UI rendering.

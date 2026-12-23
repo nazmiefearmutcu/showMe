@@ -21,7 +21,7 @@ import { modeBtn, type MigrationSummary } from "./_types";
 export function MigrationSection() {
   const inTauri = isInTauri();
   // Never prefill a real developer path here — the field used to ship the
-  // hardcoded `/Users/nazmi/Desktop/Projeler/proje/showMe/engine` value which
+  // hardcoded `/Users/owner/Desktop/Projeler/proje/showMe/engine` value which
   // leaked into every demo screenshot and silently no-op'd on other machines.
   // A persisted user value (set last session) takes precedence; otherwise we
   // start empty so the placeholder prompts, and the effect below fills in the

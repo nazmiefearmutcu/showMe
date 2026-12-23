@@ -1,8 +1,8 @@
 /**
  * QA-2026-05-24 fix — MigrationSection must not prefill a hardcoded
  * developer-machine path. Pre-fix default was
- * `/Users/nazmi/Desktop/Projeler/proje/showMe/engine`, which silently
- * leaked Nazmi's home directory into demo screenshots and was an
+ * `/Users/owner/Desktop/Projeler/proje/showMe/engine`, which silently
+ * leaked the developer's home directory into demo screenshots and was an
  * unusable no-op on every other machine. Default now starts empty
  * and the placeholder reads `~/path/to/legacy/data`; the canonical
  * `engineRoot` from the app store fills in once the sidecar boots.
@@ -34,7 +34,7 @@ afterEach(() => {
   cleanup();
 });
 
-describe("MigrationSection — engine-path default is not a hardcoded /Users/nazmi/ value", () => {
+describe("MigrationSection — engine-path default is not a hardcoded developer path", () => {
   it("renders an empty engine-path field by default", () => {
     const { container } = render(<MigrationSection />);
     const field = container.querySelector(
@@ -51,7 +51,7 @@ describe("MigrationSection — engine-path default is not a hardcoded /Users/naz
     ) as HTMLInputElement | null;
     expect(input!.placeholder).toBe("~/path/to/legacy/data");
     expect(input!.placeholder).not.toContain("/Users/");
-    expect(input!.value).not.toContain("/Users/nazmi");
+    expect(input!.value).not.toContain("/Users/");
   });
 
   it("populates from the app store's engineRoot once the sidecar reports one", async () => {

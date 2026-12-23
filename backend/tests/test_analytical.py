@@ -216,7 +216,7 @@ def test_snapshot_roundtrip(analytical_db: Path) -> None:
 
 def test_audit_event_lifecycle(analytical_db: Path) -> None:
     e1 = audit_mod.record_event(
-        actor="user:nazmi",
+        actor="user:owner",
         kind="bot.enable",
         target="bot:1",
         payload={"mode": "shadow"},
@@ -225,7 +225,7 @@ def test_audit_event_lifecycle(analytical_db: Path) -> None:
     # even on filesystems that round to milliseconds.
     time.sleep(0.005)
     e2 = audit_mod.record_event(
-        actor="user:nazmi",
+        actor="user:owner",
         kind="strategy.save",
         target="strategy:rsi-bounce",
         payload={"version": 2},
