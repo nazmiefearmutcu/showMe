@@ -6,6 +6,10 @@ All notable changes to showMe are documented here. This project follows
 ## [Unreleased]
 
 ### Added
+- **TRAN — optional call transcripts from Equibles.** With an `EQUIBLES_API_KEY`
+  (Preferences or environment), TRAN shows the call as speaker turns with offsets.
+  Without a key, or when the provider has no such call, is rate limited or fails,
+  TRAN shows the SEC 8-K release as before.
 - **Fincept parity programme:** every gap found in a screen-by-screen audit of Fincept
   Terminal that can be built without a paid feed, a signed account or a new dependency is
   built (411 of 430; 16 blocked, 3 out of scope). A shared chart kit, 63 new functions and

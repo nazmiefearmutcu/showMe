@@ -160,6 +160,7 @@ class FunctionDeps:
     alphavantage: Any = None
     polygon: Any = None
     eodhd: Any = None
+    equibles: Any = None
     sec_edgar: Any = None
     sec_13f: Any = None
     sec_efts: Any = None

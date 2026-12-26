@@ -87,6 +87,12 @@ adapters:
     api_key_env: EODHD_API_KEY
     supported_kinds: [QUOTE, OHLCV, FUNDAMENTALS, EVENTS]
 
+  equibles:
+    base_url: https://api.equibles.com/v1
+    rate_limit_rps: 2            # 100 requests/day on a free key
+    api_key_env: EQUIBLES_API_KEY  # optional; TRAN stays keyless without it
+    supported_kinds: [EVENTS]   # earnings calls and their transcripts
+
   stooq:
     base_url: https://stooq.com/q/d/l
     rate_limit_rps: 0.5

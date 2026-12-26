@@ -242,7 +242,7 @@ async def probe_data_key(provider_id: str, *, transport: httpx.AsyncBaseTranspor
     if spec.probe_key_param:
         params[spec.probe_key_param] = key
     if spec.probe_key_header:
-        headers[spec.probe_key_header] = key
+        headers[spec.probe_key_header] = spec.probe_key_prefix + key
     secrets = [key]
     shown_url = _redacted_probe_url(spec.probe_url, params, spec.probe_key_param)
     started = time.monotonic()

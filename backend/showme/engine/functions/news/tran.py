@@ -6,14 +6,17 @@ fetches REAL, keyless data — there is no synthetic happy-path:
   1. ``transcript_text`` param — a user-pasted transcript is parsed into
      speaker-attributed utterances (the highest-fidelity source we can get
      without a paid provider).
-  2. SEC EDGAR (keyless) — resolve ticker -> CIK, find the most recent 8-K
+  2. Local transcripts archive — if a transcript was previously ingested for
+     the symbol it is served verbatim.
+  3. Equibles (optional, only when ``EQUIBLES_API_KEY`` is set) — the call's
+     transcript as speaker turns with timestamps. Without a key this step is
+     skipped, and any failure falls through to the next one with a warning.
+  4. SEC EDGAR (keyless) — resolve ticker -> CIK, find the most recent 8-K
      earnings filing and pull its earnings press release Exhibit 99.x text.
      That text is an EARNINGS RELEASE, not a call transcript: it is returned
      with ``document_type="earnings_press_release"``, unattributed (no speaker
      headers exist in it) and never labelled as a call transcript.
-  3. Local transcripts archive — if a transcript was previously ingested for
-     the symbol it is served verbatim.
-  4. Optional Whisper transcription for a supplied ``audio_url`` / ``audio_path``.
+  5. Optional Whisper transcription for a supplied ``audio_url`` / ``audio_path``.
 
 When every real source genuinely fails (network outage), TRAN returns
 ``status="provider_unavailable"`` with an honest warning + next_actions and
@@ -35,6 +38,8 @@ _SUBMISSIONS_URL = "https://data.sec.gov/submissions/CIK{cik}.json"
 _TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
 _ARCHIVE_BASE = "https://www.sec.gov/Archives/edgar/data/{cik}/{acc_nodash}/{doc}"
 _FILING_INDEX = "https://www.sec.gov/cgi-bin/browse-edgar"
+# Leaves the SEC fallback time to answer inside the server's 14 s function budget.
+_EQUIBLES_TIMEOUT_S = 6.0
 # Our own generic client identity. No contact address is sent in any request.
 _SEC_USER_AGENT = "showMe-TRAN/1.0"
 
@@ -46,7 +51,10 @@ def _sec_headers() -> dict[str, str]:
 _METHODOLOGY = (
     "TRAN serves earnings-call / investor-event transcript text from real, keyless "
     "sources. If transcript_text is supplied it is parsed verbatim into "
-    "speaker-attributed utterances. Otherwise TRAN resolves the ticker to a CIK via "
+    "speaker-attributed utterances. When an optional EQUIBLES_API_KEY is set, the call "
+    "transcript comes from Equibles as speaker turns with start offsets "
+    "(data_mode='delayed_reference'); without a key, or when Equibles has no such call, is "
+    "rate limited or fails, TRAN continues with the keyless path. There TRAN resolves the ticker to a CIK via "
     "SEC EDGAR's company-tickers map, locates the most recent 8-K earnings filing, "
     "and extracts the earnings press release exhibit (Exhibit 99.x) text — the "
     "official quarterly disclosure, NOT a call transcript (document_type="
@@ -69,13 +77,13 @@ _FIELD_DICT = {
     "status": "ok / empty / not_configured / provider_unavailable.",
     "event": "Earnings event metadata (quarter, quarter_basis, event_date, form, accession, source_url).",
     "utterances[].position": "1-based order of the utterance within the document.",
-    "document_type": "transcript (pasted, archived or audio) or earnings_press_release (SEC 8-K EX-99.x).",
-    "utterances[].section": "prepared_remarks / qa for transcripts; document for an earnings release.",
+    "document_type": "transcript (pasted, archived, Equibles or audio) or earnings_press_release (SEC 8-K EX-99.x).",
+    "utterances[].section": "prepared_remarks / qa for transcripts; transcript when the Q&A start is unknown; document for an earnings release.",
     "utterances[].speaker": "Speaker name from an explicit source header; null when the source has none.",
-    "utterances[].role": "Role/title from that speaker's explicit header (CEO, CFO, Operator, Analyst); empty otherwise.",
+    "utterances[].role": "Role/title from that speaker's explicit header or the provider's label (CEO, CFO, Operator, Analyst); empty otherwise.",
     "utterances[].utterance": "Verbatim utterance / paragraph text.",
     "utterances[].timestamp_seconds": "Offset from event start when available (else null).",
-    "data_mode": "live_official (SEC 8-K), user_supplied, cached_snapshot (archive), or not_configured.",
+    "data_mode": "live_official (SEC 8-K), delayed_reference (Equibles), user_supplied, cached_snapshot (archive), or not_configured.",
 }
 
 _RELEASE_WARNING = (
@@ -206,7 +214,30 @@ class TRANFunction(BaseFunction):
             except Exception as e:  # noqa: BLE001 - archive optional
                 warnings.append(f"transcripts_archive: {str(e) or type(e).__name__}")
 
-        # 3) DEFAULT keyless live source — SEC EDGAR 8-K earnings exhibit.
+        # 3) Optional keyed source — Equibles call transcript. Skipped without a key.
+        equibles = getattr(self.deps, "equibles", None)
+        if not utterances and equibles is not None and equibles.api_key:
+            fiscal = _quarter_parts(requested_quarter)
+            try:
+                call = await asyncio.wait_for(
+                    equibles.call_transcript(symbol, *fiscal), timeout=_EQUIBLES_TIMEOUT_S,
+                )
+                utterances = _equibles_utterances(call)
+                if utterances:
+                    data_mode = "delayed_reference"
+                    sources.append("equibles")
+                    event.update(_equibles_event(call["event"]))
+                    warnings.extend(
+                        f"equibles: {c['note']}" for c in call["corrections"] if c.get("note")
+                    )
+                    if call["qa_start"] is None:
+                        warnings.append("equibles: the start of the Q&A is unknown for this call")
+            except asyncio.TimeoutError:
+                warnings.append("equibles: request timed out")
+            except Exception as e:  # noqa: BLE001 - optional source, SEC EDGAR follows
+                warnings.append(f"equibles: {str(e) or type(e).__name__}")
+
+        # 4) DEFAULT keyless live source — SEC EDGAR 8-K earnings exhibit.
         sec_error: str | None = None
         sec_unreachable = False
         if not utterances:
@@ -243,7 +274,7 @@ class TRANFunction(BaseFunction):
         if sec_error:
             warnings.append(f"sec_edgar: {sec_error}")
 
-        # 4) Optional Whisper transcription of supplied audio.
+        # 5) Optional Whisper transcription of supplied audio.
         whisper_result = None
         audio_url = params.get("audio_url")
         audio_path = params.get("audio_path")
@@ -697,6 +728,41 @@ def _coerce_archive_utterances(ev: dict[str, Any]) -> list[dict[str, Any]]:
     return []
 
 
+def _equibles_utterances(call: dict[str, Any]) -> list[dict[str, Any]]:
+    """Equibles turns as utterance rows. An unnamed speaker stays unnamed."""
+    qa_start = call["qa_start"]
+    rows: list[dict[str, Any]] = []
+    for index, turn in enumerate(call["turns"]):
+        text = str(turn.get("text") or "").strip()
+        if not text:
+            continue
+        if qa_start is None:
+            section = "transcript"
+        else:
+            section = "qa" if index >= qa_start else "prepared_remarks"
+        rows.append({
+            "section": section,
+            "speaker": turn.get("speakerName") or None,
+            "role": turn.get("speakerRole") or "",
+            "utterance": text,
+            "timestamp_seconds": turn.get("startSeconds"),
+        })
+    return rows
+
+
+def _equibles_event(event: dict[str, Any]) -> dict[str, Any]:
+    # callDateIsPeriodEnd marks a call whose own date is unknown.
+    held = None if event.get("callDateIsPeriodEnd") else str(event.get("callDate") or "")[:10]
+    return {
+        "title": event.get("title"),
+        "event_date": held or None,
+        "quarter": f"Q{event['fiscalQuarter']} FY{event['fiscalYear'] % 100:02d}",
+        "quarter_basis": "fiscal quarter as labelled by Equibles",
+        "source": "equibles",
+        "event_id": event.get("id"),
+    }
+
+
 def _apply_filters(rows: list[dict[str, Any]], section: str, speakers: list[str]) -> list[dict[str, Any]]:
     out = rows
     if section in ("prepared_remarks", "qa"):
@@ -743,6 +809,13 @@ def _normalize_quarter(text: str | None) -> str | None:
     if not m:
         return None
     return f"Q{m.group(1)} FY{m.group(2)[-2:]}"
+
+
+def _quarter_parts(label: str | None) -> tuple[int | None, int | None]:
+    """'Q3 FY26' -> (2026, 3); no label -> (None, None)."""
+    if not label:
+        return None, None
+    return 2000 + int(label[-2:]), int(label[1])
 
 
 _QUARTER_BASIS = (

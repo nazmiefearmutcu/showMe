@@ -3,7 +3,8 @@
 Reader pane for earnings-call (and other investor-event) transcripts or the
 8-K earnings release. Symbol → 8-K lookup uses keyless SEC EDGAR filings; a
 pasted or archived transcript is served from the internal transcripts_archive
-when present. Full audio
+when present. An optional EQUIBLES_API_KEY adds the call transcript ahead of the
+8-K release. Full audio
 transcription requires Whisper to be wired up; without it the pane
 serves whatever stored transcripts are available and reports
 data_mode=not_configured for missing rows.
@@ -43,6 +44,7 @@ def tran() -> FunctionManifest:
             "Reader pane for earnings-call (and other investor-event) transcripts, or the SEC "
             "8-K earnings release when no transcript exists. Symbol → 8-K lookup uses keyless "
             "SEC EDGAR filings; stored transcripts come from the internal transcripts_archive. "
+            "With an optional EQUIBLES_API_KEY, the call transcript comes from Equibles first. "
             "Full audio transcription requires Whisper for "
             "events without a pre-supplied transcript; without Whisper the pane serves stored "
             "transcripts and reports the not-configured rows honestly."
@@ -89,6 +91,7 @@ def tran() -> FunctionManifest:
                 description="Preferred data mode; the chain may downgrade and report it.",
                 options=[
                     DataMode.LIVE_OFFICIAL.value,
+                    DataMode.DELAYED_REFERENCE.value,
                     DataMode.CACHED_SNAPSHOT.value,
                     DataMode.NOT_CONFIGURED.value,
                 ],
@@ -103,9 +106,10 @@ def tran() -> FunctionManifest:
         },
         provider_chain=ProviderChain(
             primary="sec_edgar",
-            fallbacks=["internal", "cached_snapshot"],
+            fallbacks=["internal", "cached_snapshot", "equibles"],
             acceptable_modes=[
                 DataMode.LIVE_OFFICIAL,
+                DataMode.DELAYED_REFERENCE,
                 DataMode.CACHED_SNAPSHOT,
                 DataMode.MODELED,
                 DataMode.NOT_CONFIGURED,
@@ -150,7 +154,10 @@ def tran() -> FunctionManifest:
             "using the report date and the company's SEC fiscal year end; event.quarter_basis "
             "states this derivation. "
             "If a transcript already exists in transcripts_archive for that "
-            "event id, it is served straight from the archive. If no transcript exists and the "
+            "event id, it is served straight from the archive. When EQUIBLES_API_KEY is set, the "
+            "call transcript is read from Equibles next (data_mode='delayed_reference'), as speaker "
+            "turns with start offsets; without a key, or when Equibles has no such call, is rate "
+            "limited or fails, the 8-K release is used as before. If no transcript exists and the "
             "event has an audio_url, TRAN attempts to invoke Whisper to transcribe the audio — "
             "this requires Whisper to be installed and configured (engine/services/whisper). "
             "When Whisper is NOT configured, the pane reports data_mode='not_configured', "
@@ -163,12 +170,12 @@ def tran() -> FunctionManifest:
         field_dict={
             "symbol": FieldDef(description="Echoed input symbol.", source="input"),
             "status": FieldDef(description="ok / not_configured / provider_unavailable.", source="derived"),
-            "event": FieldDef(description="Earnings event metadata (quarter, quarter_basis, event_date, audio_url, source).", source="sec_edgar / archive"),
-            "utterances[].section": FieldDef(description="prepared_remarks / qa.", source="archive"),
-            "utterances[].speaker": FieldDef(description="Speaker name as captured in the transcript.", source="archive"),
-            "utterances[].role": FieldDef(description="Role/title (CEO, CFO, Analyst:Firm).", source="archive"),
-            "utterances[].utterance": FieldDef(description="Verbatim utterance text.", source="archive"),
-            "utterances[].timestamp_seconds": FieldDef(unit="seconds", description="Offset from event start (when available).", source="archive"),
+            "event": FieldDef(description="Earnings event metadata (quarter, quarter_basis, event_date, audio_url, source).", source="sec_edgar / archive / equibles"),
+            "utterances[].section": FieldDef(description="prepared_remarks / qa; transcript when the Q&A start is unknown; document for a release.", source="archive / equibles / sec_edgar"),
+            "utterances[].speaker": FieldDef(description="Speaker name as captured in the transcript.", source="archive / equibles"),
+            "utterances[].role": FieldDef(description="Role/title (CEO, CFO, Analyst:Firm).", source="archive / equibles"),
+            "utterances[].utterance": FieldDef(description="Verbatim utterance text.", source="archive / equibles / sec_edgar"),
+            "utterances[].timestamp_seconds": FieldDef(unit="seconds", description="Offset from event start (when available).", source="archive / equibles"),
             "data_mode": FieldDef(description="not_configured when Whisper is required for fresh events and is missing.", source="derived"),
         },
         provenance=ProvenanceSpec(
