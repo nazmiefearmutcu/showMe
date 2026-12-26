@@ -49,8 +49,14 @@ interface TranEvent {
 interface TRANData {
   symbol?: string;
   status?: string;
-  /** "transcript" or "earnings_press_release" (SEC 8-K EX-99.x, not a call). */
+  /**
+   * "transcript", "filed_call_summary" (the company's own summary of its call) or
+   * "earnings_press_release" (SEC 8-K EX-99.x, not a call).
+   */
   document_type?: string;
+  data_mode?: string;
+  /** What to know about the document: filed summary, partial recording, older quarter. */
+  notices?: string[];
   reason?: string;
   next_actions?: string[] | string;
   event?: TranEvent;
@@ -217,12 +223,19 @@ export function TRANPane({ code, symbol }: FunctionPaneProps) {
   const quarter = payload?.event?.quarter ?? "";
   const eventDate = payload?.event?.event_date ?? "";
   const sourceUrl = safeHttpUrl(payload?.event?.source_url);
-  const isLive = state === "ok" && status === "ok";
+  const isOk = state === "ok" && status === "ok";
+  const isDelayed = payload?.data_mode === "delayed_reference";
+  const notices = Array.isArray(payload?.notices) ? payload.notices : [];
   // The SEC default path returns the 8-K earnings RELEASE, not a call transcript.
   const isRelease = payload?.document_type === "earnings_press_release";
-  const docNoun = isRelease ? "Earnings Release" : "Earnings Call Transcript";
-  // Lower-case noun for labels: a release view must not say "transcript".
-  const noun = isRelease ? "release" : "transcript";
+  const isFiledSummary = payload?.document_type === "filed_call_summary";
+  const docNoun = isRelease
+    ? "Earnings Release"
+    : isFiledSummary
+      ? "Filed Call Summary"
+      : "Earnings Call Transcript";
+  // Lower-case noun for labels: a release or summary view must not say "transcript".
+  const noun = isRelease ? "release" : isFiledSummary ? "summary" : "transcript";
   const totalUtterances = utterances.length;
 
   const jumpTo = (key: string) => {
@@ -295,6 +308,13 @@ export function TRANPane({ code, symbol }: FunctionPaneProps) {
     )
   ) : (
     <div className="u-grid-gap-14">
+      {notices.length > 0 ? (
+        <div role="note" aria-label={`About this ${noun}`} className="u-text-warn">
+          {notices.map((n) => (
+            <div key={n}>{n}</div>
+          ))}
+        </div>
+      ) : null}
       <div style={searchRowStyle}>
         <input
           type="text"
@@ -349,7 +369,7 @@ export function TRANPane({ code, symbol }: FunctionPaneProps) {
         <section
           key={s.key}
           id={sectionDomId(s.key)}
-          aria-label={`${isRelease ? "Release" : "Transcript"} section: ${s.label}`}
+          aria-label={`${noun.charAt(0).toUpperCase()}${noun.slice(1)} section: ${s.label}`}
           style={sectionStyle}
         >
           <h3 style={sectionHeadingStyle}>
@@ -401,8 +421,8 @@ export function TRANPane({ code, symbol }: FunctionPaneProps) {
               <Pill tone="muted" variant="soft" withDot={false}>
                 {speakers.length} spk
               </Pill>
-              <Pill tone={isLive ? "positive" : "warn"} variant="soft">
-                {isLive ? "live" : status}
+              <Pill tone={!isOk ? "warn" : isDelayed ? "muted" : "positive"} variant="soft">
+                {!isOk ? status : isDelayed ? "delayed" : "live"}
               </Pill>
               {sourceUrl ? (
                 <a

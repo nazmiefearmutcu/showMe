@@ -6,6 +6,8 @@ served by an httpx mock transport and the SEC fetch is patched, so no network is
 
 from __future__ import annotations
 
+import asyncio
+
 import httpx
 import pytest
 
@@ -49,6 +51,10 @@ class _Api:
         self.events = [_event(2026, 3), _event(2026, 2)]
         self.turns = TURNS
         self.corrections: list[dict] = []
+        self.filed_record = False
+        self.sec: tuple[dict, str] | Exception = (
+            {"form": "8-K", "quarter": None, "event_date": "2026-10-29", "source": "sec_edgar"}, "Release text.",
+        )
         self.fail: dict[str, httpx.Response] = {}
         self.requests: list[httpx.Request] = []
 
@@ -65,7 +71,7 @@ class _Api:
             rows = self.turns[offset:offset + limit]
             return httpx.Response(200, json={
                 "data": rows, "hasMore": offset + len(rows) < len(self.turns),
-                "corrections": self.corrections,
+                "corrections": self.corrections, "isFiledRecord": self.filed_record,
             })
         return httpx.Response(200, json={"qaStartTurnIndex": 1, "data": []})
 
@@ -74,14 +80,19 @@ class _Api:
 def api(monkeypatch):
     monkeypatch.delenv("EQUIBLES_API_KEY", raising=False)
 
+    fake = _Api()
+
     async def _fake_sec(symbol, deps=None, quarter=None):  # noqa: ARG001
-        return {"form": "8-K", "quarter": quarter, "source": "sec_edgar"}, "Release text."
+        if isinstance(fake.sec, Exception):
+            raise fake.sec
+        meta, body = fake.sec
+        return {**meta, "quarter": quarter}, body
 
     from showme.engine.services import transcripts_archive as archive
 
     monkeypatch.setattr(tran_mod, "_fetch_sec_earnings_press_release", _fake_sec)
     monkeypatch.setattr(archive, "list_for_symbol", lambda *a, **k: [])
-    return _Api()
+    return fake
 
 
 def _adapter(api: _Api, key: str | None = KEY) -> EquiblesAdapter:
@@ -223,8 +234,6 @@ async def test_a_failed_lookup_falls_back_to_the_release(api, response) -> None:
 
 
 async def test_a_slow_answer_leaves_time_for_the_release(api, monkeypatch) -> None:
-    import asyncio
-
     monkeypatch.setattr(tran_mod, "_EQUIBLES_TIMEOUT_S", 0.01)
     adapter = _adapter(api)
 
@@ -237,10 +246,133 @@ async def test_a_slow_answer_leaves_time_for_the_release(api, monkeypatch) -> No
     assert "equibles: request timed out" in result.warnings
 
 
-async def test_newest_call_without_a_transcript_does_not_show_an_older_one(api) -> None:
-    api.events = [_event(2026, 4, status="Scheduled", hasTranscript=False),
-                  _event(2026, 3, hasTranscript=False), _event(2026, 2)]
-    _assert_release(await _run(_adapter(api)))
+async def test_a_slow_qa_lookup_keeps_the_transcript(api, monkeypatch) -> None:
+    monkeypatch.setattr(tran_mod, "_EQUIBLES_TIMEOUT_S", 0.6)
+    adapter = _adapter(api)
+    fast_get = adapter._get
+
+    async def _get(endpoint, **params):
+        if endpoint.endswith("/questions"):
+            await asyncio.sleep(5)
+        return await fast_get(endpoint, **params)
+
+    monkeypatch.setattr(adapter, "_get", _get)
+    result = await _run(adapter)
+    assert result.sources == ["equibles"]
+    assert [r["utterance"] for r in result.data["rows"]] == [t["text"] for t in TURNS]
+    assert {r["section"] for r in result.data["rows"]} == {"transcript"}
+    assert "equibles: the start of the Q&A is unknown for this call" in result.warnings
+
+
+# ── Latest reported quarter ────────────────────────────────────────────────
+
+NO_MATERIAL = [
+    {"status": "Live"}, {"status": "Unavailable", "isTombstoned": True},
+    {"status": "NoCallHeld"}, {"status": "Concluded"},
+]
+
+
+def _newer_call(**over) -> dict:
+    return _event(2026, 4, callDate="2026-10-29T21:00:00+00:00", hasTranscript=False, **over)
+
+
+@pytest.mark.parametrize("state", NO_MATERIAL, ids=lambda s: s["status"])
+async def test_a_newer_quarter_without_a_transcript_shows_its_release(api, state) -> None:
+    api.events = [_newer_call(**state), _event(2026, 3)]
+    result = await _run(_adapter(api))
+    _assert_release(result)
+    assert result.data["notices"] == []
+    assert api.requests[0].url.params["includeUncaptured"] == "true"
+
+
+@pytest.mark.parametrize("sec", [
+    tran_mod._SecLookupError("no 8-K"),
+    # The newest filing is still the older quarter's own release.
+    ({"form": "8-K", "event_date": "2026-07-30", "source": "sec_edgar"}, "Old release."),
+], ids=["no-release", "only-the-older-release"])
+async def test_the_older_call_is_shown_when_the_newer_quarter_has_no_release(api, sec) -> None:
+    api.events = [_newer_call(status="Live"), _event(2026, 3), _event(2026, 2)]
+    api.sec = sec
+    result = await _run(_adapter(api))
+    assert result.sources == ["equibles"]
+    assert result.data["event"]["quarter"] == "Q3 FY26"
+    assert result.data["document_type"] == "transcript"
+    assert "form" not in result.data["event"]
+    assert result.data["notices"] == [
+        "The latest reported quarter has no call transcript. This is the Q3 FY26 call."
+    ]
+
+
+async def test_a_slow_release_lookup_leaves_time_for_the_older_call(api, monkeypatch) -> None:
+    monkeypatch.setattr(tran_mod, "_TOTAL_BUDGET_S", 4.0)
+
+    async def _slow_sec(*a, **k):
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(tran_mod, "_fetch_sec_earnings_press_release", _slow_sec)
+    api.events = [_newer_call(status="Live"), _event(2026, 3)]
+    result = await _run(_adapter(api))
+    assert result.data["event"]["quarter"] == "Q3 FY26"
+    assert "sec_edgar: SEC EDGAR request timed out" in result.warnings
+
+
+@pytest.mark.parametrize("planned", [
+    {"callDate": "2099-01-28T21:00:00+00:00"},
+    {"callDate": "2026-09-30T00:00:00+00:00", "callDateIsPeriodEnd": True},
+], ids=["future-date", "date-not-known"])
+async def test_a_planned_call_does_not_hide_the_latest_transcript(api, planned) -> None:
+    api.events = [_event(2026, 4, status="Scheduled", hasTranscript=False, **planned), _event(2026, 3)]
+    result = await _run(_adapter(api))
+    assert result.data["event"]["quarter"] == "Q3 FY26"
+    assert result.data["notices"] == []
+
+
+async def test_an_explicit_quarter_is_returned_despite_a_newer_one(api) -> None:
+    api.events = [_newer_call(status="Live"), _event(2026, 3)]
+    result = await _run(_adapter(api), quarter="Q3 FY26")
+    assert result.sources == ["equibles"]
+    assert result.data["event"]["quarter"] == "Q3 FY26"
+    assert result.data["notices"] == []
+
+
+# ── Document type, coverage and data state ─────────────────────────────────
+
+
+async def test_a_filed_summary_is_not_called_a_transcript(api) -> None:
+    api.filed_record = True
+    result = await _run(_adapter(api))
+    assert result.data["document_type"] == "filed_call_summary"
+    assert result.metadata["document_type"] == "filed_call_summary"
+    assert result.data["notices"] == [
+        "This is the company's filed summary of the call, not a word-for-word transcript."
+    ]
+
+
+async def test_partial_and_presentation_only_recordings_are_noticed(api) -> None:
+    api.events = [_event(2026, 3, partialRecording=True, presentationOnly=True)]
+    result = await _run(_adapter(api))
+    partial, presentation = result.data["notices"]
+    assert partial.startswith("Partial recording:")
+    assert presentation.startswith("Presentation only:")
+    assert all(f"equibles: {n}" in result.warnings for n in result.data["notices"])
+    assert {r["section"] for r in result.data["rows"]} == {"prepared_remarks"}
+    assert not any(r.url.path.endswith("/questions") for r in api.requests)
+
+
+async def test_the_server_labels_an_equibles_answer_as_reference_not_live(api) -> None:
+    from showme.server import enforce_live_or_label_synthetic
+
+    def _served(result):
+        return enforce_live_or_label_synthetic("TRAN", {}, {
+            "code": "TRAN", "data": result.data, "metadata": result.metadata,
+            "sources": result.sources, "warnings": result.warnings,
+        })
+
+    served = _served(await _run(_adapter(api)))
+    assert served["data_state"] == "reference"
+    assert served["metadata"]["data_mode"] == "delayed_reference"
+    assert served["data"]["status"] == "ok"
+    assert _served(await _run(None))["data_state"] == "live"
 
 
 async def test_a_quarter_not_on_file_falls_back(api) -> None:

@@ -28,6 +28,7 @@ from __future__ import annotations
 import asyncio
 import html
 import re
+import time
 from datetime import datetime, timezone
 from typing import Any
 
@@ -40,6 +41,9 @@ _ARCHIVE_BASE = "https://www.sec.gov/Archives/edgar/data/{cik}/{acc_nodash}/{doc
 _FILING_INDEX = "https://www.sec.gov/cgi-bin/browse-edgar"
 # Leaves the SEC fallback time to answer inside the server's 14 s function budget.
 _EQUIBLES_TIMEOUT_S = 6.0
+# When the SEC lookup may be followed by an older Equibles call, all three fit in that budget.
+_TOTAL_BUDGET_S = 13.0
+_OLDER_CALL_RESERVE_S = 3.0
 # Our own generic client identity. No contact address is sent in any request.
 _SEC_USER_AGENT = "showMe-TRAN/1.0"
 
@@ -77,7 +81,8 @@ _FIELD_DICT = {
     "status": "ok / empty / not_configured / provider_unavailable.",
     "event": "Earnings event metadata (quarter, quarter_basis, event_date, form, accession, source_url).",
     "utterances[].position": "1-based order of the utterance within the document.",
-    "document_type": "transcript (pasted, archived, Equibles or audio) or earnings_press_release (SEC 8-K EX-99.x).",
+    "document_type": "transcript (pasted, archived, Equibles or audio), filed_call_summary (a company's filed summary of its call, from Equibles) or earnings_press_release (SEC 8-K EX-99.x).",
+    "notices": "What to know about the document shown: filed summary, partial recording, presentation only, or an older quarter's call.",
     "utterances[].section": "prepared_remarks / qa for transcripts; transcript when the Q&A start is unknown; document for an earnings release.",
     "utterances[].speaker": "Speaker name from an explicit source header; null when the source has none.",
     "utterances[].role": "Role/title from that speaker's explicit header or the provider's label (CEO, CFO, Operator, Analyst); empty otherwise.",
@@ -160,6 +165,7 @@ class TRANFunction(BaseFunction):
                     metadata={"data_state": "input_error", "data_mode": "not_configured"},
                 )
 
+        started = time.monotonic()
         utterances: list[dict[str, Any]] = []
         event: dict[str, Any] = {"symbol": symbol, "quarter": requested_quarter}
         data_mode = "not_configured"
@@ -215,27 +221,23 @@ class TRANFunction(BaseFunction):
                 warnings.append(f"transcripts_archive: {str(e) or type(e).__name__}")
 
         # 3) Optional keyed source — Equibles call transcript. Skipped without a key.
+        notices: list[str] = []
         equibles = getattr(self.deps, "equibles", None)
+        call: dict[str, Any] | None = None
+        older_call: dict[str, Any] | None = None
         if not utterances and equibles is not None and equibles.api_key:
             fiscal = _quarter_parts(requested_quarter)
             try:
                 call = await asyncio.wait_for(
-                    equibles.call_transcript(symbol, *fiscal), timeout=_EQUIBLES_TIMEOUT_S,
+                    equibles.call_transcript(symbol, *fiscal, timeout=_EQUIBLES_TIMEOUT_S),
+                    timeout=_EQUIBLES_TIMEOUT_S,
                 )
                 utterances = _equibles_utterances(call)
-                if utterances:
-                    data_mode = "delayed_reference"
-                    sources.append("equibles")
-                    event.update(_equibles_event(call["event"]))
-                    warnings.extend(
-                        f"equibles: {c['note']}" for c in call["corrections"] if c.get("note")
-                    )
-                    if call["qa_start"] is None:
-                        warnings.append("equibles: the start of the Q&A is unknown for this call")
             except asyncio.TimeoutError:
                 warnings.append("equibles: request timed out")
             except Exception as e:  # noqa: BLE001 - optional source, SEC EDGAR follows
                 warnings.append(f"equibles: {str(e) or type(e).__name__}")
+                older_call = getattr(e, "older", None)
 
         # 4) DEFAULT keyless live source — SEC EDGAR 8-K earnings exhibit.
         sec_error: str | None = None
@@ -244,24 +246,22 @@ class TRANFunction(BaseFunction):
             # Only pass the quarter when one was asked for, so the lookup keeps its
             # default (newest filing) signature otherwise.
             sec_kwargs: dict[str, Any] = {"quarter": requested_quarter} if requested_quarter else {}
+            sec_timeout = float(params.get("sec_timeout", 15) or 15)
+            if older_call:
+                # Leave time to read the older call when the SEC has no newer release.
+                left = started + _TOTAL_BUDGET_S - _OLDER_CALL_RESERVE_S - time.monotonic()
+                sec_timeout = min(sec_timeout, max(left, 1.0))
+            release: list[dict[str, Any]] = []
+            ev_meta: dict[str, Any] = {}
             try:
                 ev_meta, body = await asyncio.wait_for(
                     _fetch_sec_earnings_press_release(symbol, deps=self.deps, **sec_kwargs),
-                    timeout=float(params.get("sec_timeout", 15) or 15),
+                    timeout=sec_timeout,
                 )
                 if body:
-                    utterances = _parse_transcript_text(
+                    release = _parse_transcript_text(
                         body, default_section="document", allow_speaker_headers=False,
                     )
-                    if utterances:
-                        data_mode = "live_official"
-                        document_type = "earnings_press_release"
-                        sources.append("sec_edgar")
-                        event.update(ev_meta)
-                        # Awareness has no filing document-body endpoint, so this release text
-                        # is the one direct SEC EDGAR read in TRAN. Say so in the provenance.
-                        event["data_path"] = "sec_edgar_direct_fallback"
-                        warnings.append(_RELEASE_WARNING)
             except asyncio.TimeoutError:
                 sec_error = "SEC EDGAR request timed out"
                 sec_unreachable = True
@@ -271,8 +271,51 @@ class TRANFunction(BaseFunction):
             except Exception as e:  # noqa: BLE001 - record network failure honestly
                 sec_error = f"{type(e).__name__}: {e}"
                 sec_unreachable = True
+
+            # The latest quarter has no transcript. Its release comes first; the older call is
+            # shown only when the SEC has no release, or only the older quarter's own one.
+            if older_call and (not release or _release_belongs_to(ev_meta, older_call)):
+                deadline = started + _TOTAL_BUDGET_S
+                try:
+                    call = await asyncio.wait_for(
+                        equibles.transcript_of(symbol, older_call, deadline=deadline),
+                        timeout=max(deadline - time.monotonic(), 0),
+                    )
+                    utterances = _equibles_utterances(call)
+                    if utterances:
+                        notices.append(
+                            "The latest reported quarter has no call transcript. "
+                            f"This is the {_equibles_quarter(older_call)} call."
+                        )
+                except asyncio.TimeoutError:
+                    warnings.append("equibles: request timed out")
+                except Exception as e:  # noqa: BLE001 - optional source
+                    warnings.append(f"equibles: {str(e) or type(e).__name__}")
+
+            if not utterances and release:
+                utterances = release
+                data_mode = "live_official"
+                document_type = "earnings_press_release"
+                sources.append("sec_edgar")
+                event.update(ev_meta)
+                # Awareness has no filing document-body endpoint, so this release text
+                # is the one direct SEC EDGAR read in TRAN. Say so in the provenance.
+                event["data_path"] = "sec_edgar_direct_fallback"
+                warnings.append(_RELEASE_WARNING)
         if sec_error:
             warnings.append(f"sec_edgar: {sec_error}")
+
+        if call and utterances and document_type == "transcript":
+            data_mode = "delayed_reference"
+            sources.append("equibles")
+            event.update(_equibles_event(call["event"]))
+            if call["filed_record"]:
+                document_type = "filed_call_summary"
+            notices.extend(_equibles_notices(call))
+            warnings.extend(f"equibles: {n}" for n in notices)
+            warnings.extend(f"equibles: {c['note']}" for c in call["corrections"] if c.get("note"))
+            if call["qa_start"] is None and not call["event"].get("presentationOnly"):
+                warnings.append("equibles: the start of the Q&A is unknown for this call")
 
         # 5) Optional Whisper transcription of supplied audio.
         whisper_result = None
@@ -388,6 +431,7 @@ class TRANFunction(BaseFunction):
                 "whisper": whisper_result,
                 "data_mode": data_mode,
                 "document_type": document_type,
+                "notices": notices,
                 "methodology": _METHODOLOGY,
                 "field_dictionary": _FIELD_DICT,
                 "cards": _cards(symbol, event, len(rows), len(speakers), data_mode),
@@ -401,6 +445,8 @@ class TRANFunction(BaseFunction):
                 "document_type": document_type,
                 "utterance_count": len(rows),
                 "speakers_count": len(speakers),
+                # A named provider otherwise reads as live to the server's source classifier.
+                **({"live": False} if data_mode == "delayed_reference" else {}),
             },
         )
 
@@ -737,7 +783,7 @@ def _equibles_utterances(call: dict[str, Any]) -> list[dict[str, Any]]:
         if not text:
             continue
         if qa_start is None:
-            section = "transcript"
+            section = "prepared_remarks" if call["event"].get("presentationOnly") else "transcript"
         else:
             section = "qa" if index >= qa_start else "prepared_remarks"
         rows.append({
@@ -756,11 +802,34 @@ def _equibles_event(event: dict[str, Any]) -> dict[str, Any]:
     return {
         "title": event.get("title"),
         "event_date": held or None,
-        "quarter": f"Q{event['fiscalQuarter']} FY{event['fiscalYear'] % 100:02d}",
+        "quarter": _equibles_quarter(event),
         "quarter_basis": "fiscal quarter as labelled by Equibles",
         "source": "equibles",
         "event_id": event.get("id"),
     }
+
+
+def _equibles_quarter(event: dict[str, Any]) -> str:
+    return f"Q{event['fiscalQuarter']} FY{event['fiscalYear'] % 100:02d}"
+
+
+def _equibles_notices(call: dict[str, Any]) -> list[str]:
+    """What the reader must know about the document's kind and coverage."""
+    notices: list[str] = []
+    if call["filed_record"]:
+        notices.append("This is the company's filed summary of the call, not a word-for-word transcript.")
+    if call["event"].get("partialRecording"):
+        notices.append("Partial recording: it starts after the call did, so the opening is missing.")
+    if call["event"].get("presentationOnly"):
+        notices.append("Presentation only: the company published no recording of the Q&A.")
+    return notices
+
+
+def _release_belongs_to(release: dict[str, Any], call: dict[str, Any]) -> bool:
+    """True when the release came out no later than ``call`` was held, so it isn't a newer quarter's."""
+    released = str(release.get("event_date") or "")[:10]
+    held = str(call.get("callDate") or "")[:10]
+    return bool(released and held) and not call.get("callDateIsPeriodEnd") and released <= held
 
 
 def _apply_filters(rows: list[dict[str, Any]], section: str, speakers: list[str]) -> list[dict[str, Any]]:

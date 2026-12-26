@@ -10,6 +10,8 @@ All notable changes to showMe are documented here. This project follows
   (Preferences or environment), TRAN shows the call as speaker turns with offsets.
   Without a key, or when the provider has no such call, is rate limited or fails,
   TRAN shows the SEC 8-K release as before.
+  The pane marks these answers as delayed, labels a company-filed summary as one, and
+  says when a recording is partial, presentation-only or from an older quarter.
 - **Fincept parity programme:** every gap found in a screen-by-screen audit of Fincept
   Terminal that can be built without a paid feed, a signed account or a new dependency is
   built (411 of 430; 16 blocked, 3 out of scope). A shared chart kit, 63 new functions and

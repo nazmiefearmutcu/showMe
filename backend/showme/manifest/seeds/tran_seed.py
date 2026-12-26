@@ -157,7 +157,8 @@ def tran() -> FunctionManifest:
             "event id, it is served straight from the archive. When EQUIBLES_API_KEY is set, the "
             "call transcript is read from Equibles next (data_mode='delayed_reference'), as speaker "
             "turns with start offsets; without a key, or when Equibles has no such call, is rate "
-            "limited or fails, the 8-K release is used as before. If no transcript exists and the "
+            "limited or fails, the 8-K release is used as before. When the latest reported quarter has no "
+            "transcript, its 8-K release is tried before an older call is shown. If no transcript exists and the "
             "event has an audio_url, TRAN attempts to invoke Whisper to transcribe the audio — "
             "this requires Whisper to be installed and configured (engine/services/whisper). "
             "When Whisper is NOT configured, the pane reports data_mode='not_configured', "
@@ -176,6 +177,8 @@ def tran() -> FunctionManifest:
             "utterances[].role": FieldDef(description="Role/title (CEO, CFO, Analyst:Firm).", source="archive / equibles"),
             "utterances[].utterance": FieldDef(description="Verbatim utterance text.", source="archive / equibles / sec_edgar"),
             "utterances[].timestamp_seconds": FieldDef(unit="seconds", description="Offset from event start (when available).", source="archive / equibles"),
+            "document_type": FieldDef(description="transcript, filed_call_summary (the company's filed summary of the call) or earnings_press_release.", source="derived"),
+            "notices": FieldDef(description="Notes shown above the text: filed summary, partial recording, presentation only, or an older quarter's call.", source="equibles"),
             "data_mode": FieldDef(description="not_configured when Whisper is required for fresh events and is missing.", source="derived"),
         },
         provenance=ProvenanceSpec(

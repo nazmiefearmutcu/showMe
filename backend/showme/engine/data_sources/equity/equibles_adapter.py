@@ -9,7 +9,9 @@ DATA PIPELINE:
 
 from __future__ import annotations
 
+import asyncio
 import time
+from datetime import datetime, timezone
 from typing import Any
 
 import httpx
@@ -23,10 +25,18 @@ from showme.secret_store import LiveVaultKey
 _TURNS_PER_PAGE = 200   # the API's maximum
 _MAX_TURN_PAGES = 5
 _EVENTS_LIMIT = 100     # the API's maximum: about 25 years of quarterly calls
+_QA_MARGIN_S = 0.25     # kept back so the fetched turns are returned inside the deadline
 
 
 class EquiblesNotFound(DataSourceError):
-    """Equibles answered, but holds no such call. Not an outage."""
+    """Equibles answered, but holds no such call. Not an outage.
+
+    ``older`` is the newest call before the missing one that has a transcript, if any.
+    """
+
+    def __init__(self, message: str, older: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.older = older
 
 
 class EquiblesAdapter(LiveVaultKey, BaseDataSource):
@@ -87,56 +97,108 @@ class EquiblesAdapter(LiveVaultKey, BaseDataSource):
 
     # ── Helpers used by TRAN ──
     async def earnings_calls(self, symbol: str) -> list[dict[str, Any]]:
-        """Earnings calls on file for ``symbol``, newest first."""
+        """Earnings calls of ``symbol``, newest first, including the ones without any material."""
         payload = await self._get(
-            f"/stocks/{symbol}/investor-events", eventType="EarningsCall", limit=_EVENTS_LIMIT,
+            f"/stocks/{symbol}/investor-events",
+            eventType="EarningsCall", includeUncaptured="true", limit=_EVENTS_LIMIT,
         )
         return [e for e in payload.get("data") or [] if isinstance(e, dict)]
 
     async def call_transcript(
         self, symbol: str, fiscal_year: int | None = None, fiscal_quarter: int | None = None,
+        *, timeout: float | None = None,
     ) -> dict[str, Any]:
-        """One call as ``{event, turns, corrections, qa_start}``; the newest one by default.
+        """The transcript of one call; without a quarter, of the latest reported one.
+
+        The latest reported quarter is settled before asking whether it has a transcript.
+        When it has none, :class:`EquiblesNotFound` carries the newest older call in ``older``,
+        so the caller can look for that quarter's release before it shows an older call.
+        """
+        deadline = None if timeout is None else time.monotonic() + timeout
+        calls = [e for e in await self.earnings_calls(symbol) if e.get("fiscalYear") and e.get("fiscalQuarter")]
+        readable = [e for e in calls if e.get("status") == "Concluded" and e.get("hasTranscript")]
+        older: dict[str, Any] | None = None
+        if fiscal_year and fiscal_quarter:
+            wanted: tuple[int, int] | None = (fiscal_year, fiscal_quarter)
+        else:
+            wanted = max((_period(e) for e in calls if _is_reported(e)), default=None)
+            if wanted:
+                older = max((e for e in readable if _period(e) < wanted), key=_period, default=None)
+        label = f" for FY{wanted[0]} Q{wanted[1]}" if wanted else ""
+        missing = f"no earnings call transcript on file for {symbol}{label}"
+        event = next((e for e in readable if _period(e) == wanted), None)
+        if event is None:
+            raise EquiblesNotFound(missing, older=older)
+        try:
+            return await self.transcript_of(symbol, event, deadline=deadline)
+        except EquiblesNotFound as exc:
+            raise EquiblesNotFound(missing, older=older) from exc
+
+    async def transcript_of(
+        self, symbol: str, event: dict[str, Any], *, deadline: float | None = None,
+    ) -> dict[str, Any]:
+        """``{event, turns, corrections, qa_start, filed_record}`` for one listed call.
 
         ``qa_start`` is the index of the first Q&A turn, or None when it is unknown.
+        ``filed_record`` marks the company's filed summary, which is not word for word.
+        ``deadline`` is a ``time.monotonic()`` value the optional Q&A request stays inside.
         """
-        wanted = (fiscal_year, fiscal_quarter) if fiscal_year and fiscal_quarter else None
-        event = next(
-            (
-                e for e in await self.earnings_calls(symbol)
-                if e.get("status") == "Concluded" and e.get("fiscalYear") and e.get("fiscalQuarter")
-                and (wanted is None or (e["fiscalYear"], e["fiscalQuarter"]) == wanted)
-            ),
-            None,
-        )
-        # A newest call that is not transcribed yet is reported as missing: answering with an
-        # older quarter would hide a newer earnings release from the caller's next source.
-        if event is None or not event.get("hasTranscript"):
-            label = f" for FY{wanted[0]} Q{wanted[1]}" if wanted else ""
-            raise EquiblesNotFound(f"no earnings call transcript on file for {symbol}{label}")
         path = f"/stocks/{symbol}/earnings-calls/{event['fiscalYear']}/{event['fiscalQuarter']}"
-
         turns: list[dict[str, Any]] = []
         corrections: list[dict[str, Any]] = []
+        filed_record = False
         for page in range(_MAX_TURN_PAGES):
             payload = await self._get(f"{path}/speakers", limit=_TURNS_PER_PAGE, offset=len(turns))
             rows = payload.get("data") or []
             turns.extend(rows)
             if page == 0:
                 corrections = payload.get("corrections") or []
+                filed_record = payload.get("isFiledRecord") is True
             if not rows or not payload.get("hasMore"):
                 break
         else:
             raise DataSourceError(f"transcript is longer than {_MAX_TURN_PAGES * _TURNS_PER_PAGE} turns")
+        if not turns:
+            raise EquiblesNotFound(f"the transcript for {symbol} is empty")
 
-        # The Q&A boundary is a refinement: losing it must not lose the transcript.
-        qa_start: int | None = None
+        qa_start = None if event.get("presentationOnly") else await self._qa_start(path, deadline)
+        return {
+            "event": event, "turns": turns, "corrections": corrections,
+            "qa_start": qa_start, "filed_record": filed_record,
+        }
+
+    async def _qa_start(self, path: str, deadline: float | None) -> int | None:
+        """First Q&A turn. A refinement: failing or being slow must not lose the transcript."""
+        remaining = None if deadline is None else deadline - time.monotonic() - _QA_MARGIN_S
+        if remaining is not None and remaining <= 0:
+            return None
         try:
-            start = (await self._get(f"{path}/questions")).get("qaStartTurnIndex")
-            qa_start = start if isinstance(start, int) else None
-        except (DataSourceError, httpx.HTTPError, ValueError):
-            pass
-        return {"event": event, "turns": turns, "corrections": corrections, "qa_start": qa_start}
+            payload = await asyncio.wait_for(self._get(f"{path}/questions"), timeout=remaining)
+        except (DataSourceError, httpx.HTTPError, ValueError, asyncio.TimeoutError):
+            return None
+        start = payload.get("qaStartTurnIndex")
+        return start if isinstance(start, int) else None
+
+
+def _period(event: dict[str, Any]) -> tuple[int, int]:
+    return event["fiscalYear"], event["fiscalQuarter"]
+
+
+def _is_reported(event: dict[str, Any]) -> bool:
+    """Whether the call's quarter has been reported, as opposed to a call still to come."""
+    status = event.get("status")
+    if status in ("Concluded", "Live"):
+        return True
+    # A planned call whose own date is unknown carries the quarter end, which says nothing.
+    if status == "Scheduled" and event.get("callDateIsPeriodEnd"):
+        return False
+    try:
+        held = datetime.fromisoformat(str(event.get("callDate")))
+    except ValueError:
+        return False
+    if held.tzinfo is None:
+        held = held.replace(tzinfo=timezone.utc)
+    return held <= datetime.now(timezone.utc)
 
 
 def _retry_after(response: httpx.Response) -> float:
