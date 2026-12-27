@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/github/license/nazmiefearmutcu/showMe?color=blue"></a>
+  <a href="LICENSE"><img alt="License: MIT + NO CLAUDE" src="https://img.shields.io/badge/License-MIT%20%2B%20NO%20CLAUDE-blue.svg"></a>
   <img alt="Platform: Windows x64 | macOS ARM64 (source)" src="https://img.shields.io/badge/platform-Windows%20x64%20%7C%20macOS%20ARM64%20(source)-lightgrey">
   <img alt="Shell: Tauri 2" src="https://img.shields.io/badge/shell-Tauri%202-24c8db?logo=tauri&logoColor=white">
   <img alt="UI: React 18" src="https://img.shields.io/badge/ui-React%2018-61dafb?logo=react&logoColor=white">
@@ -165,6 +165,6 @@ Signing, notarization and updater publishing require the corresponding credentia
 
 ## License
 
-[MIT](LICENSE). Financial outputs are research tools and estimates, provided without investment advice or a guarantee of accuracy.
+[MIT + NO CLAUDE](LICENSE). Financial outputs are research tools and estimates, provided without investment advice or a guarantee of accuracy.
 
 Created By Aylin (Entropiy)
