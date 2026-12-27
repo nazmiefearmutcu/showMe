@@ -37,6 +37,7 @@ class FunctionFactory:
         from showme.engine.data_sources.equity.alphavantage_adapter import AlphaVantageAdapter
         from showme.engine.data_sources.equity.polygon_adapter import PolygonAdapter
         from showme.engine.data_sources.equity.eodhd_adapter import EODHDAdapter
+        from showme.engine.data_sources.equity.equibles_adapter import EquiblesAdapter
         from showme.engine.data_sources.equity.stooq_adapter import StooqAdapter
         from showme.engine.data_sources.equity.sec_edgar_adapter import SECEdgarAdapter
         from showme.engine.data_sources.equity.sec_13f_adapter import SEC13FAdapter
@@ -98,6 +99,7 @@ class FunctionFactory:
             "alphavantage":    AlphaVantageAdapter(cfg_for("alphavantage")),
             "polygon":         PolygonAdapter(cfg_for("polygon")),
             "eodhd":           EODHDAdapter(cfg_for("eodhd")),
+            "equibles":        EquiblesAdapter(cfg_for("equibles")),
             "stooq":           StooqAdapter(cfg_for("stooq")),
             "sec_edgar":       SECEdgarAdapter(cfg_for("sec_edgar")),
             "sec_13f":         SEC13FAdapter(),

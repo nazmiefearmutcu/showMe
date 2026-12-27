@@ -44,6 +44,7 @@ class ProviderSpec:
     probe_params: tuple[tuple[str, str], ...] = ()
     probe_key_param: str | None = None
     probe_key_header: str | None = None
+    probe_key_prefix: str = ""  # header auth scheme, e.g. "Bearer "
 
 
 CATALOG: tuple[ProviderSpec, ...] = (
@@ -81,6 +82,13 @@ CATALOG: tuple[ProviderSpec, ...] = (
         "eodhd", "EODHD", "data", "EODHD_API_KEY",
         probe_url="https://eodhd.com/api/user",
         probe_key_param="api_token",
+    ),
+    ProviderSpec(
+        "equibles", "Equibles", "data", "EQUIBLES_API_KEY",
+        note="Optional: earnings-call transcripts in TRAN.",
+        probe_url="https://api.equibles.com/v1/stocks/AAPL/investor-events",
+        probe_params=(("limit", "1"),),
+        probe_key_header="Authorization", probe_key_prefix="Bearer ",
     ),
     ProviderSpec(
         "openweathermap", "OpenWeatherMap", "data", "OPENWEATHERMAP_API_KEY",

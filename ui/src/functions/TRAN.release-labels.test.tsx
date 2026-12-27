@@ -86,3 +86,56 @@ describe("TRAN pane — release title and speaker placeholder (TRAN#1)", () => {
     expect(screen.getByText("Unknown")).toBeInTheDocument();
   });
 });
+
+function equiblesPayload(over: Record<string, unknown> = {}) {
+  return {
+    sources: ["equibles"],
+    elapsed_ms: 900,
+    data: {
+      symbol: "AAPL",
+      status: "ok",
+      document_type: "transcript",
+      data_mode: "delayed_reference",
+      notices: [],
+      event: { quarter: "Q3 FY26", event_date: "2026-07-30", source: "equibles" },
+      utterances: [
+        { section: "transcript", speaker: "Pat Doe", role: "CEO", utterance: "Welcome.", position: 1 },
+      ],
+      ...over,
+    },
+  };
+}
+
+describe("TRAN pane: Equibles answers say what they are", () => {
+  it("shows a delayed badge, not a live one", () => {
+    setMockFn({ state: "ok", data: equiblesPayload() });
+    render(<TRANPane code="TRAN" symbol="AAPL" />);
+    expect(screen.getByText("delayed")).toBeInTheDocument();
+    expect(screen.queryByText("live")).toBeNull();
+    expect(screen.getByText(/Earnings Call Transcript — AAPL/)).toBeInTheDocument();
+    expect(screen.queryByRole("note")).toBeNull();
+  });
+
+  it("keeps the live badge for the SEC release", () => {
+    setMockFn({ state: "ok", data: releasePayload() });
+    render(<TRANPane code="TRAN" symbol="AAPL" />);
+    expect(screen.getByText("live")).toBeInTheDocument();
+    expect(screen.queryByText("delayed")).toBeNull();
+  });
+
+  it("labels a company-filed summary separately from a transcript", () => {
+    setMockFn({ state: "ok", data: equiblesPayload({ document_type: "filed_call_summary" }) });
+    render(<TRANPane code="TRAN" symbol="AAPL" />);
+    expect(screen.getByText(/Filed Call Summary — AAPL/)).toBeInTheDocument();
+    expect(screen.queryByText(/Earnings Call Transcript/)).toBeNull();
+    expect(screen.getByLabelText("Search summary")).toBeInTheDocument();
+  });
+
+  it("shows the notices about the recording's coverage", () => {
+    const notices = ["Partial recording: it starts late.", "Presentation only: no Q&A."];
+    setMockFn({ state: "ok", data: equiblesPayload({ notices }) });
+    render(<TRANPane code="TRAN" symbol="AAPL" />);
+    const note = screen.getByRole("note");
+    for (const text of notices) expect(note).toHaveTextContent(text);
+  });
+});
